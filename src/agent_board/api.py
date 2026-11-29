@@ -1660,13 +1660,15 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
     if route == "/_board/api/openai-providers/test":
         if method != "POST" or not is_local or auth.get("role") != "operator":
             return _json(403, {"ok": False, "error": "测试模型连通性需要本机 operator 权限"})
-        pid = str(payload.get("id") or payload.get("providerId") or "")
+        pid = str(payload.get("id") or payload.get("providerId") or "").strip()
         prov = board.runner.openai_store.get_provider(pid, include_secret=True) if pid else None
-        if str(payload.get("baseUrl") or "").strip() and str(payload.get("model") or "").strip():
+        base_url = str(payload.get("baseUrl") or "").strip()
+        model_id = str(payload.get("model") or "").strip()
+        if base_url and model_id:
             candidate = dict(prov or {})
             candidate.update({
-                "baseUrl": str(payload.get("baseUrl") or "").strip(),
-                "model": str(payload.get("model") or "").strip(),
+                "baseUrl": base_url,
+                "model": model_id,
                 "stream": payload.get("stream", True) is not False,
             })
             raw_k = str(payload.get("apiKey") or "").strip()
@@ -1674,7 +1676,8 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
                 candidate["apiKey"] = raw_k
             prov = candidate
         if not prov:
-            return _json(400, {"ok": False, "error": "未找到可测试的模型配置"})
+            msg = "未找到可测试的模型配置" if pid else "请填写 API Base URL 和模型 ID 后再测试"
+            return _json(400, {"ok": False, "error": msg})
         try:
             res = openai_api.test_provider_connection(prov)
             return _json(200, res)

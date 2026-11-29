@@ -184,9 +184,9 @@ function gwsRender() {
     return '<button type="button" class="gws-preset-btn" data-gws-preset="' + idx + '">' + esc(pr.label) + '</button>';
   }).join('');
 
-  var testResHtml = gwsTestStatus.text
-    ? '<span class="mono" style="font-size:11.5px;color:' + (gwsTestStatus.ok === true ? '#10b981' : (gwsTestStatus.ok === false ? '#ef4444' : 'var(--dim)')) + '">' + esc(gwsTestStatus.text) + '</span>'
-    : '';
+  var testResHtml = '<span id="gws-oai-test-res" class="mono" style="font-size:11.5px;color:' +
+    (gwsTestStatus.ok === true ? '#10b981' : (gwsTestStatus.ok === false ? '#ef4444' : 'var(--dim)')) + '">' +
+    esc(gwsTestStatus.text || '') + '</span>';
 
   var cliPillsHtml = cliAll.length
     ? cliAll.map(function(h) {
@@ -225,9 +225,9 @@ function gwsRender() {
         '</div>' +
         '<div class="gws-form" id="gws-oai-form">' +
           '<input type="hidden" id="gws-oai-id" value="' + esc(curProv ? curProv.id : '') + '">' +
-          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" value="' + esc(curProv ? curProv.name : '') + '" placeholder="DeepSeek V4.1 / GPT-4o"></div>' +
-          '<div class="gws-field"><label>' + esc(gwsText('模型 ID', 'Model ID')) + '</label><input id="gws-oai-model" value="' + esc(curProv ? curProv.model : '') + '" placeholder="deepseek-chat / gpt-4o-mini"></div>' +
-          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL（兼容 OpenAI /v1/chat/completions）', 'API Base URL')) + '</label><input id="gws-oai-url" value="' + esc(curProv ? curProv.baseUrl : '') + '" placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:8000/v1"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" value="' + esc(curProv ? curProv.name : '') + '" placeholder="' + esc(gwsText('例如：DeepSeek V4.1（可留空）', 'e.g. DeepSeek V4.1 (optional)')) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('模型 ID *', 'Model ID *')) + '</label><input id="gws-oai-model" value="' + esc(curProv ? curProv.model : '') + '" placeholder="' + esc(gwsText('必填，如 deepseek-chat / gpt-4o-mini', 'Required, e.g. deepseek-chat')) + '"></div>' +
+          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL *（兼容 OpenAI /v1/chat/completions）', 'API Base URL *')) + '</label><input id="gws-oai-url" value="' + esc(curProv ? curProv.baseUrl : '') + '" placeholder="' + esc(gwsText('必填，如 https://api.deepseek.com/v1 或 http://127.0.0.1:8317/v1', 'Required, e.g. https://api.deepseek.com/v1')) + '"></div>' +
           '<div class="gws-field full"><label>' + esc(gwsText('API Key（编辑时留空则保持原密钥不变）', 'API Key (leave blank to keep existing)')) + '</label>' +
             '<div class="gws-key-wrap">' +
               '<input id="gws-oai-key" type="password" value="" placeholder="' + esc(curProv && curProv.hasApiKey ? curProv.apiKeyMasked : 'sk-...') + '">' +
@@ -570,6 +570,54 @@ function gwsLogoutConsole(logoutAll) {
   });
 }
 
+function gwsSetOaiStatus(id, ok, text) {
+  gwsTestStatus = { id: id || '', ok: ok, text: text || '' };
+  var el = document.getElementById('gws-oai-test-res');
+  if (el) {
+    el.style.color = ok === true ? '#10b981' : (ok === false ? '#ef4444' : 'var(--dim)');
+    el.textContent = text || '';
+  }
+}
+
+function gwsHighlightMissing(elId) {
+  var el = document.getElementById(elId);
+  if (!el) return;
+  el.style.borderColor = '#ef4444';
+  el.style.boxShadow = '0 0 0 2px rgba(239,68,68,0.35)';
+  el.focus();
+  var clear = function() {
+    el.style.borderColor = '';
+    el.style.boxShadow = '';
+    el.removeEventListener('input', clear);
+  };
+  el.addEventListener('input', clear);
+}
+
+function gwsValidateFormFields(baseUrl, model) {
+  if (!model) {
+    var mMsg = gwsText('「模型 ID」当前为空（输入框内灰色文字仅作示例），请手动填入模型 ID', 'Model ID is empty (placeholder text is only an example)');
+    gwsSetOaiStatus('', false, mMsg);
+    logOp(mMsg, true);
+    gwsHighlightMissing('gws-oai-model');
+    return false;
+  }
+  if (!baseUrl) {
+    var bMsg = gwsText('「API Base URL」当前为空，请填写接口地址', 'API Base URL is required');
+    gwsSetOaiStatus('', false, bMsg);
+    logOp(bMsg, true);
+    gwsHighlightMissing('gws-oai-url');
+    return false;
+  }
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    var urlMsg = gwsText('请填写合法的 Base URL（必须以 http:// 或 https:// 开头）', 'Base URL must start with http:// or https://');
+    gwsSetOaiStatus('', false, urlMsg);
+    logOp(urlMsg, true);
+    gwsHighlightMissing('gws-oai-url');
+    return false;
+  }
+  return true;
+}
+
 function gwsSaveProvider() {
   var payload = {
     id: (document.getElementById('gws-oai-id') && document.getElementById('gws-oai-id').value) || '',
@@ -584,13 +632,13 @@ function gwsSaveProvider() {
     useForCompression: document.getElementById('gws-oai-comp') ? document.getElementById('gws-oai-comp').checked : true,
     isDefaultCompressor: document.getElementById('gws-oai-def') ? document.getElementById('gws-oai-def').checked : false
   };
-  if (!payload.baseUrl || !payload.model) {
-    logOp(gwsText('请填写 Base URL 和模型 ID', 'Base URL and Model ID are required'), true);
-    return;
-  }
+  if (!gwsValidateFormFields(payload.baseUrl, payload.model)) return;
+  var saveBtn = document.getElementById('gws-oai-save');
+  if (saveBtn) saveBtn.disabled = true;
+  gwsSetOaiStatus('', null, gwsText('正在保存模型配置…', 'Saving model…'));
   postBoard('openai-providers/save', payload).then(function(res) {
-    var b = res.body || {};
-    if (res.ok && b.ok) {
+    var b = (res && res.body) || {};
+    if (res && res.ok && b.ok) {
       if (typeof cmpState !== 'undefined') {
         cmpState.providers = b.items || [];
         cmpState.loaded = true;
@@ -604,8 +652,17 @@ function gwsSaveProvider() {
       if (typeof refreshAll === 'function') refreshAll();
       logOp(b.message || gwsText('API 模型配置已保存', 'API model saved'));
     } else {
-      logOp(b.error || ('HTTP ' + res.status), true);
+      var errMsg = b.error || (res && res.error) || ('HTTP ' + (res ? res.status : 0));
+      gwsSetOaiStatus('', false, errMsg);
+      logOp(errMsg, true);
     }
+  }).catch(function(err) {
+    var errMsg = (err && err.message) ? err.message : gwsText('保存失败', 'Save failed');
+    gwsSetOaiStatus('', false, errMsg);
+    logOp(errMsg, true);
+  }).finally(function() {
+    var btn = document.getElementById('gws-oai-save');
+    if (btn) btn.disabled = false;
   });
 }
 
@@ -619,20 +676,25 @@ function gwsTestProvider(explicitId) {
         apiKey: (document.getElementById('gws-oai-key') && document.getElementById('gws-oai-key').value || '').trim(),
         stream: document.getElementById('gws-oai-stream') ? document.getElementById('gws-oai-stream').checked : true
       };
-  gwsTestStatus = { id: explicitId || '', ok: null, text: gwsText('正在测试流式连通性…', 'Testing streaming connection…') };
-  gwsRender();
-  postBoard('openai-providers/test', body).then(function(res) {
-    var b = res.body || {};
-    var ok = !!(res.ok && b.ok);
-    gwsTestStatus = {
-      id: explicitId || '',
-      ok: ok,
-      text: ok
-        ? gwsText('连通成功 · ' + b.latencyMs + 'ms · ' + b.streamChunks + ' chunks · ' + (b.reply || ''), 'OK · ' + b.latencyMs + 'ms · ' + b.streamChunks + ' chunks')
-        : (b.error || ('HTTP ' + res.status))
-    };
-    gwsRender();
-    logOp(gwsTestStatus.text, !ok);
+  if (!explicitId && !gwsValidateFormFields(body.baseUrl, body.model)) return;
+  var testBtn = document.getElementById('gws-oai-test');
+  if (testBtn && !explicitId) testBtn.disabled = true;
+  gwsSetOaiStatus(explicitId || '', null, gwsText('正在测试流式连通性…', 'Testing streaming connection…'));
+  postBoard('openai-providers/test', body, 35000).then(function(res) {
+    var b = (res && res.body) || {};
+    var ok = !!(res && res.ok && b.ok);
+    var msg = ok
+      ? gwsText('连通成功 · ' + b.latencyMs + 'ms · ' + b.streamChunks + ' chunks · ' + (b.reply || ''), 'OK · ' + b.latencyMs + 'ms · ' + b.streamChunks + ' chunks')
+      : (b.error || (res && res.error) || ('HTTP ' + (res ? res.status : 0)));
+    gwsSetOaiStatus(explicitId || '', ok, msg);
+    logOp(msg, !ok);
+  }).catch(function(err) {
+    var msg = (err && err.message) ? err.message : gwsText('连通性测试失败', 'Stream test failed');
+    gwsSetOaiStatus(explicitId || '', false, msg);
+    logOp(msg, true);
+  }).finally(function() {
+    var btn = document.getElementById('gws-oai-test');
+    if (btn) btn.disabled = false;
   });
 }
 
