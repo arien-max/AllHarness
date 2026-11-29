@@ -28,6 +28,7 @@ var MODEL_PRESETS = [
 
 var gwsEditProviderId = '';
 var gwsTestStatus = { id: '', ok: null, text: '' };
+var gwsProvidersLoading = false;
 var gwsActiveTab = (function() { try { return localStorage.getItem('flowops.cockpit.settingsTab') || 'models'; } catch (e) { return 'models'; } })();
 var gwsAuthStatus = null;
 var gwsAuthLoading = false;
@@ -121,6 +122,16 @@ function gwsCliHarnesses() {
 function gwsRender() {
   var root = document.getElementById('gw-settings-root');
   if (!root) return;
+  if (typeof cmpLoadProviders === 'function' && typeof cmpState !== 'undefined' && !cmpState.loaded && !gwsProvidersLoading) {
+    gwsProvidersLoading = true;
+    cmpLoadProviders(false).then(function() {
+      gwsProvidersLoading = false;
+      gwUpdateNavBadge();
+      if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
+    }).catch(function() {
+      gwsProvidersLoading = false;
+    });
+  }
   var s = gwGetSettings();
   var providers = (typeof cmpState !== 'undefined' && Array.isArray(cmpState.providers)) ? cmpState.providers : [];
   var curProv = gwsEditProviderId ? providers.find(function(p) { return p.id === gwsEditProviderId; }) : null;
@@ -225,12 +236,12 @@ function gwsRender() {
         '</div>' +
         '<div class="gws-form" id="gws-oai-form">' +
           '<input type="hidden" id="gws-oai-id" value="' + esc(curProv ? curProv.id : '') + '">' +
-          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" value="' + esc(curProv ? curProv.name : '') + '" placeholder="' + esc(gwsText('例如：DeepSeek V4.1（可留空）', 'e.g. DeepSeek V4.1 (optional)')) + '"></div>' +
-          '<div class="gws-field"><label>' + esc(gwsText('模型 ID *', 'Model ID *')) + '</label><input id="gws-oai-model" value="' + esc(curProv ? curProv.model : '') + '" placeholder="' + esc(gwsText('必填，如 deepseek-chat / gpt-4o-mini', 'Required, e.g. deepseek-chat')) + '"></div>' +
-          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL *（兼容 OpenAI /v1/chat/completions）', 'API Base URL *')) + '</label><input id="gws-oai-url" value="' + esc(curProv ? curProv.baseUrl : '') + '" placeholder="' + esc(gwsText('必填，如 https://api.deepseek.com/v1 或 http://127.0.0.1:8317/v1', 'Required, e.g. https://api.deepseek.com/v1')) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" autocomplete="off" value="' + esc(curProv ? curProv.name : '') + '" placeholder="' + esc(gwsText('例如：DeepSeek V4.1（可留空）', 'e.g. DeepSeek V4.1 (optional)')) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('模型 ID *', 'Model ID *')) + '</label><input id="gws-oai-model" autocomplete="off" value="' + esc(curProv ? curProv.model : '') + '" placeholder="' + esc(gwsText('必填，如 deepseek-chat / gpt-4o-mini', 'Required, e.g. deepseek-chat')) + '"></div>' +
+          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL *（兼容 OpenAI /v1/chat/completions）', 'API Base URL *')) + '</label><input id="gws-oai-url" autocomplete="off" value="' + esc(curProv ? curProv.baseUrl : '') + '" placeholder="' + esc(gwsText('必填，如 https://api.deepseek.com/v1 或 http://127.0.0.1:8317/v1', 'Required, e.g. https://api.deepseek.com/v1')) + '"></div>' +
           '<div class="gws-field full"><label>' + esc(gwsText('API Key（编辑时留空则保持原密钥不变）', 'API Key (leave blank to keep existing)')) + '</label>' +
             '<div class="gws-key-wrap">' +
-              '<input id="gws-oai-key" type="password" value="" placeholder="' + esc(curProv && curProv.hasApiKey ? curProv.apiKeyMasked : 'sk-...') + '">' +
+              '<input id="gws-oai-key" type="password" autocomplete="new-password" value="" placeholder="' + esc(curProv && curProv.hasApiKey ? curProv.apiKeyMasked : 'sk-...') + '">' +
               '<button type="button" class="btn sm" id="gws-toggle-key">' + esc(gwsText('显示', 'Show')) + '</button>' +
             '</div>' +
           '</div>' +
