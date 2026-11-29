@@ -26,6 +26,8 @@ def check(cond, label):
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     html_path = PKG_DIR / "cockpit.html"
     html = html_path.read_text(encoding="utf-8")
     rendered = page.render('mock"key').decode("utf-8")
