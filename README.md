@@ -7,12 +7,13 @@
 <h1>MeshBaton</h1>
 
 <p>
-  <strong>The zero-dependency local control plane for Claude Code, Codex CLI, Gemini CLI, OpenCode, Devin &amp; Cursor.</strong><br />
+  <strong>The zero-dependency local control plane for 36+ AI coding CLIs &amp; IDEs — Claude Code, Codex CLI, Gemini CLI, Devin, OpenCode, Cursor, Cline, Roo Code &amp; Aider.</strong><br />
   Prevent multi-agent file collisions with file-scope locks, pass evidence-backed handoffs across any AI coding harness, and run 3-stage reviews over MCP — 100% local-first.
 </p>
 
 <p>
   <a href="https://github.com/arien-max/MeshBaton/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/arien-max/MeshBaton/ci.yml?style=flat-square&label=CI&logo=github" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Harnesses-36%2B%20CLIs%20%26%20IDEs-a586f5?style=flat-square" alt="36+ CLIs & IDEs" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-38BDF8?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-34D399?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20%2B%20HTTP%2FSSE-A855F7?style=flat-square" alt="MCP + HTTP/SSE" />
@@ -22,8 +23,8 @@
 <p>
   <a href="#-3-minute-quickstart">Quickstart</a> ·
   <a href="#-real-ai-chat-handoff--cockpit-demo">Live Video &amp; Screenshots</a> ·
-  <a href="#-the-problem-vs-meshbaton">Why MeshBaton</a> ·
-  <a href="#-supported-ai-coding-harnesses">Supported Harnesses</a> ·
+  <a href="#-36-supported-ai-coding-clis-ides--harnesses">36+ Harnesses</a> ·
+  <a href="#-why-multi-cli--multi-harness">Multi-CLI Advantages</a> ·
   <a href="#-mcp-integration">MCP Setup</a> ·
   <a href=".github/SECURITY.md">Security</a>
 </p>
@@ -49,7 +50,14 @@ Watch **MeshBaton Cockpit** in action: unlocking the local control plane, inspec
   <p><sub>Prefer full HD? <a href="brand/ai-handoff-demo.mp4">Download / Watch MP4</a></sub></p>
 </div>
 
-### 2. Real Cockpit & AI Handoff Screenshots
+### 2. Real Cockpit, AI Handoff & 36+ Harnesses Matrix Screenshots
+
+<div align="center">
+  <strong>36+ Multi-Client Harness Matrix (Auto-Probe, Model Pinning &amp; Reasoning Effort Control)</strong><br /><br />
+  <img src="brand/harnesses-matrix-preview.png" alt="MeshBaton 36+ Harnesses Matrix" width="100%" />
+</div>
+
+<br />
 
 <table>
   <tr>
@@ -72,9 +80,37 @@ Watch **MeshBaton Cockpit** in action: unlocking the local control plane, inspec
 
 ---
 
-## 🔥 The Problem vs. MeshBaton
+## 🚀 Why Multi-CLI & Multi-Harness?
 
-Running multiple AI coding agents in parallel (**vibe coding** with **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cursor**, **Devin**, or **Aider**) on the same Git repository or worktree usually breaks down fast:
+Most AI coding tools trap you inside a single vendor's CLI or IDE. **MeshBaton** turns your local machine into a unified **multi-agent control plane** across **36+ CLIs and IDEs**:
+
+1. **🔓 Zero Vendor Lock-In — Mix & Match Any CLI on One Repo**
+   Run **Claude Code** for architecture, **Codex CLI** for test generation, **Gemini CLI** or **Devin CLI** for independent review, and **Cursor / Windsurf / Zed** for manual edits — all on the exact same repository without overwriting each other's files.
+2. **🎛️ One-Click CLI Auto-Discovery, Model & Reasoning Effort Control**
+   Automatically probes installed CLIs on your machine, pins default models, toggles reasoning effort (`low` / `medium` / `high` / `xhigh`), and checks for updates across all 36+ harnesses from one dashboard — plus **`+ Manual CLI`** to register any custom internal tool in seconds.
+3. **↻ Cross-Harness Context Handoff (No Copy-Paste)**
+   Start a task in Claude Code, compress the conversation into a structured handoff brief, attach `git diff` + test exit receipts, and pass the baton directly to Codex CLI or OpenCode.
+4. **🧠 Unified MCP + Rules + Shared Skills**
+   Inject consistent collaboration rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`) and share local skills & MCP troubleshooting fixes across every connected harness.
+
+---
+
+## 🧩 36+ Supported AI Coding CLIs, IDEs & Harnesses
+
+MeshBaton ships with built-in discovery, icon badges, and handoff adapters for **36 mainstream harnesses** (plus custom CLI import):
+
+- **AI Coding CLIs (26)**:
+  `Codex / ChatGPT` · `Claude Code` · `Gemini CLI` · `Devin CLI` · `OpenCode` · `Antigravity CLI (agy)` · `Aider` · `DeepSeek Harness (dsh)` · `GitHub Copilot CLI` · `Kilo Code CLI` · `Cline CLI` · `Roo Code` · `Goose CLI` · `Qwen Code CLI` · `Amp CLI` · `Factory Droid` · `Kiro` · `Amazon Q CLI` · `Continue CLI` · `Augment Auggie` · `OpenHands` · `ZCode / GLM` · `MiniMax Code (mcode)` · `MiniMax CLI (mmx)` · `CodeBuddy CLI` · `Grok Build`
+- **AI IDEs & Editors (8)**:
+  `Cursor` · `Windsurf` · `Antigravity` · `Trae` · `VS Code` · `Zed` · `IntelliJ IDEA` · `WorkBuddy`
+- **Streaming APIs & Custom (2 + Extensible)**:
+  `OpenAI-Compatible Streaming API` · `Mimo Harness` · **`+ Manual CLI`** (register any custom binary)
+
+See [docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) for Tier-1 `first-class` capabilities (`claude-code`, `codex`, `opencode`) and per-harness protocol support.
+
+---
+
+## 🔥 The Problem vs. MeshBaton
 
 | Without MeshBaton | With MeshBaton |
 |---|---|
@@ -82,27 +118,6 @@ Running multiple AI coding agents in parallel (**vibe coding** with **Claude Cod
 | Switching from Claude Code to Codex means manually copy-pasting diffs & prompts | ↻ **Evidence-Backed Handoffs** pass `git diff`, test exit codes, and compressed chat context in one click |
 | Heavy orchestrators force you into Docker, Redis, or proprietary cloud wrappers | 🪶 **Zero-Dependency Local Daemon** built on Python 3.11+ stdlib (`sqlite3` WAL + `ThreadingHTTPServer`) |
 | Agents silently lose track of verification or skip independent review | ✅ **3-Stage Review Pipeline** (`claim → verify → independent_review → done`) with gateway-verified receipts |
-
----
-
-## ✨ Core Capabilities
-
-- **💬 AI Chat Handoff & Context Compression** — Inspect live multi-turn agent conversations, compress long histories into structured handoff briefs, and transfer the baton across harnesses without losing context.
-- **🔒 File-Scope Locks & Conflict Queue** — Declare file or directory scopes (`meshbaton claim` / `meshbaton lock`). Overlapping writes are detected immediately and queued cleanly until the lock is released.
-- **🔌 Native MCP + CLI + HTTP/SSE** — Connect any **Model Context Protocol (MCP)** client via `meshbaton-mcp` (stdio) or `/_board/mcp` (HTTP/SSE), or use the `meshbaton` CLI with automatic workspace pairing.
-- **🧠 Shared Skills & MCP Error Knowledge** — Discover local skills across clients, inject unified collaboration rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`), and share reusable MCP troubleshooting fixes.
-- **🛡️ Loopback-First Security & Secret Redaction** — Strict `127.0.0.1` authority boundary, PBKDF2-hashed console authentication, scoped `sbmcp_*` tokens, and automatic secret redaction on shared context.
-
----
-
-## 🧩 Supported AI Coding Harnesses
-
-MeshBaton works as a universal **multi-agent orchestration** & **worktree coordination** layer across:
-
-- **Tier-1 First-Class**: `claude-code` (Anthropic Claude Code) · `codex` (OpenAI Codex CLI) · `opencode` (OpenCode)
-- **Full CLI / IDE / MCP Support**: `gemini-cli` (Google Gemini CLI) · `devin` (Cognition Devin) · `cursor` (Cursor Agent) · `windsurf` · `aider` · `antigravity` · `trae` · `copilot`
-
-See [docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) for the full per-harness capability matrix.
 
 ---
 
