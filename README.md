@@ -51,7 +51,14 @@ Watch **MeshBaton Cockpit** in action: unlocking the local control plane, inspec
   <p><sub>Prefer full HD? <a href="brand/ai-handoff-demo.mp4">Download / Watch MP4</a></sub></p>
 </div>
 
-### 2. Real Cockpit, AI Handoff & 36+ Harnesses Matrix Screenshots
+### 2. Flagship Console: 3-Column AI Chat Handoff & Global Session Index
+
+<div align="center">
+  <strong>Cross-Harness AI Chat Handoff (Multi-Client Session Switcher · Rich Markdown/ACP Chat · 1-Click Compression &amp; Attach to Handoff)</strong><br /><br />
+  <img src="brand/ai-handoff-preview.png" alt="MeshBaton 3-Column AI Chat Handoff Console" width="100%" />
+</div>
+
+<br />
 
 <div align="center">
   <strong>36+ Multi-Client Harness Matrix (Auto-Probe, Model Pinning &amp; Reasoning Effort Control)</strong><br /><br />
@@ -60,18 +67,10 @@ Watch **MeshBaton Cockpit** in action: unlocking the local control plane, inspec
 
 <br />
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Task Control &amp; Scope Workbench</strong><br />
-      <img src="brand/cockpit-preview.png" alt="MeshBaton Task Control Cockpit" width="100%" />
-    </td>
-    <td width="50%" align="center">
-      <strong>AI Chat Handoff &amp; Context Compression</strong><br />
-      <img src="brand/ai-handoff-preview.png" alt="MeshBaton AI Chat Handoff Console" width="100%" />
-    </td>
-  </tr>
-</table>
+<div align="center">
+  <strong>Task Control &amp; Scope Workbench (Real-Time Overlap Alerts &amp; Exclusive Locks)</strong><br /><br />
+  <img src="brand/cockpit-preview.png" alt="MeshBaton Task Control Cockpit" width="96%" />
+</div>
 
 ### 3. Multi-Harness CLI Relay (Animated)
 
