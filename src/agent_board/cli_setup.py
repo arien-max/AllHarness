@@ -6,8 +6,10 @@ from pathlib import Path
 import platform
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
