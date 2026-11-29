@@ -334,7 +334,7 @@ def load_or_create_admin_token(state_dir: Path, cli_key: str = "") -> str:
     prepare_private_state_dir(state_dir)
     if cli_key:
         return validate_admin_token(cli_key, "CLI --key")
-    for env_name in ("MESHBATON_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
+    for env_name in ("ALLHARNESS_KEY", "MESHBATON_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
         env_key = os.environ.get(env_name) or ""
         if env_key:
             return validate_admin_token(env_key, env_name)
@@ -372,12 +372,12 @@ def _display_host(host: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="ScopeBaton Standalone Server")
+    parser = argparse.ArgumentParser(description="AllHarness Standalone Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--workspace", default=str(Path.cwd()), help="Workspace/repository coordinated by this instance")
     parser.add_argument("--state-dir", default="", help="Private state directory (default: ~/.scopebaton/state/<workspace-hash>)")
-    parser.add_argument("--key", default="", help="Override SCOPEBATON_KEY / FLOWOPS_MAINT_KEY")
+    parser.add_argument("--key", default="", help="Override ALLHARNESS_KEY / MESHBATON_KEY / SCOPEBATON_KEY")
     args = parser.parse_args(argv)
 
     try:
@@ -448,9 +448,9 @@ def main(argv: list[str] | None = None) -> int:
         board.hub.warm_cache_async()
     except Exception as exc:
         logging.warning("hub warm-up failed: %s", type(exc).__name__)
-    print(f"[meshbaton] listening on {gateway_url}/_board (workspace={workspace} state={state_dir})", flush=True)
+    print(f"[all-harness] listening on {gateway_url}/_board (workspace={workspace} state={state_dir})", flush=True)
     if pwd_created and pwd_path is not None:
-        print(f"[meshbaton] browser unlock password initialized at {pwd_path} (CLI/MCP use {state_dir / 'admin-token'})", flush=True)
+        print(f"[all-harness] browser unlock password initialized at {pwd_path} (CLI/MCP use {state_dir / 'admin-token'})", flush=True)
 
     def _graceful_signal(_signum, _frame):
         raise KeyboardInterrupt

@@ -78,6 +78,7 @@ def _request_json(
 def _agent_name(args) -> str:
     return (
         getattr(args, "agent", "")
+        or os.environ.get("ALLHARNESS_AGENT")
         or os.environ.get("MESHBATON_AGENT")
         or os.environ.get("SCOPEBATON_AGENT")
         or os.environ.get("FLOWOPS_AGENT_NAME")
@@ -155,7 +156,7 @@ def _run_doctor(workspace: Path, as_json: bool) -> int:
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print(f"[meshbaton doctor] {sys.platform} · Python {_platform.python_version()}")
+        print(f"[all-harness doctor] {sys.platform} · Python {_platform.python_version()}")
         print(f"  workspace : {workspace}")
         print(f"  pairing   : mode={report['paired']['mode']} gateway={report['paired']['gateway'] or '-'}")
         print(f"  terminal  : {term} | clipboard: {clip} | proxy: {report['proxy']}")
@@ -173,10 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     if raw_args[0] == "serve":
         return server.main(raw_args[1:])
 
-    prog_name = Path(sys.argv[0]).stem if sys.argv and sys.argv[0] else "meshbaton"
+    prog_name = Path(sys.argv[0]).stem if sys.argv and sys.argv[0] else "all-harness"
     if prog_name in ("cli", "__main__"):
-        prog_name = "meshbaton"
-    parser = argparse.ArgumentParser(prog=prog_name, description="MeshBaton lightweight multi-agent collaboration CLI")
+        prog_name = "all-harness"
+    parser = argparse.ArgumentParser(prog=prog_name, description="AllHarness universal multi-agent collaboration CLI")
     sub = parser.add_subparsers(dest="cmd")
 
     def add_common(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -252,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     p = add_common(sub.add_parser("recovery", help="Inspect active/resumable/needs-requeue runs after restart"))
     p.set_defaults(handler="recovery")
 
-    p = sub.add_parser("harnesses", help="Print MeshBaton Harness Capability Matrix")
+    p = sub.add_parser("harnesses", help="Print AllHarness Capability Matrix")
     p.add_argument("--markdown", action="store_true")
     p.set_defaults(handler="harnesses")
 

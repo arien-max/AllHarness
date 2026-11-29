@@ -1,19 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="MeshBaton — Local Multi-Agent Mesh and Handoff Control Plane">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="All-Harness — Universal Control Plane for 36+ AI Coding CLIs &amp; IDEs">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#090D16"/>
       <stop offset="55%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#14112B"/>
+      <stop offset="100%" stop-color="#17153B"/>
     </linearGradient>
     <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="50%" stop-color="#818CF8"/>
       <stop offset="100%" stop-color="#C084FC"/>
-    </linearGradient>
-    <linearGradient id="baton" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0"/>
-      <stop offset="50%" stop-color="#38BDF8" stop-opacity="1"/>
-      <stop offset="100%" stop-color="#C084FC" stop-opacity="0"/>
     </linearGradient>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
       <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="0.8" stroke-opacity="0.55"/>
@@ -36,50 +31,53 @@
   <circle cx="190" cy="110" r="140" fill="#38BDF8" fill-opacity="0.07"/>
   <circle cx="920" cy="230" r="160" fill="#A855F7" fill-opacity="0.08"/>
 
-  <!-- Left: MeshBaton Logo Mark + Title -->
+  <!-- Left: New AllHarness Constellation-A Logo Mark -->
   <g transform="translate(56, 62)">
-    <rect width="64" height="64" rx="14" fill="#150d1f" stroke="#a586f5" stroke-opacity="0.35"/>
-    <path d="M10.6 15H31.2L40.8 27H32L28.4 22.4H10.6Z" fill="#a586f5"/>
-    <rect x="31.5" y="28.5" width="6.2" height="6.2" fill="#f0e9fb" filter="url(#glow)">
-      <animate attributeName="opacity" values="0.7;1;0.7" dur="2.2s" repeatCount="indefinite"/>
-    </rect>
-    <path d="M53.4 48.2H32.8L23.2 36.2H32L35.6 40.8H53.4Z" fill="#a586f5"/>
+    <rect width="64" height="64" rx="14" fill="#0B0F1A" stroke="url(#accent)" stroke-opacity="0.45"/>
+    <circle cx="32" cy="32" r="23" fill="none" stroke="url(#accent)" stroke-width="2" stroke-opacity="0.45"/>
+    <path d="M18 47L32 16L46 47" fill="none" stroke="#F8FAFC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M21 36.5H43" fill="none" stroke="url(#accent)" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="32" cy="16" r="4.2" fill="#F8FAFC" filter="url(#glow)">
+      <animate attributeName="opacity" values="0.75;1;0.75" dur="2.2s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="18" cy="47" r="4.2" fill="#38BDF8"/>
+    <circle cx="46" cy="47" r="4.2" fill="#C084FC"/>
   </g>
 
   <text x="138" y="102" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="42" font-weight="800" letter-spacing="-0.8">
-    Mesh<tspan fill="url(#accent)">Baton</tspan>
+    All-<tspan fill="url(#accent)">Harness</tspan>
   </text>
-  <text x="139" y="128" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" letter-spacing="1.6">
-    ZERO-DEPENDENCY MULTI-AGENT MESH &amp; HANDOFF CONTROL PLANE
+  <text x="139" y="128" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" letter-spacing="1.4">
+    UNIVERSAL CONTROL PLANE FOR 36+ AI CODING CLIS &amp; IDES
   </text>
 
   <!-- Subtitle -->
   <text x="56" y="176" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="400">
-    Coordinate <tspan fill="#F8FAFC" font-weight="600">Claude Code</tspan>, <tspan fill="#F8FAFC" font-weight="600">Codex</tspan>, <tspan fill="#F8FAFC" font-weight="600">Gemini CLI</tspan> &amp; <tspan fill="#F8FAFC" font-weight="600">OpenCode</tspan> in one repo
+    Run <tspan fill="#F8FAFC" font-weight="600">Claude Code</tspan>, <tspan fill="#F8FAFC" font-weight="600">Codex</tspan>, <tspan fill="#F8FAFC" font-weight="600">Gemini CLI</tspan>, <tspan fill="#F8FAFC" font-weight="600">Devin</tspan> &amp; <tspan fill="#F8FAFC" font-weight="600">OpenCode</tspan> together
   </text>
   <text x="56" y="202" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="400">
-    with <tspan fill="#38BDF8" font-weight="600">file-scope locks</tspan>, <tspan fill="#A855F7" font-weight="600">evidence-backed handoffs</tspan>, and <tspan fill="#34D399" font-weight="600">3-stage reviews</tspan>.
+    with <tspan fill="#38BDF8" font-weight="600">file-scope locks</tspan>, <tspan fill="#A855F7" font-weight="600">cross-CLI chat handoffs</tspan>, and <tspan fill="#34D399" font-weight="600">3-stage reviews</tspan>.
   </text>
 
   <!-- Feature Pills -->
   <g transform="translate(56, 232)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">
     <rect x="0" y="0" width="136" height="30" rx="15" fill="#0EA5E9" fill-opacity="0.14" stroke="#38BDF8" stroke-opacity="0.45"/>
-    <text x="68" y="19" text-anchor="middle" fill="#7DD3FC">0 Dependencies</text>
+    <text x="68" y="19" text-anchor="middle" fill="#7DD3FC">36+ Harnesses</text>
 
-    <rect x="148" y="0" width="128" height="30" rx="15" fill="#818CF8" fill-opacity="0.14" stroke="#818CF8" stroke-opacity="0.45"/>
-    <text x="212" y="19" text-anchor="middle" fill="#C7D2FE">Python 3.11+</text>
+    <rect x="148" y="0" width="136" height="30" rx="15" fill="#818CF8" fill-opacity="0.14" stroke="#818CF8" stroke-opacity="0.45"/>
+    <text x="216" y="19" text-anchor="middle" fill="#C7D2FE">0 Dependencies</text>
 
-    <rect x="288" y="0" width="144" height="30" rx="15" fill="#A855F7" fill-opacity="0.14" stroke="#C084FC" stroke-opacity="0.45"/>
-    <text x="360" y="19" text-anchor="middle" fill="#E9D5FF">MCP + HTTP/SSE</text>
+    <rect x="296" y="0" width="144" height="30" rx="15" fill="#A855F7" fill-opacity="0.14" stroke="#C084FC" stroke-opacity="0.45"/>
+    <text x="368" y="19" text-anchor="middle" fill="#E9D5FF">MCP + HTTP/SSE</text>
 
-    <rect x="444" y="0" width="126" height="30" rx="15" fill="#10B981" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.45"/>
-    <text x="507" y="19" text-anchor="middle" fill="#6EE7B7">Local-First</text>
+    <rect x="452" y="0" width="118" height="30" rx="15" fill="#10B981" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.45"/>
+    <text x="511" y="19" text-anchor="middle" fill="#6EE7B7">Win/Mac/Linux</text>
   </g>
 
   <!-- Right: Animated Relay Mesh Diagram -->
   <g transform="translate(650, 48)">
     <rect x="0" y="0" width="414" height="244" rx="14" fill="#0B1120" fill-opacity="0.88" stroke="#1E293B"/>
-    <text x="20" y="28" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">LIVE HANDOFF RELAY · SCOPE LOCKED</text>
+    <text x="20" y="28" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">ALL-HARNESS RELAY · SCOPE LOCKED</text>
     <circle cx="386" cy="24" r="4.5" fill="#34D399">
       <animate attributeName="opacity" values="1;0.25;1" dur="1.6s" repeatCount="indefinite"/>
     </circle>
@@ -124,7 +122,7 @@
 
     <!-- Bottom Status Bar -->
     <rect x="20" y="152" width="374" height="72" rx="8" fill="#0F172A" stroke="#1E293B"/>
-    <text x="34" y="174" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11">$ meshbaton handoff 1 --to codex --stage review</text>
+    <text x="34" y="174" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11">$ all-harness handoff 1 --to codex --stage review</text>
     <text x="34" y="194" fill="#34D399" font-family="ui-monospace, monospace" font-size="11">✓ git diff + pytest evidence attached (epoch #4)</text>
     <text x="34" y="213" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">⚡ lock collision prevented on src/auth.py</text>
   </g>

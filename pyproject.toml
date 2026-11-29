@@ -3,14 +3,17 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "meshbaton"
+name = "all-harness"
 version = "0.2.0"
-description = "MeshBaton — Zero-dependency local multi-agent mesh & handoff control plane (file-scope locks, evidence-backed handoffs, cross-harness CLI/MCP/ACP)"
+description = "AllHarness (All-Harness) — Zero-dependency universal control plane for 36+ AI coding CLIs & IDEs (file-scope locks, cross-harness AI chat handoff, 3-stage reviews over MCP)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = []
 keywords = [
+    "all-harness",
+    "ai-harness",
+    "agent-harness",
     "multi-agent",
     "mcp",
     "model-context-protocol",
@@ -34,11 +37,15 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/arien-max/MeshBaton"
-Repository = "https://github.com/arien-max/MeshBaton"
-Issues = "https://github.com/arien-max/MeshBaton/issues"
+Homepage = "https://github.com/arien-max/AllHarness"
+Repository = "https://github.com/arien-max/AllHarness"
+Issues = "https://github.com/arien-max/AllHarness/issues"
 
 [project.scripts]
+all-harness = "agent_board.cli:main"
+allharness = "agent_board.cli:main"
+allharness-server = "agent_board.server:main"
+allharness-mcp = "agent_board.mcp_server:main"
 meshbaton = "agent_board.cli:main"
 meshbaton-server = "agent_board.server:main"
 meshbaton-mcp = "agent_board.mcp_server:main"

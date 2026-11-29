@@ -24,11 +24,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import context_compressor, context_index_store, evidence_ledger, execution_recovery, harness_indexer, harness_matrix, openai_api, security, session_discovery, worktree_mgr
 
-TOKEN = os.environ.get("MESHBATON_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
+TOKEN = os.environ.get("ALLHARNESS_KEY") or os.environ.get("MESHBATON_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
 # Legacy bootstrap input only. Human passwords are stored as PBKDF2 hashes in
 # board.db; TOKEN remains the machine/agent maintenance key and is never the
 # browser unlock password.
-VIEW_TOKEN = os.environ.get("MESHBATON_VIEW_KEY") or os.environ.get("SCOPEBATON_VIEW_KEY") or os.environ.get("FLOWOPS_BOARD_VIEW_KEY") or ""
+VIEW_TOKEN = os.environ.get("ALLHARNESS_VIEW_KEY") or os.environ.get("MESHBATON_VIEW_KEY") or os.environ.get("SCOPEBATON_VIEW_KEY") or os.environ.get("FLOWOPS_BOARD_VIEW_KEY") or ""
 DEFAULT_OPERATOR_PASSWORD = "abc123"
 _AUTH_LOCK = threading.Lock()
 

@@ -2152,13 +2152,15 @@ def get_board() -> Board:
         if _BOARD is None:
             _BOARD = Board(
                 default_project=(
-                    os.environ.get("MESHBATON_DEFAULT_PROJECT")
+                    os.environ.get("ALLHARNESS_DEFAULT_PROJECT")
+                    or os.environ.get("MESHBATON_DEFAULT_PROJECT")
                     or os.environ.get("SCOPEBATON_DEFAULT_PROJECT")
                     or os.environ.get("FLOWOPS_DEFAULT_PROJECT")
                     or ""
                 ),
                 gateway_url=(
-                    os.environ.get("MESHBATON_URL")
+                    os.environ.get("ALLHARNESS_URL")
+                    or os.environ.get("MESHBATON_URL")
                     or os.environ.get("SCOPEBATON_URL")
                     or os.environ.get("FLOWOPS_MAINT_URL")
                     or "http://127.0.0.1:8787"

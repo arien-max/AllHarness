@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" fill="none" role="img" aria-label="AllHarness Logo">
+  <defs>
+    <linearGradient id="ah-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#17153B"/>
+    </linearGradient>
+    <linearGradient id="ah-ring" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="ah-bridge" x1="16" y1="36" x2="48" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#ah-bg)"/>
+  <circle cx="32" cy="32" r="23" stroke="url(#ah-ring)" stroke-width="2" stroke-opacity="0.45"/>
+  <!-- Bold Constellation-A Harness Frame -->
+  <path d="M18 47L32 16L46 47" stroke="#F8FAFC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Interlocking Cross-Harness Relay Bar -->
+  <path d="M21 36.5H43" stroke="url(#ah-bridge)" stroke-width="4" stroke-linecap="round"/>
+  <!-- 3 Multi-Agent Hub Nodes -->
+  <circle cx="32" cy="16" r="4.2" fill="#F8FAFC"/>
+  <circle cx="18" cy="47" r="4.2" fill="#38BDF8"/>
+  <circle cx="46" cy="47" r="4.2" fill="#C084FC"/>
+</svg>

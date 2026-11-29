@@ -155,7 +155,8 @@ def resolve_ide_executable(harness_id: str, configured_path: str = "") -> str:
             return valid
 
     spec = IDE_SPECS.get(hid) or {}
-    extra_hints = [x.strip() for x in (os.environ.get("MESHBATON_IDE_EXTRA_HINTS") or "").split(",") if x.strip()]
+    extra_raw = os.environ.get("ALLHARNESS_IDE_EXTRA_HINTS") or os.environ.get("MESHBATON_IDE_EXTRA_HINTS") or ""
+    extra_hints = [x.strip() for x in extra_raw.split(",") if x.strip()]
     if _is_windows():
         hints = list(spec.get("winHints") or ()) + extra_hints
     elif sys.platform == "darwin":
@@ -550,7 +551,7 @@ def open_cli_terminal(
         if is_login:
             ps_lines = [
                 f"Set-Location -LiteralPath {_ps_quote(str(cwd))}",
-                f"Write-Host {_ps_quote('[MeshBaton] ' + label + ' · 首次接入登录')} -ForegroundColor Cyan",
+                f"Write-Host {_ps_quote('[All-Harness] ' + label + ' · 首次接入登录')} -ForegroundColor Cyan",
                 f"Write-Host {_ps_quote('工作目录: ' + str(cwd))} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('登录命令: ' + preview)} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('请在当前终端完成账号登录 / 设备码授权，完成后可返回网关点击「重新探测本机 CLI」或刷新模型。')} -ForegroundColor Green",
@@ -565,7 +566,7 @@ def open_cli_terminal(
             )
             ps_lines = [
                 f"Set-Location -LiteralPath {_ps_quote(str(cwd))}",
-                f"Write-Host {_ps_quote('[MeshBaton] ' + label + (f' ({model})' if model else ''))} -ForegroundColor Cyan",
+                f"Write-Host {_ps_quote('[All-Harness] ' + label + (f' ({model})' if model else ''))} -ForegroundColor Cyan",
                 f"Write-Host {_ps_quote('工作目录: ' + str(cwd))} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('交接文件: ' + prompt_file)} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote(clip_msg)} -ForegroundColor Green",
@@ -633,7 +634,7 @@ def open_cli_terminal(
     script_path = runs_dir / f"{script_prefix}{suffix}{script_ext}"
     quoted_cwd = shlex.quote(str(cwd))
     quoted_cmd = " ".join(shlex.quote(a) for a in argv)
-    banner_title = f"[MeshBaton] {label}" + (" · Login" if is_login else (f" ({model})" if model else ""))
+    banner_title = f"[All-Harness] {label}" + (" · Login" if is_login else (f" ({model})" if model else ""))
     sh_lines = [
         "#!/bin/sh",
         f"cd {quoted_cwd} || exit 1",

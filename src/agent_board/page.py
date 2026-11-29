@@ -36,7 +36,7 @@ DENSITY_CSS = TEMPLATE.parent / "cockpit" / "density.css"
 DENSITY_JS = TEMPLATE.parent / "cockpit" / "density.js"
 
 FALLBACK = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>MeshBaton 协作中枢</title></head><body style="background:#0B141D;color:#EFF7F7;font:14px sans-serif">
+<title>AllHarness 协作中枢</title></head><body style="background:#0B141D;color:#EFF7F7;font:14px sans-serif">
 <div style="max-width:720px;margin:80px auto;padding:24px;border:1px solid rgba(255,255,255,.12);border-radius:12px">
 <h1>协作中枢模板缺失</h1><p>tools/agent_board/cockpit.html 没有随网关一起部署。</p>
 <p>JSON 接口仍可用：/_board/api/cockpit</p></div></html>"""
@@ -111,7 +111,7 @@ def render(key: str) -> bytes:
     return _build_base_html().replace("__KEY_JS__", encoded_key).encode("utf-8")
 
 
-LOCKED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MeshBaton · Unlock</title><script>
+LOCKED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AllHarness · Unlock</title><script>
 var storedTheme='';try{storedTheme=localStorage.getItem('flowops.cockpit.theme')||''}catch(e){}
 document.documentElement.dataset.theme=storedTheme==='light'||storedTheme==='dark'?storedTheme:(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
 </script><style>
@@ -143,7 +143,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-transparency:reduce){.card,.lang{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 .err{min-height:20px;margin-top:10px;color:var(--err);font-size:12.5px}
 .foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--dim);line-height:1.5}
-</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/agentboard-mark.png" width="36" height="36" alt="">MeshBaton</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
+</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/agentboard-mark.png" width="36" height="36" alt="">AllHarness</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
 (function(){
 var dict={
  en:{title:'Control plane locked',desc:'Enter the access password to unlock the multi-agent control plane.',ph:'Enter access password',submit:'Unlock console',foot:'Protected by server-side authentication. Contact your administrator if you need access.',failed:'Unlock failed',btn:'中文',lang:'en'},

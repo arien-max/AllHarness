@@ -1,4 +1,4 @@
-name: MeshBaton CI
+name: AllHarness CI
 
 on:
   push:
@@ -39,5 +39,5 @@ jobs:
 
       - name: Run 3-harness relay demo and doctor check
         run: |
-          meshbaton demo
-          meshbaton doctor --json
+          all-harness demo
+          all-harness doctor --json
