@@ -6,6 +6,8 @@ import ctypes
 import glob
 import io
 import os
+import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,75 +27,81 @@ IDE_SPECS: dict[str, dict[str, Any]] = {
         "label": "Antigravity",
         "processes": ("antigravity.exe", "antigravity"),
         "binaries": ("antigravity",),
+        "macApps": ("Antigravity",),
         "winHints": (
             r"%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe",
             r"%ProgramFiles%\Antigravity\Antigravity.exe",
-            r"D:\app\Antigravity\Antigravity.exe",
         ),
+        "linuxHints": ("/opt/antigravity/antigravity", "~/.local/bin/antigravity"),
     },
     "cursor": {
         "label": "Cursor",
         "processes": ("cursor.exe", "cursor"),
         "binaries": ("cursor",),
+        "macApps": ("Cursor",),
         "winHints": (
             r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe",
             r"%LOCALAPPDATA%\Programs\Cursor\Cursor.exe",
             r"%ProgramFiles%\Cursor\Cursor.exe",
-            r"D:\app\Cursor\Cursor.exe",
         ),
+        "linuxHints": ("/opt/Cursor/cursor", "~/.local/bin/cursor", "/usr/share/cursor/cursor"),
     },
     "windsurf": {
         "label": "Windsurf",
         "processes": ("windsurf.exe", "windsurf"),
         "binaries": ("windsurf",),
+        "macApps": ("Windsurf",),
         "winHints": (
             r"%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe",
             r"%ProgramFiles%\Windsurf\Windsurf.exe",
-            r"D:\app\Windsurf\Windsurf.exe",
         ),
+        "linuxHints": ("/opt/Windsurf/windsurf", "/usr/share/windsurf/windsurf", "~/.local/bin/windsurf"),
     },
     "trae": {
         "label": "Trae",
         "processes": ("trae.exe", "trae"),
         "binaries": ("trae",),
+        "macApps": ("Trae",),
         "winHints": (
             r"%LOCALAPPDATA%\Programs\Trae\Trae.exe",
             r"%ProgramFiles%\Trae\Trae.exe",
-            r"D:\app\Trae\Trae.exe",
         ),
+        "linuxHints": ("/opt/Trae/trae", "~/.local/bin/trae"),
     },
     "workbuddy": {
         "label": "WorkBuddy",
         "processes": ("workbuddy.exe", "workbuddyai.exe", "workbuddy"),
         "binaries": ("workbuddy",),
+        "macApps": ("WorkBuddy",),
         "winHints": (
-            r"D:\app\WorkBuddy\WorkBuddy.exe",
-            r"D:\workAI\WorkBuddyAI\WorkBuddyAI.exe",
             r"%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe",
             r"%ProgramFiles%\WorkBuddy\WorkBuddy.exe",
         ),
+        "linuxHints": ("~/.local/bin/workbuddy",),
     },
     "codebuddy": {
         "label": "CodeBuddy",
         "processes": ("codebuddy.exe", "codebuddy"),
         "binaries": ("codebuddy",),
+        "macApps": ("CodeBuddy",),
         "winHints": (
-            r"D:\app\CodeBuddy\CodeBuddy.exe",
             r"%LOCALAPPDATA%\Programs\CodeBuddy\CodeBuddy.exe",
             r"%ProgramFiles%\CodeBuddy\CodeBuddy.exe",
         ),
+        "linuxHints": ("~/.local/bin/codebuddy",),
     },
     "idea": {
         "label": "IntelliJ IDEA",
         "processes": ("idea64.exe", "idea.exe", "idea"),
         "binaries": ("idea64", "idea"),
+        "macApps": ("IntelliJ IDEA", "IntelliJ IDEA CE"),
         "winHints": (
-            r"D:\app\IntelliJ IDEA*\bin\idea64.exe",
             r"%ProgramFiles%\JetBrains\IntelliJ IDEA*\bin\idea64.exe",
             r"%LOCALAPPDATA%\Programs\IntelliJ IDEA*\bin\idea64.exe",
             r"%LOCALAPPDATA%\JetBrains\Toolbox\apps\IDEA-U\*\*\bin\idea64.exe",
             r"%LOCALAPPDATA%\JetBrains\Toolbox\apps\IDEA-C\*\*\bin\idea64.exe",
         ),
+        "linuxHints": ("/opt/idea*/bin/idea.sh", "~/.local/share/JetBrains/Toolbox/apps/IDEA-*/*/*/bin/idea.sh"),
     },
 }
 
@@ -101,7 +109,7 @@ IDE_SPECS: dict[str, dict[str, Any]] = {
 def running_process_names() -> set[str]:
     """Return lowercased executable names of currently running host processes."""
     try:
-        if os.name == "nt":
+        if _is_windows():
             res = subprocess.run(
                 ["tasklist", "/FO", "CSV", "/NH"],
                 stdin=subprocess.DEVNULL,
@@ -136,15 +144,26 @@ def running_process_names() -> set[str]:
 
 
 def resolve_ide_executable(harness_id: str, configured_path: str = "") -> str:
-    """Resolve an IDE executable path from explicit config, hints, PATH, or App Paths."""
+    """Resolve an IDE executable or macOS .app path from config, hints, PATH, or App Paths."""
     hid = str(harness_id or "").strip().lower()
     if configured_path:
-        valid = cli_setup.valid_executable(configured_path.strip())
+        cfg = configured_path.strip()
+        if sys.platform == "darwin" and cfg.endswith(".app") and Path(cfg).is_dir():
+            return str(Path(cfg))
+        valid = cli_setup.valid_executable(cfg)
         if valid:
             return valid
 
     spec = IDE_SPECS.get(hid) or {}
-    for hint in spec.get("winHints") or ():
+    extra_hints = [x.strip() for x in (os.environ.get("MESHBATON_IDE_EXTRA_HINTS") or "").split(",") if x.strip()]
+    if _is_windows():
+        hints = list(spec.get("winHints") or ()) + extra_hints
+    elif sys.platform == "darwin":
+        hints = list(spec.get("macHints") or ()) + extra_hints
+    else:
+        hints = list(spec.get("linuxHints") or ()) + extra_hints
+
+    for hint in hints:
         expanded = os.path.expanduser(os.path.expandvars(str(hint)))
         if "*" in expanded or "?" in expanded:
             for cand in sorted(glob.glob(expanded), reverse=True):
@@ -156,12 +175,19 @@ def resolve_ide_executable(harness_id: str, configured_path: str = "") -> str:
             if valid:
                 return valid
 
+    if sys.platform == "darwin":
+        for app_name in spec.get("macApps") or ():
+            for base in (Path("/Applications"), Path.home() / "Applications"):
+                app_bundle = base / f"{app_name}.app"
+                if app_bundle.is_dir():
+                    return str(app_bundle)
+
     for binary in spec.get("binaries") or ():
         resolved = cli_setup.resolve_cli(binary)
         if resolved:
             return resolved
 
-    if os.name == "nt":
+    if _is_windows():
         for proc_name in spec.get("processes") or ():
             stem = Path(proc_name).stem
             reg_path = cli_setup._registered_path(stem)
@@ -198,7 +224,7 @@ def copy_to_host_clipboard(text: str) -> bool:
     if not text:
         return False
     try:
-        if os.name == "nt":
+        if _is_windows():
             CF_UNICODETEXT = 13
             GMEM_MOVEABLE = 0x0002
 
@@ -248,9 +274,16 @@ def copy_to_host_clipboard(text: str) -> bool:
                 user32.CloseClipboard()
             return True
 
-        for cmd in (("pbcopy",), ("wl-copy",), ("xclip", "-selection", "clipboard")):
+        for cmd in (
+            ("pbcopy",),
+            ("wl-copy", "--type", "text/plain"),
+            ("xclip", "-selection", "clipboard"),
+            ("xsel", "--clipboard", "--input"),
+        ):
             exe = shutil.which(cmd[0])
-            if exe:
+            if not exe:
+                continue
+            try:
                 proc = subprocess.run(
                     [exe, *cmd[1:]],
                     input=text,
@@ -262,6 +295,8 @@ def copy_to_host_clipboard(text: str) -> bool:
                 )
                 if proc.returncode == 0:
                     return True
+            except (OSError, subprocess.SubprocessError):
+                continue
     except Exception:
         return False
     return False
@@ -316,6 +351,9 @@ def launch_ide(
     elif os.name == "nt":
         argv = [exe, str(cwd)]
         cflags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
+    elif sys.platform == "darwin" and exe.endswith(".app"):
+        argv = ["open", "-a", exe, str(cwd)]
+        cflags = 0
     else:
         argv = [exe, str(cwd)]
         cflags = 0
@@ -327,7 +365,7 @@ def launch_ide(
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
-        if os.name == "nt":
+        if _is_windows():
             popen_kwargs["creationflags"] = cflags
         else:
             popen_kwargs["start_new_session"] = True
@@ -342,7 +380,11 @@ def launch_ide(
             "matchedProcess": status.get("matchedProcess") or "",
             "cwd": cwd,
             "clipboardCopied": copied,
-            "message": f"已启动 {display_label} 并打开工作区，交接上下文与需求语句已复制到剪贴板",
+            "message": (
+                f"已启动 {display_label} 并打开工作区，交接上下文与需求语句已复制到剪贴板"
+                if copied
+                else f"已启动 {display_label} 并打开工作区"
+            ),
         }
     except OSError as exc:
         return {
@@ -388,6 +430,72 @@ def _interactive_cli_argv(spec: dict[str, Any], model: str = "") -> list[str]:
     return [resolved, *args]
 
 
+def _terminal_result(
+    *,
+    ok: bool,
+    launched: bool = False,
+    terminal: str = "",
+    pid: int | None = None,
+    script_path: str = "",
+    prompt_file: str = "",
+    clipboard_copied: bool = False,
+    command: str = "",
+    message: str = "",
+    error: str = "",
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": bool(ok),
+        "launched": bool(launched),
+        "pid": pid,
+        "terminal": terminal,
+        "scriptPath": script_path,
+        "promptFile": prompt_file,
+        "clipboardCopied": bool(clipboard_copied),
+        "command": command,
+        "message": message,
+        "error": error,
+    }
+    return out
+
+
+def _write_private_file(path: Path, content: str, *, encoding: str = "utf-8", mode: int = 0o600) -> None:
+    if os.name == "posix":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(path, flags, mode)
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(content)
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+    else:
+        path.write_text(content, encoding=encoding)
+
+
+def _detect_linux_terminal(script_path: Path, cwd: str) -> tuple[str, list[str]] | None:
+    candidates = (
+        ("x-terminal-emulator", lambda exe: [exe, "-e", str(script_path)]),
+        ("gnome-terminal", lambda exe: [exe, f"--working-directory={cwd}", "--", str(script_path)]),
+        ("konsole", lambda exe: [exe, "--workdir", str(cwd), "-e", str(script_path)]),
+        ("kitty", lambda exe: [exe, "--directory", str(cwd), str(script_path)]),
+        ("alacritty", lambda exe: [exe, "--working-directory", str(cwd), "-e", str(script_path)]),
+        ("wezterm", lambda exe: [exe, "start", "--cwd", str(cwd), "--", str(script_path)]),
+        ("xfce4-terminal", lambda exe: [exe, "--working-directory", str(cwd), "-e", str(script_path)]),
+        ("xterm", lambda exe: [exe, "-e", str(script_path)]),
+    )
+    for name, builder in candidates:
+        exe = shutil.which(name)
+        if exe:
+            return name, builder(exe)
+    return None
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def open_cli_terminal(
     spec: dict[str, Any],
     cwd: str,
@@ -405,35 +513,44 @@ def open_cli_terminal(
     is_login = str(mode or "").strip().lower() == "login"
     resolved = str(spec.get("resolvedPath") or spec.get("binary") or "").strip()
     if not resolved and not argv_override:
-        return {"ok": False, "error": f"{spec.get('label') or spec.get('id')} 可执行文件未找到"}
+        return _terminal_result(ok=False, error=f"{spec.get('label') or spec.get('id')} 可执行文件未找到")
 
     runs_dir = Path(runs_dir)
-    runs_dir.mkdir(parents=True, exist_ok=True)
-    suffix = str(run_id) if run_id is not None else str(int(time.time()))
+    suffix_base = str(run_id) if run_id is not None else str(int(time.time()))
+    suffix = f"{suffix_base}-{secrets.token_hex(4)}"
     prompt_file = ""
     copied = False
-    if not is_login:
-        pf_path = runs_dir / f"terminal-prompt-{suffix}.md"
-        prompt_text = str(prompt or "")
-        pf_path.write_text(prompt_text, encoding="utf-8")
-        prompt_file = str(pf_path)
-        copied = copy_to_host_clipboard(prompt_text) if prompt_text else False
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix":
+            try:
+                os.chmod(runs_dir, 0o700)
+            except OSError:
+                pass
+        if not is_login:
+            pf_path = runs_dir / f"terminal-prompt-{suffix}.md"
+            prompt_text = str(prompt or "")
+            _write_private_file(pf_path, prompt_text, encoding="utf-8", mode=0o600)
+            prompt_file = str(pf_path)
+            copied = copy_to_host_clipboard(prompt_text) if prompt_text else False
+    except OSError as exc:
+        return _terminal_result(ok=False, error=f"写入终端交接文件失败: {exc}")
 
     argv = list(argv_override) if argv_override else _interactive_cli_argv(spec, model=model)
     exe = argv[0]
     cli_args = argv[1:]
     preview = " ".join(f'"{a}"' if " " in a else a for a in argv)
+    label = str(spec.get("label") or spec.get("id") or "CLI")
 
-    if os.name == "nt":
+    if _is_windows():
         script_prefix = "launch-login-" if is_login else "launch-terminal-"
         script_path = runs_dir / f"{script_prefix}{suffix}.ps1"
         args_expr = " ".join(_ps_quote(a) for a in cli_args)
         invoke_line = f"& {_ps_quote(exe)}" + (f" {args_expr}" if args_expr else "")
-        label = str(spec.get("label") or spec.get("id") or "CLI")
         if is_login:
             ps_lines = [
                 f"Set-Location -LiteralPath {_ps_quote(str(cwd))}",
-                f"Write-Host {_ps_quote('[FlowOps Gateway] ' + label + ' · 首次接入登录')} -ForegroundColor Cyan",
+                f"Write-Host {_ps_quote('[MeshBaton] ' + label + ' · 首次接入登录')} -ForegroundColor Cyan",
                 f"Write-Host {_ps_quote('工作目录: ' + str(cwd))} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('登录命令: ' + preview)} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('请在当前终端完成账号登录 / 设备码授权，完成后可返回网关点击「重新探测本机 CLI」或刷新模型。')} -ForegroundColor Green",
@@ -448,15 +565,18 @@ def open_cli_terminal(
             )
             ps_lines = [
                 f"Set-Location -LiteralPath {_ps_quote(str(cwd))}",
-                f"Write-Host {_ps_quote('[FlowOps Gateway] ' + label + (f' ({model})' if model else ''))} -ForegroundColor Cyan",
+                f"Write-Host {_ps_quote('[MeshBaton] ' + label + (f' ({model})' if model else ''))} -ForegroundColor Cyan",
                 f"Write-Host {_ps_quote('工作目录: ' + str(cwd))} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote('交接文件: ' + prompt_file)} -ForegroundColor DarkGray",
                 f"Write-Host {_ps_quote(clip_msg)} -ForegroundColor Green",
                 "Write-Host ''",
                 invoke_line,
             ]
-        # PowerShell 5.1 requires UTF-8 BOM to parse non-ASCII literals reliably.
-        script_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig")
+        try:
+            # PowerShell 5.1 requires UTF-8 BOM to parse non-ASCII literals reliably.
+            _write_private_file(script_path, "\n".join(ps_lines) + "\n", encoding="utf-8-sig", mode=0o700)
+        except OSError as exc:
+            return _terminal_result(ok=False, prompt_file=prompt_file, clipboard_copied=copied, command=preview, error=f"写入启动脚本失败: {exc}")
 
         ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
         wt_exe = shutil.which("wt")
@@ -482,28 +602,111 @@ def open_cli_terminal(
                 stderr=subprocess.DEVNULL,
                 creationflags=cflags,
             )
-            return {
-                "ok": True,
-                "launched": True,
-                "pid": proc.pid,
-                "terminal": terminal_name,
-                "scriptPath": str(script_path),
-                "promptFile": prompt_file,
-                "clipboardCopied": copied,
-                "command": preview,
-                "message": (
+            return _terminal_result(
+                ok=True,
+                launched=True,
+                pid=proc.pid,
+                terminal=terminal_name,
+                script_path=str(script_path),
+                prompt_file=prompt_file,
+                clipboard_copied=copied,
+                command=preview,
+                message=(
                     f"已自动拉起登录终端（{preview}），请在弹出的终端中完成登录授权"
                     if is_login
                     else "已在独立终端启动 CLI" + ("，并复制交接上下文与需求语句到剪贴板" if copied else "")
                 ),
-            }
+            )
         except OSError as exc:
-            return {"ok": False, "error": f"打开独立终端失败: {exc}"}
+            return _terminal_result(
+                ok=False,
+                script_path=str(script_path),
+                prompt_file=prompt_file,
+                clipboard_copied=copied,
+                command=preview,
+                error=f"打开独立终端失败: {exc}",
+            )
 
-    return {
-        "ok": False,
-        "promptFile": prompt_file,
-        "clipboardCopied": copied,
-        "command": preview,
-        "error": f"当前平台 ({sys.platform}) 暂不支持自动弹窗终端，请在终端运行: {preview}",
-    }
+    # POSIX (macOS / Linux) interactive terminal launcher
+    script_ext = ".command" if sys.platform == "darwin" else ".sh"
+    script_prefix = "launch-login-" if is_login else "launch-terminal-"
+    script_path = runs_dir / f"{script_prefix}{suffix}{script_ext}"
+    quoted_cwd = shlex.quote(str(cwd))
+    quoted_cmd = " ".join(shlex.quote(a) for a in argv)
+    banner_title = f"[MeshBaton] {label}" + (" · Login" if is_login else (f" ({model})" if model else ""))
+    sh_lines = [
+        "#!/bin/sh",
+        f"cd {quoted_cwd} || exit 1",
+        f"printf '%s\\n' {shlex.quote(banner_title)}",
+        f"printf 'Workspace: %s\\n' {shlex.quote(str(cwd))}",
+    ]
+    if prompt_file:
+        sh_lines.append(f"printf 'Prompt file: %s\\n' {shlex.quote(prompt_file)}")
+    sh_lines.append(f"exec {quoted_cmd}")
+    try:
+        _write_private_file(script_path, "\n".join(sh_lines) + "\n", encoding="utf-8", mode=0o700)
+    except OSError as exc:
+        return _terminal_result(
+            ok=False,
+            prompt_file=prompt_file,
+            clipboard_copied=copied,
+            command=preview,
+            error=f"写入 POSIX 启动脚本失败: {exc}",
+        )
+
+    if sys.platform == "darwin":
+        term_prog = os.environ.get("TERM_PROGRAM", "")
+        if term_prog == "iTerm.app" and Path("/Applications/iTerm.app").exists():
+            terminal_name = "iTerm2"
+            launch_argv = ["open", "-a", "iTerm", str(script_path)]
+        else:
+            terminal_name = "Terminal.app"
+            launch_argv = ["open", "-a", "Terminal", str(script_path)]
+    else:
+        found = _detect_linux_terminal(script_path, str(cwd))
+        if found is None:
+            return _terminal_result(
+                ok=False,
+                launched=False,
+                script_path=str(script_path),
+                prompt_file=prompt_file,
+                clipboard_copied=copied,
+                command=preview,
+                error=f"未检测到图形终端（已生成启动脚本 {script_path}），请在终端运行: {preview}",
+            )
+        terminal_name, launch_argv = found
+
+    try:
+        proc = subprocess.Popen(
+            launch_argv,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return _terminal_result(
+            ok=True,
+            launched=True,
+            pid=proc.pid,
+            terminal=terminal_name,
+            script_path=str(script_path),
+            prompt_file=prompt_file,
+            clipboard_copied=copied,
+            command=preview,
+            message=(
+                f"已通过 {terminal_name} 拉起登录终端（{preview}）"
+                if is_login
+                else f"已通过 {terminal_name} 启动 CLI" + ("，并复制交接上下文到剪贴板" if copied else "")
+            ),
+        )
+    except OSError as exc:
+        return _terminal_result(
+            ok=False,
+            terminal=terminal_name,
+            script_path=str(script_path),
+            prompt_file=prompt_file,
+            clipboard_copied=copied,
+            command=preview,
+            error=f"拉起 {terminal_name} 失败: {exc}",
+        )

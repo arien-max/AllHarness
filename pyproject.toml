@@ -7,7 +7,7 @@ name = "meshbaton"
 version = "0.2.0"
 description = "MeshBaton — Zero-dependency local multi-agent mesh & handoff control plane (file-scope locks, evidence-backed handoffs, cross-harness CLI/MCP/ACP)"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = []
 keywords = [
@@ -48,9 +48,12 @@ scopebaton-mcp = "agent_board.mcp_server:main"
 agentmux = "agent_board.server:main"
 
 [tool.setuptools]
-packages = ["agent_board"]
 package-dir = {"" = "src"}
 include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["agent_board*"]
 
 [tool.setuptools.package-data]
 agent_board = [

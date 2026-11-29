@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from typing import Any
 
 from .session_discovery import _redact_secrets
@@ -417,6 +418,27 @@ def diff_worktree(repo_root: str | Path, worktree_path: str | Path, *, base_ref:
     }
 
 
+def _main_repo_in_progress_git_op(root: Path) -> str:
+    """Return active Git operation name if main repo is mid-merge/rebase/cherry-pick."""
+    code, out, _ = _git_text(root, ["rev-parse", "--git-dir"], cwd=root, timeout=5)
+    if code != 0 or not out.strip():
+        return ""
+    git_dir = Path(out.strip())
+    if not git_dir.is_absolute():
+        git_dir = (root / git_dir).resolve()
+    for marker, label in (
+        ("MERGE_HEAD", "merge"),
+        ("REBASE_HEAD", "rebase"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ):
+        if (git_dir / marker).exists():
+            return label
+    return ""
+
+
 def integrate_worktree(
     repo_root: str | Path,
     worktree_path: str | Path,
@@ -450,11 +472,29 @@ def integrate_worktree(
         if not branch:
             return {"ok": False, "error": "Worktree 处于 detached HEAD，无法 merge，请使用 patch 模式"}
         if dry_run:
-            c_m, _, err_m = _git_text(root, ["merge", "--no-commit", "--no-ff", branch], cwd=root, timeout=20, read_only=False)
-            _git_text(root, ["merge", "--abort"], cwd=root, timeout=10, read_only=False)
-            if c_m != 0:
-                return {"ok": False, "conflict": True, "error": "存在合并冲突，未修改主工作区", "conflictDetails": err_m[:1500]}
-            return {"ok": True, "dryRun": True, "conflict": False, "mode": "merge", "branch": branch}
+            # Prefer Git 2.38+ `merge-tree --write-tree` (zero working-tree mutation).
+            c_mt, out_mt, err_mt = _git_text(root, ["merge-tree", "--write-tree", "HEAD", branch], cwd=root, timeout=20)
+            if c_mt == 0:
+                return {"ok": True, "dryRun": True, "conflict": False, "mode": "merge", "branch": branch}
+            combined_mt = (err_mt or out_mt or "").lower()
+            if "unknown" not in combined_mt and "usage:" not in combined_mt and c_mt == 1:
+                return {"ok": False, "conflict": True, "error": "存在合并冲突，未修改主工作区", "conflictDetails": (err_mt or out_mt)[:1500]}
+            # Fallback for Git < 2.38: isolated temporary detached worktree (never touch main workspace).
+            with tempfile.TemporaryDirectory(prefix="meshbaton-merge-check-") as tmp_dir:
+                tmp_wt = Path(tmp_dir) / "wt"
+                c_add, _, err_add = _git_text(root, ["worktree", "add", "--detach", str(tmp_wt), "HEAD"], cwd=root, timeout=15, read_only=False)
+                if c_add != 0:
+                    return {"ok": False, "error": f"创建隔离预检工作区失败: {err_add[:400]}"}
+                try:
+                    c_m, out_m, err_m = _git_text(root, ["merge", "--no-commit", "--no-ff", branch], cwd=tmp_wt, timeout=20, read_only=False)
+                    if c_m != 0:
+                        return {"ok": False, "conflict": True, "error": "存在合并冲突，未修改主工作区", "conflictDetails": (err_m or out_m)[:1500]}
+                    return {"ok": True, "dryRun": True, "conflict": False, "mode": "merge", "branch": branch}
+                finally:
+                    _git_text(root, ["worktree", "remove", "--force", str(tmp_wt)], cwd=root, timeout=10, read_only=False)
+        in_prog = _main_repo_in_progress_git_op(root)
+        if in_prog:
+            return {"ok": False, "error": f"主工作区当前处于 {in_prog} 进行中，请先完成或中止后再集成"}
         c_m, out_m, err_m = _git_text(root, ["merge", "--no-ff", branch], cwd=root, timeout=20, read_only=False)
         if c_m != 0:
             _git_text(root, ["merge", "--abort"], cwd=root, timeout=10, read_only=False)

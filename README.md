@@ -14,6 +14,7 @@
 <p>
   <a href="https://github.com/arien-max/MeshBaton/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/arien-max/MeshBaton/ci.yml?style=flat-square&label=CI&logo=github" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Harnesses-36%2B%20CLIs%20%26%20IDEs-a586f5?style=flat-square" alt="36+ CLIs & IDEs" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-38BDF8?style=flat-square" alt="Windows | macOS | Linux" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-38BDF8?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-34D399?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20%2B%20HTTP%2FSSE-A855F7?style=flat-square" alt="MCP + HTTP/SSE" />
@@ -148,9 +149,10 @@ pip install -e .
    meshbaton done 1 --note "Accepted"
    ```
 
-3. **Run the built-in 3-Harness Collaboration Relay Demo** (`claude-code → codex → opencode` with lock conflict, execution fencing, restart recovery, and SSE `Last-Event-ID` replay):
+3. **Run the built-in 3-Harness Collaboration Relay Demo & Environment Doctor** (`claude-code → codex → opencode` with lock conflict, execution fencing, restart recovery, and SSE `Last-Event-ID` replay):
    ```sh
    meshbaton demo
+   meshbaton doctor
    ```
 
 ---

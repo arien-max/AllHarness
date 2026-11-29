@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import signal
 import socket
 import stat
 import sys
@@ -37,6 +38,25 @@ else:  # direct source-tree script execution
     from agent_board import pairing  # noqa: E402
     from agent_board import security  # noqa: E402
     from agent_board.store import Board  # noqa: E402
+
+
+MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, int, str]:
+    """Read HTTP request body safely with bounds checking (400 / 413)."""
+    raw_len = handler.headers.get("Content-Length")
+    if not raw_len:
+        return b"", 200, ""
+    try:
+        length = int(str(raw_len).strip())
+    except ValueError:
+        return None, 400, "invalid Content-Length"
+    if length < 0:
+        return None, 400, "negative Content-Length"
+    if length > MAX_BODY_BYTES:
+        return None, 413, f"request body too large (max {MAX_BODY_BYTES} bytes)"
+    return (handler.rfile.read(length) if length else b""), 200, ""
 
 
 def _maybe_gzip(payload: bytes, headers: dict, accept: str = "") -> tuple[bytes, dict]:
@@ -109,11 +129,12 @@ def make_handler(board: Board):
                     err = json.dumps({"ok": False, "error": "上下文压缩需要本机 operator 权限"}, ensure_ascii=False).encode()
                     self._send(403, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
                     return
-                try:
-                    length = int(self.headers.get("Content-Length", "0") or 0)
-                except ValueError:
-                    length = 0
-                body = self.rfile.read(length) if length else b""
+                body, body_status, body_err = _read_request_body(self)
+                if body is None:
+                    self.close_connection = True
+                    err = json.dumps({"ok": False, "error": body_err}, ensure_ascii=False).encode()
+                    self._send(body_status, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
+                    return
                 self.close_connection = True
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -132,25 +153,34 @@ def make_handler(board: Board):
                 ticket, _role = board_api.browser_ticket(self.headers, direct)
                 if not ticket:
                     payload = board_page.render_locked()
-                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache"}
+                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"}
                     if board_api.cookie_session_value(self.headers):
                         hdrs["Set-Cookie"] = board_api.clear_session_cookie()
                 else:
                     payload = board_page.render(ticket)
                     hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-                            "Pragma": "no-cache", "Set-Cookie": board_api.session_cookie(ticket)}
+                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+                            "Set-Cookie": board_api.session_cookie(ticket)}
                 payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
                 hdrs.setdefault("Content-Length", str(len(payload)))
                 self._send(200, hdrs, payload)
                 return
 
-            try:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-            except ValueError:
-                length = 0
-            body = self.rfile.read(length) if length else b""
+            body, body_status, body_err = _read_request_body(self)
+            if body is None:
+                self.close_connection = True
+                err = json.dumps({"ok": False, "error": body_err}, ensure_ascii=False).encode()
+                self._send(body_status, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
+                return
             is_local = security.direct_local_authority(self.client_address[0], self.headers)
-            status, hdrs, payload = board_api.dispatch(self.command, self.path, self.headers, body, is_local, board)
+            try:
+                status, hdrs, payload = board_api.dispatch(self.command, self.path, self.headers, body, is_local, board)
+            except Exception:
+                logging.exception("unhandled exception in board_api.dispatch for %s %s", self.command, route)
+                err = json.dumps({"ok": False, "error": "internal_server_error"}, ensure_ascii=False).encode()
+                self._send(500, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
+                return
             if self.command != "HEAD":
                 payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
             self._send(status, hdrs, payload)
@@ -168,6 +198,56 @@ def make_handler(board: Board):
 class StandaloneServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
+    daemon_threads = True
+    block_on_close = False
+
+
+def _acquire_state_dir_lock(state_dir: Path):
+    """Acquire a non-blocking process-lifetime exclusive lock on `state_dir/instance.lock`."""
+    prepare_private_state_dir(state_dir)
+    lock_path = state_dir / "instance.lock"
+    if lock_path.is_symlink():
+        raise ValueError("instance.lock must not be a symlink")
+    fh = open(lock_path, "a+b")
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            if lock_path.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+                fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n".encode("ascii"))
+        fh.flush()
+        return fh
+    except OSError:
+        fh.close()
+        raise
+
+
+def _release_state_dir_lock(fh) -> None:
+    if fh is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
 
 
 def loopback_bind_host(value: str) -> str:
@@ -254,7 +334,7 @@ def load_or_create_admin_token(state_dir: Path, cli_key: str = "") -> str:
     prepare_private_state_dir(state_dir)
     if cli_key:
         return validate_admin_token(cli_key, "CLI --key")
-    for env_name in ("SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
+    for env_name in ("MESHBATON_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
         env_key = os.environ.get(env_name) or ""
         if env_key:
             return validate_admin_token(env_key, env_name)
@@ -317,22 +397,33 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bind_host = loopback_bind_host(args.host)
     except ValueError as exc:
-        print(f"[scopebaton] refused bind host: {exc}", file=sys.stderr, flush=True)
+        print(f"[meshbaton] refused bind host: {exc}", file=sys.stderr, flush=True)
         return 2
     try:
         token = load_or_create_admin_token(state_dir, args.key)
     except (ValueError, OSError) as exc:
-        print(f"[scopebaton] administrator token unavailable: {exc}", file=sys.stderr, flush=True)
+        print(f"[meshbaton] administrator token unavailable: {exc}", file=sys.stderr, flush=True)
         return 2
     if not token:
-        print("[scopebaton] no administrator token available; refusing to start", file=sys.stderr, flush=True)
+        print("[meshbaton] no administrator token available; refusing to start", file=sys.stderr, flush=True)
+        return 2
+    try:
+        state_lock = _acquire_state_dir_lock(state_dir)
+    except (OSError, ValueError) as exc:
+        print(f"[meshbaton] state directory is already locked by another running instance ({state_dir}): {exc}", file=sys.stderr, flush=True)
         return 2
     board_api.TOKEN = token
     board_api.SECURITY_LOG = state_dir / "security.log"
 
     board = Board(state_dir=state_dir, repo_root=workspace)
     pwd_path, pwd_created = pairing.bootstrap_standalone_console_password(state_dir, board)
-    srv = server_class_for_host(bind_host)((bind_host, args.port), make_handler(board))
+    try:
+        srv = server_class_for_host(bind_host)((bind_host, args.port), make_handler(board))
+    except OSError as exc:
+        print(f"[meshbaton] cannot bind {bind_host}:{args.port}: {exc} (port already in use? try --port 0)", file=sys.stderr, flush=True)
+        board.close_db()
+        _release_state_dir_lock(state_lock)
+        return 2
     actual_port = int(srv.server_address[1])
     shown_host = _display_host(bind_host)
     gateway_url = f"http://{shown_host}:{actual_port}"
@@ -357,17 +448,34 @@ def main(argv: list[str] | None = None) -> int:
         board.hub.warm_cache_async()
     except Exception as exc:
         logging.warning("hub warm-up failed: %s", type(exc).__name__)
-    print(f"[scopebaton] listening on {gateway_url}/_board (workspace={workspace} state={state_dir})", flush=True)
+    print(f"[meshbaton] listening on {gateway_url}/_board (workspace={workspace} state={state_dir})", flush=True)
     if pwd_created and pwd_path is not None:
-        print(f"[scopebaton] browser unlock password initialized at {pwd_path} (CLI/MCP use {state_dir / 'admin-token'})", flush=True)
+        print(f"[meshbaton] browser unlock password initialized at {pwd_path} (CLI/MCP use {state_dir / 'admin-token'})", flush=True)
+
+    def _graceful_signal(_signum, _frame):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            try:
+                signal.signal(sig, _graceful_signal)
+            except (ValueError, OSError):
+                pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        pairing.remove_runtime_descriptor(state_dir, workspace=workspace)
-        srv.server_close()
-        board.close_db()
+        for cleanup in (
+            lambda: pairing.remove_runtime_descriptor(state_dir, workspace=workspace),
+            srv.server_close,
+            board.close_db,
+            lambda: _release_state_dir_lock(state_lock),
+        ):
+            try:
+                cleanup()
+            except Exception:
+                pass
     return 0
 
 

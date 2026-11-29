@@ -305,7 +305,7 @@ def _discover_project_token_file(start_dir: Path) -> dict:
     if cur.is_file():
         cur = cur.parent
     while True:
-        for folder in (".scopebaton", ".flowops"):
+        for folder in (".meshbaton", ".scopebaton", ".flowops"):
             candidate = cur / folder / "gateway-token"
             data = _read_json_file(candidate)
             project = str(data.get("project") or "").strip()
@@ -430,8 +430,8 @@ def discover_local_runtime(start_dir: str | Path = "", *, state_dir: str | Path 
             "pid": int(rt.get("pid") or 0),
         }
 
-    env_url = os.environ.get("SCOPEBATON_URL") or os.environ.get("FLOWOPS_MAINT_URL") or ""
-    env_key = os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
+    env_url = os.environ.get("MESHBATON_URL") or os.environ.get("SCOPEBATON_URL") or os.environ.get("FLOWOPS_MAINT_URL") or ""
+    env_key = os.environ.get("MESHBATON_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
     if env_key:
         gateway = _valid_loopback_gateway(env_url) or DEFAULT_HOST_URL
         return {

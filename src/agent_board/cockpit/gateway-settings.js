@@ -38,6 +38,42 @@ function gwsText(zh, en) {
   return (typeof state !== 'undefined' && state.lang === 'en') ? en : zh;
 }
 
+(function gwsInitDefaultPasswordNotice() {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  try {
+    if (sessionStorage.getItem('meshbaton.defaultPwdDismissed') === '1') return;
+  } catch (e) {}
+  setTimeout(function() {
+    if (typeof fetchJson !== 'function') return;
+    fetchJson('/_board/api/auth/status', { headers: (typeof headers === 'function' ? headers() : {}) }, 4000).then(function(res) {
+      if (!res || !res.ok || !res.body || !res.body.operatorIsDefault) return;
+      if (document.getElementById('mb-default-pwd-banner')) return;
+      var main = document.querySelector('.main') || document.body;
+      if (!main) return;
+      var bar = document.createElement('div');
+      bar.id = 'mb-default-pwd-banner';
+      bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;margin:0 0 8px 0;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.42);color:var(--ink,#f8fafc);font-size:12px;';
+      bar.innerHTML = '<span>' + gwsText('安全提示：当前仍在使用默认控制台密码 abc123，建议首次登录后前往「设置 → 安全」修改。', 'Security notice: still using default console password abc123. Please change it in Settings → Security.') + '</span>' +
+        '<span style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="btn sm" id="mb-goto-sec">' + gwsText('去修改', 'Change') + '</button>' +
+        '<button type="button" class="btn sm" id="mb-dismiss-pwd">' + gwsText('忽略', 'Dismiss') + '</button>' +
+        '</span>';
+      main.insertBefore(bar, main.firstChild);
+      var go = document.getElementById('mb-goto-sec');
+      if (go) go.addEventListener('click', function() {
+        gwsActiveTab = 'security';
+        var navBtn = document.querySelector('[data-view="settings"]');
+        if (navBtn) navBtn.click();
+      });
+      var dis = document.getElementById('mb-dismiss-pwd');
+      if (dis) dis.addEventListener('click', function() {
+        try { sessionStorage.setItem('meshbaton.defaultPwdDismissed', '1'); } catch (e) {}
+        bar.remove();
+      });
+    });
+  }, 1500);
+})();
+
 function gwGetSettings() {
   var raw = {};
   try {
