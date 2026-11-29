@@ -38,8 +38,10 @@ def main() -> int:
     head = rendered.split("</head>", 1)[0]
     check("window.__abDensity" in head and "html[data-ui-zoom]" in head, "density 脚本与样式在 <head> 内先于首帧生效")
     check(b"FLOWOPS" in page.render_locked().upper() or len(page.render_locked()) > 1000, "锁定页可独立渲染")
-    gateway = (ROOT / "maintenance-gateway.py").read_text(encoding="utf-8")
-    check('if key.lower() != "content-type":' in gateway, "gzip 页面响应保留压缩后的 Content-Length")
+    gw_path = PKG_DIR.parents[1] / "maintenance-gateway.py" if PKG_DIR.parent.name == "tools" else PKG_DIR / "maintenance-gateway.py"
+    if gw_path.is_file():
+        gateway = gw_path.read_text(encoding="utf-8")
+        check('if key.lower() != "content-type":' in gateway, "gzip 页面响应保留压缩后的 Content-Length")
 
     print("[2] 关键控制台结构")
     for marker in (

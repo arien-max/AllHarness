@@ -33,7 +33,7 @@ class MeshBatonStandaloneTest(unittest.TestCase):
                 self.assertEqual(c2.get("decision"), "blocked")
                 self.assertTrue(c2.get("conflicts"), "Expected overlap conflict alert on src/auth.py")
 
-                done = board.done(tid, agent="claude-code-fox", note="Verified")
+                done = board.close(tid, agent="claude-code-fox", result="done", note="Verified")
                 self.assertTrue(done["ok"], done)
             finally:
                 board.close_db()
