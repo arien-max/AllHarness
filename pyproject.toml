@@ -49,17 +49,11 @@ agentmux = "agent_board.server:main"
 
 [tool.setuptools]
 packages = ["agent_board"]
-package-dir = {agent_board = "."}
+package-dir = {"" = "src"}
 include-package-data = false
 
 [tool.setuptools.package-data]
 agent_board = [
-    "LICENSE",
-    "README.md",
-    "MCP.md",
-    "CAPABILITY-MATRIX.md",
-    "SECURITY.md",
-    "CHANGELOG.md",
     "cockpit.html",
     "openapi.json",
     "cockpit/*.css",
@@ -67,6 +61,4 @@ agent_board = [
     "cockpit/manifest.json",
     "brand/favicon.ico",
     "brand/agentboard-mark.png",
-    "brand/*.svg",
-    "brand/cockpit-preview.png",
 ]

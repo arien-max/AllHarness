@@ -9,9 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-PKG_DIR = Path(__file__).resolve().parent
-if PKG_DIR.parent.name == "tools":
-    sys.path.insert(0, str(PKG_DIR.parent))
+PKG_DIR = Path(__file__).resolve().parents[1] / "src" / "agent_board"
+sys.path.insert(0, str(PKG_DIR.parent))
 
 from agent_board import page  # noqa: E402
 
