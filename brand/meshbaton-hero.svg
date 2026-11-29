@@ -38,12 +38,12 @@
 
   <!-- Left: MeshBaton Logo Mark + Title -->
   <g transform="translate(56, 62)">
-    <rect x="0" y="0" width="64" height="64" rx="16" fill="#131B2E" stroke="#334155"/>
-    <path d="M12 18 H32 L41 29 H32.5 L29 24.5 H12 Z" fill="#38BDF8"/>
-    <rect x="31" y="29" width="7" height="7" rx="1.5" fill="#F8FAFC" filter="url(#glow)">
-      <animate attributeName="opacity" values="0.65;1;0.65" dur="2.2s" repeatCount="indefinite"/>
+    <rect width="64" height="64" rx="14" fill="#150d1f" stroke="#a586f5" stroke-opacity="0.35"/>
+    <path d="M10.6 15H31.2L40.8 27H32L28.4 22.4H10.6Z" fill="#a586f5"/>
+    <rect x="31.5" y="28.5" width="6.2" height="6.2" fill="#f0e9fb" filter="url(#glow)">
+      <animate attributeName="opacity" values="0.7;1;0.7" dur="2.2s" repeatCount="indefinite"/>
     </rect>
-    <path d="M52 46 H32 L23 35 H31.5 L35 39.5 H52 Z" fill="#A855F7"/>
+    <path d="M53.4 48.2H32.8L23.2 36.2H32L35.6 40.8H53.4Z" fill="#a586f5"/>
   </g>
 
   <text x="138" y="102" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="42" font-weight="800" letter-spacing="-0.8">

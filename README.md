@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://github.com/arien-max/MeshBaton">
-  <img src="brand/meshbaton-logo.svg" alt="MeshBaton Logo" width="88" height="88" />
+  <img src="brand/meshbaton-logo.svg" alt="MeshBaton Logo" width="84" height="84" />
 </a>
 
 <h1>MeshBaton</h1>
@@ -21,11 +21,11 @@
 
 <p>
   <a href="#-3-minute-quickstart">Quickstart</a> ·
-  <a href="#-live-cockpit-walkthrough--demo">Live UI Walkthrough</a> ·
+  <a href="#-real-ai-chat-handoff--cockpit-demo">Live Video &amp; Screenshots</a> ·
   <a href="#-the-problem-vs-meshbaton">Why MeshBaton</a> ·
   <a href="#-supported-ai-coding-harnesses">Supported Harnesses</a> ·
   <a href="#-mcp-integration">MCP Setup</a> ·
-  <a href="SECURITY.md">Security</a>
+  <a href=".github/SECURITY.md">Security</a>
 </p>
 
 <br />
@@ -38,6 +38,40 @@
 
 ---
 
+## 🎬 Real AI Chat Handoff & Cockpit Demo
+
+### 1. Live AI Chat Handoff & Context Compression (Real Browser Recording)
+
+Watch **MeshBaton Cockpit** in action: unlocking the local control plane, inspecting claimed file scopes, switching into **AI Chat Handoff**, reviewing compressed cross-harness context, and inspecting the live **Topology & Locks** mesh:
+
+<div align="center">
+  <img src="brand/ai-handoff-demo.gif" alt="MeshBaton Real AI Chat Handoff &amp; Cockpit Demo" width="100%" />
+  <p><sub>Prefer full HD? <a href="brand/ai-handoff-demo.mp4">Download / Watch MP4</a></sub></p>
+</div>
+
+### 2. Real Cockpit & AI Handoff Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Task Control &amp; Scope Workbench</strong><br />
+      <img src="brand/cockpit-preview.png" alt="MeshBaton Task Control Cockpit" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>AI Chat Handoff &amp; Context Compression</strong><br />
+      <img src="brand/ai-handoff-preview.png" alt="MeshBaton AI Chat Handoff Console" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### 3. Multi-Harness CLI Relay (Animated)
+
+<div align="center">
+  <img src="brand/meshbaton-demo.svg" alt="MeshBaton 3-Harness Collaboration Relay Demo" width="92%" />
+</div>
+
+---
+
 ## 🔥 The Problem vs. MeshBaton
 
 Running multiple AI coding agents in parallel (**vibe coding** with **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cursor**, **Devin**, or **Aider**) on the same Git repository or worktree usually breaks down fast:
@@ -45,40 +79,16 @@ Running multiple AI coding agents in parallel (**vibe coding** with **Claude Cod
 | Without MeshBaton | With MeshBaton |
 |---|---|
 | Two agents edit `src/auth.py` at the same time and overwrite each other | 🔒 **File-Scope Claims & Exclusive Locks** block or queue collisions before a single byte is written |
-| Switching from Claude Code to Codex means manually copy-pasting diffs & prompts | ↻ **Evidence-Backed Handoffs** pass `git diff`, test exit codes, and execution fencing in one command |
+| Switching from Claude Code to Codex means manually copy-pasting diffs & prompts | ↻ **Evidence-Backed Handoffs** pass `git diff`, test exit codes, and compressed chat context in one click |
 | Heavy orchestrators force you into Docker, Redis, or proprietary cloud wrappers | 🪶 **Zero-Dependency Local Daemon** built on Python 3.11+ stdlib (`sqlite3` WAL + `ThreadingHTTPServer`) |
 | Agents silently lose track of verification or skip independent review | ✅ **3-Stage Review Pipeline** (`claim → verify → independent_review → done`) with gateway-verified receipts |
 
 ---
 
-## 🎬 Live Cockpit Walkthrough & Demo
-
-### 1. Real-Time Cockpit UI Operations (Animated)
-
-See how **MeshBaton Cockpit** prevents scope collisions, switches harnesses (`Claude Code → Codex CLI`), streams live verification logs over SSE, and releases locks automatically:
-
-<div align="center">
-  <img src="brand/meshbaton-ui-walkthrough.svg" alt="MeshBaton Real-Time Cockpit UI Interactive Walkthrough" width="100%" />
-</div>
-
-### 2. Multi-Harness CLI Relay (Animated)
-
-<div align="center">
-  <img src="brand/meshbaton-demo.svg" alt="MeshBaton 3-Harness Collaboration Relay Demo" width="92%" />
-</div>
-
-### 3. Actual Local Cockpit Screenshot
-
-<div align="center">
-  <img src="brand/cockpit-preview.png" alt="MeshBaton Cockpit Control Plane" width="96%" />
-</div>
-
----
-
 ## ✨ Core Capabilities
 
+- **💬 AI Chat Handoff & Context Compression** — Inspect live multi-turn agent conversations, compress long histories into structured handoff briefs, and transfer the baton across harnesses without losing context.
 - **🔒 File-Scope Locks & Conflict Queue** — Declare file or directory scopes (`meshbaton claim` / `meshbaton lock`). Overlapping writes are detected immediately and queued cleanly until the lock is released.
-- **↻ Cross-Harness Baton Handoff** — Hand off active tasks between **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Devin**, **Aider**, **Cursor**, and **Windsurf** with full Git evidence and verification logs attached.
 - **🔌 Native MCP + CLI + HTTP/SSE** — Connect any **Model Context Protocol (MCP)** client via `meshbaton-mcp` (stdio) or `/_board/mcp` (HTTP/SSE), or use the `meshbaton` CLI with automatic workspace pairing.
 - **🧠 Shared Skills & MCP Error Knowledge** — Discover local skills across clients, inject unified collaboration rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`), and share reusable MCP troubleshooting fixes.
 - **🛡️ Loopback-First Security & Secret Redaction** — Strict `127.0.0.1` authority boundary, PBKDF2-hashed console authentication, scoped `sbmcp_*` tokens, and automatic secret redaction on shared context.
@@ -92,7 +102,7 @@ MeshBaton works as a universal **multi-agent orchestration** & **worktree coordi
 - **Tier-1 First-Class**: `claude-code` (Anthropic Claude Code) · `codex` (OpenAI Codex CLI) · `opencode` (OpenCode)
 - **Full CLI / IDE / MCP Support**: `gemini-cli` (Google Gemini CLI) · `devin` (Cognition Devin) · `cursor` (Cursor Agent) · `windsurf` · `aider` · `antigravity` · `trae` · `copilot`
 
-See [CAPABILITY-MATRIX.md](CAPABILITY-MATRIX.md) for the full per-harness capability matrix.
+See [docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) for the full per-harness capability matrix.
 
 ---
 
@@ -139,7 +149,7 @@ Expose MeshBaton's scope locks, handoffs, and verification ledger directly to yo
 claude mcp add meshbaton -- meshbaton-mcp --workspace .
 ```
 
-See [MCP.md](MCP.md) for HTTP/SSE endpoints, Codex/Gemini/Cursor snippets, and the full tool catalog.
+See [docs/MCP.md](docs/MCP.md) for HTTP/SSE endpoints, Codex/Gemini/Cursor snippets, and the full tool catalog.
 
 ---
 
@@ -148,11 +158,10 @@ See [MCP.md](MCP.md) for HTTP/SSE endpoints, Codex/Gemini/Cursor snippets, and t
 ```text
 MeshBaton/
 ├── src/agent_board/     # Zero-dependency Python 3.11+ core & vanilla Cockpit UI
-├── brand/               # MeshBaton SVG logos, animated walkthroughs & screenshots
+├── brand/               # MeshBaton logos, live recordings & screenshots
+├── docs/                # MCP reference, Capability Matrix & Changelog
 ├── tests/               # Standalone unit tests & cockpit selftest
-├── MCP.md               # Stdio & HTTP/SSE MCP server reference
-├── CAPABILITY-MATRIX.md # Tier-1 harness support matrix
-├── SECURITY.md          # Loopback-only threat model & credential boundaries
+├── .github/             # CI workflow, Security policy & Contributing guide
 └── pyproject.toml       # PEP 621 package metadata & CLI entrypoints
 ```
 
