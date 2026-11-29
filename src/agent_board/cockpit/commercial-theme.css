@@ -991,9 +991,19 @@ html[data-theme="dark"] .btn.cg-bypass-btn.on:hover:not(:disabled),html[data-the
 .ob-overlay.open{display:block}
 .ob-spotlight{position:fixed;border-radius:14px;border:2px solid var(--accent);box-shadow:0 0 0 9999px rgba(5,10,20,.72),0 0 28px rgba(59,130,246,.45);pointer-events:none;transition:left .22s ease,top .22s ease,width .22s ease,height .22s ease}
 .ob-card{position:fixed;z-index:122;background:var(--glass-bg,var(--surface));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line-strong);border-radius:var(--radius,16px);padding:16px 18px;box-shadow:0 24px 60px rgba(0,0,0,.45);color:var(--ink)}
-.ob-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
-.ob-step{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 9px;border-radius:999px}
+.ob-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.ob-head-left{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.ob-page-tag{font-size:11px;font-weight:600;color:var(--ink-2);background:var(--surface-2);border:1px solid var(--line);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.ob-step{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 9px;border-radius:999px;white-space:nowrap}
 .ob-title{font-size:15px;font-weight:700;margin-bottom:6px;line-height:1.35}
 .ob-body{font-size:13px;line-height:1.6;color:var(--ink-2);margin-bottom:8px}
 .ob-hint{font-size:11.5px;line-height:1.45;margin-bottom:12px}
-.ob-foot{display:flex;justify-content:flex-end;gap:8px}
+.ob-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
+.ob-foot-left{display:flex;align-items:center;gap:10px;min-width:0}
+.ob-foot-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.ob-dots{display:flex;align-items:center;gap:5px}
+.ob-dot{width:6px;height:6px;border-radius:999px;background:var(--line-strong);border:0;padding:0;cursor:pointer;transition:width .18s ease,background-color .18s ease}
+.ob-dot.active{width:16px;background:var(--accent)}
+.ob-dismiss-all{background:none;border:0;padding:2px 0;color:var(--dim);font-size:11.5px;cursor:pointer;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.ob-dismiss-all:hover{color:var(--ink-2)}
+#btn-guide.guide-muted{opacity:.68}

@@ -1959,6 +1959,7 @@ function applyLang(lang, skipRender){
   var sizeSel = $('flt-size');
   if(sizeSel) Array.prototype.forEach.call(sizeSel.options,function(o){ o.textContent = o.value + ' / ' + t('page.perPage'); });
   applyTheme(document.documentElement.dataset.theme || 'dark');
+  try{ window.dispatchEvent(new CustomEvent('cockpit:langchange', { detail: { lang: state.lang } })); }catch(e){}
   if(!skipRender) rerenderLocalized();
 }
 function initLang(){
@@ -1995,6 +1996,7 @@ function switchView(v){
   if(v==='overview') refreshOverviewPanel(false);
   if(v==='projects') refreshHub(false);
   if(v==='settings' && typeof gwSettingsRender==='function') gwSettingsRender();
+  try{ window.dispatchEvent(new CustomEvent('cockpit:viewchange', { detail: { view: v } })); }catch(e){}
 }
 
 function bind(){

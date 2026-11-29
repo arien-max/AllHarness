@@ -89,6 +89,8 @@ def main() -> int:
         check(marker in rendered, f"AI 对话交接消息编辑回退重发与上下文复制包含 {marker}")
     for marker in ("data-view=\"settings\"", "id=\"view-settings\"", "gw-settings-root", "gwSettingsRender", "gwGetSettings", "gws-oai-save", "gws-pwd-save", "gws-pwd-logout", "gws-top-logout", "gws-session-logout", "gws-session-logout-all", "postBoard('auth/password'", "fetchJson('/_board/api/auth/status'", "postBoard('logout'"):
         check(marker in rendered, f"左侧网关设置页面与模型/压缩/密码配置包含 {marker}")
+    for marker in ("allharness.cockpit.guide.v2", "cockpit:viewchange", "getTours", "resetOnboardingGuide", "ob-page-tag", "ob-dots", "ob-dismiss-all"):
+        check(marker in rendered, f"按页面上下文新手引导包含 {marker}")
     check("api('/_board/" not in rendered and 'api("/_board/' not in rendered, "设置页不再调用未定义的 api() 函数")
     start = rendered.index("<script>") + len("<script>")
     end = rendered.index("</script>", start)
