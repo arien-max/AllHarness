@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_board import hub, server, store
+from agent_board import hub, pairing, server, store
 from agent_board.store import Board
 
 
@@ -50,6 +50,20 @@ class MeshBatonStandaloneTest(unittest.TestCase):
                 self.assertEqual(tok, "mb-test-key-123456")
 
             self.assertEqual(store._DEPS, {})
+
+    def test_default_console_password_is_abc123(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            root = Path(td)
+            state_dir = root / "state"
+            state_dir.mkdir()
+            board = Board(state_dir, repo_root=root)
+            try:
+                pwd_path, created = pairing.bootstrap_standalone_console_password(state_dir, board)
+                self.assertTrue(created)
+                self.assertIsNotNone(pwd_path)
+                self.assertEqual(pwd_path.read_text(encoding="ascii").strip(), "abc123")
+            finally:
+                board.close_db()
 
 
 if __name__ == "__main__":

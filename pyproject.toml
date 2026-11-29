@@ -10,6 +10,33 @@ readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = []
+keywords = [
+    "multi-agent",
+    "mcp",
+    "model-context-protocol",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "opencode",
+    "ai-coding",
+    "vibe-coding",
+    "file-lock",
+    "handoff",
+    "local-first",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/arien-max/MeshBaton"
+Repository = "https://github.com/arien-max/MeshBaton"
+Issues = "https://github.com/arien-max/MeshBaton/issues"
 
 [project.scripts]
 meshbaton = "agent_board.cli:main"
