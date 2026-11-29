@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="MeshBaton — Local Multi-Agent Mesh and Handoff Control Plane">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#14112B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="baton" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#C084FC" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="0.8" stroke-opacity="0.55"/>
+    </pattern>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background & Subtle Mesh Grid -->
+  <rect width="1120" height="340" rx="18" fill="url(#bg)"/>
+  <rect width="1120" height="340" rx="18" fill="url(#grid)"/>
+  <rect x="1" y="1" width="1118" height="338" rx="17" fill="none" stroke="#334155" stroke-opacity="0.7"/>
+
+  <!-- Ambient Glows -->
+  <circle cx="190" cy="110" r="140" fill="#38BDF8" fill-opacity="0.07"/>
+  <circle cx="920" cy="230" r="160" fill="#A855F7" fill-opacity="0.08"/>
+
+  <!-- Left: MeshBaton Logo Mark + Title -->
+  <g transform="translate(56, 62)">
+    <rect x="0" y="0" width="64" height="64" rx="16" fill="#131B2E" stroke="#334155"/>
+    <path d="M12 18 H32 L41 29 H32.5 L29 24.5 H12 Z" fill="#38BDF8"/>
+    <rect x="31" y="29" width="7" height="7" rx="1.5" fill="#F8FAFC" filter="url(#glow)">
+      <animate attributeName="opacity" values="0.65;1;0.65" dur="2.2s" repeatCount="indefinite"/>
+    </rect>
+    <path d="M52 46 H32 L23 35 H31.5 L35 39.5 H52 Z" fill="#A855F7"/>
+  </g>
+
+  <text x="138" y="102" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="42" font-weight="800" letter-spacing="-0.8">
+    Mesh<tspan fill="url(#accent)">Baton</tspan>
+  </text>
+  <text x="139" y="128" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" letter-spacing="1.6">
+    ZERO-DEPENDENCY MULTI-AGENT MESH &amp; HANDOFF CONTROL PLANE
+  </text>
+
+  <!-- Subtitle -->
+  <text x="56" y="176" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="400">
+    Coordinate <tspan fill="#F8FAFC" font-weight="600">Claude Code</tspan>, <tspan fill="#F8FAFC" font-weight="600">Codex</tspan>, <tspan fill="#F8FAFC" font-weight="600">Gemini CLI</tspan> &amp; <tspan fill="#F8FAFC" font-weight="600">OpenCode</tspan> in one repo
+  </text>
+  <text x="56" y="202" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="400">
+    with <tspan fill="#38BDF8" font-weight="600">file-scope locks</tspan>, <tspan fill="#A855F7" font-weight="600">evidence-backed handoffs</tspan>, and <tspan fill="#34D399" font-weight="600">3-stage reviews</tspan>.
+  </text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(56, 232)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">
+    <rect x="0" y="0" width="136" height="30" rx="15" fill="#0EA5E9" fill-opacity="0.14" stroke="#38BDF8" stroke-opacity="0.45"/>
+    <text x="68" y="19" text-anchor="middle" fill="#7DD3FC">0 Dependencies</text>
+
+    <rect x="148" y="0" width="128" height="30" rx="15" fill="#818CF8" fill-opacity="0.14" stroke="#818CF8" stroke-opacity="0.45"/>
+    <text x="212" y="19" text-anchor="middle" fill="#C7D2FE">Python 3.11+</text>
+
+    <rect x="288" y="0" width="144" height="30" rx="15" fill="#A855F7" fill-opacity="0.14" stroke="#C084FC" stroke-opacity="0.45"/>
+    <text x="360" y="19" text-anchor="middle" fill="#E9D5FF">MCP + HTTP/SSE</text>
+
+    <rect x="444" y="0" width="126" height="30" rx="15" fill="#10B981" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.45"/>
+    <text x="507" y="19" text-anchor="middle" fill="#6EE7B7">Local-First</text>
+  </g>
+
+  <!-- Right: Animated Relay Mesh Diagram -->
+  <g transform="translate(650, 48)">
+    <rect x="0" y="0" width="414" height="244" rx="14" fill="#0B1120" fill-opacity="0.88" stroke="#1E293B"/>
+    <text x="20" y="28" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">LIVE HANDOFF RELAY · SCOPE LOCKED</text>
+    <circle cx="386" cy="24" r="4.5" fill="#34D399">
+      <animate attributeName="opacity" values="1;0.25;1" dur="1.6s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- Relay Track -->
+    <line x1="80" y1="92" x2="334" y2="92" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+    <line x1="80" y1="92" x2="334" y2="92" stroke="url(#accent)" stroke-width="2" stroke-dasharray="6 6" stroke-opacity="0.65">
+      <animate attributeName="stroke-dashoffset" values="24;0" dur="1.4s" repeatCount="indefinite"/>
+    </line>
+
+    <!-- Animated Baton Pulse -->
+    <circle r="6" cy="92" fill="#F8FAFC" filter="url(#glow)">
+      <animate attributeName="cx" values="80;207;334;207;80" dur="4.8s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- Node 1: Claude Code -->
+    <g transform="translate(30, 56)">
+      <rect width="100" height="72" rx="10" fill="#131C31" stroke="#38BDF8" stroke-opacity="0.7"/>
+      <text x="50" y="26" text-anchor="middle" fill="#38BDF8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">Claude Code</text>
+      <text x="50" y="44" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">claim + edit</text>
+      <rect x="18" y="52" width="64" height="12" rx="6" fill="#0EA5E9" fill-opacity="0.18"/>
+      <text x="50" y="61" text-anchor="middle" fill="#7DD3FC" font-family="ui-monospace, monospace" font-size="9">src/auth.py</text>
+    </g>
+
+    <!-- Node 2: Codex -->
+    <g transform="translate(157, 56)">
+      <rect width="100" height="72" rx="10" fill="#131C31" stroke="#818CF8" stroke-opacity="0.7"/>
+      <text x="50" y="26" text-anchor="middle" fill="#A5B4FC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">Codex CLI</text>
+      <text x="50" y="44" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">verify + test</text>
+      <rect x="14" y="52" width="72" height="12" rx="6" fill="#818CF8" fill-opacity="0.18"/>
+      <text x="50" y="61" text-anchor="middle" fill="#C7D2FE" font-family="ui-monospace, monospace" font-size="9">pytest PASS</text>
+    </g>
+
+    <!-- Node 3: Gemini / OpenCode -->
+    <g transform="translate(284, 56)">
+      <rect width="100" height="72" rx="10" fill="#131C31" stroke="#C084FC" stroke-opacity="0.7"/>
+      <text x="50" y="26" text-anchor="middle" fill="#D8B4FE" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700">Gemini CLI</text>
+      <text x="50" y="44" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">review + done</text>
+      <rect x="16" y="52" width="68" height="12" rx="6" fill="#A855F7" fill-opacity="0.18"/>
+      <text x="50" y="61" text-anchor="middle" fill="#E9D5FF" font-family="ui-monospace, monospace" font-size="9">lock released</text>
+    </g>
+
+    <!-- Bottom Status Bar -->
+    <rect x="20" y="152" width="374" height="72" rx="8" fill="#0F172A" stroke="#1E293B"/>
+    <text x="34" y="174" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11">$ meshbaton handoff 1 --to codex --stage review</text>
+    <text x="34" y="194" fill="#34D399" font-family="ui-monospace, monospace" font-size="11">✓ git diff + pytest evidence attached (epoch #4)</text>
+    <text x="34" y="213" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">⚡ lock collision prevented on src/auth.py</text>
+  </g>
+</svg>

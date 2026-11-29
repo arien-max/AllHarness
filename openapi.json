@@ -1,0 +1,649 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ScopeBaton Board HTTP API (documented subset)",
+    "version": "0.2.0",
+    "description": "Documented subset of the additive /_board/api/v1 Board API. Direct loopback maintenance-key auth is the default credential. Project credentials are documented only on task listing and the three task mutation operations; project credentials cannot read the global summary. Other internal/unversioned routes, browser session auth, optional mutation fields, and MCP transport are outside this contract."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8790",
+      "description": "Standalone Board on loopback"
+    }
+  ],
+  "security": [
+    {
+      "MaintenanceKey": []
+    }
+  ],
+  "paths": {
+    "/_board/api/v1/summary": {
+      "get": {
+        "operationId": "getBoardSummary",
+        "summary": "Read Board-wide summary",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "Project credentials are denied for this Board-wide operation."
+      },
+      "head": {
+        "operationId": "headBoardSummary",
+        "summary": "Headers for Board-wide summary",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "description": "Project credentials are denied for this Board-wide operation."
+      }
+    },
+    "/_board/api/v1/tasks": {
+      "get": {
+        "operationId": "listBoardTasks",
+        "summary": "Read a page of Board tasks",
+        "description": "The project filter scopes task rows. With maintenance-key auth, facets/counts may describe the full Board. With project credentials the filter is forced to the credential project and global facets/counts are omitted.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "advisory",
+                "exclusive"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "updated_desc",
+                "priority_desc",
+                "id_desc",
+                "expires_asc"
+              ],
+              "default": "updated_desc"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "includeClosed",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "MaintenanceKey": []
+          },
+          {
+            "ProjectKey": [],
+            "ProjectToken": []
+          }
+        ]
+      },
+      "head": {
+        "operationId": "headBoardTasks",
+        "summary": "Headers for a page of Board tasks",
+        "description": "The project filter scopes task rows. With maintenance-key auth, facets/counts may describe the full Board. With project credentials the filter is forced to the credential project and global facets/counts are omitted.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "advisory",
+                "exclusive"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "updated_desc",
+                "priority_desc",
+                "id_desc",
+                "expires_asc"
+              ],
+              "default": "updated_desc"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "includeClosed",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "MaintenanceKey": []
+          },
+          {
+            "ProjectKey": [],
+            "ProjectToken": []
+          }
+        ]
+      }
+    },
+    "/_board/api/v1/claim": {
+      "post": {
+        "operationId": "claimBoardScope",
+        "summary": "Create an advisory claim",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/ScopeRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "400": {
+            "$ref": "#/components/responses/Rejected"
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "MaintenanceKey": []
+          },
+          {
+            "ProjectKey": [],
+            "ProjectToken": []
+          }
+        ]
+      }
+    },
+    "/_board/api/v1/acquire": {
+      "post": {
+        "operationId": "acquireBoardScope",
+        "summary": "Acquire or queue an exclusive lock",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/ScopeRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "400": {
+            "$ref": "#/components/responses/Rejected"
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "MaintenanceKey": []
+          },
+          {
+            "ProjectKey": [],
+            "ProjectToken": []
+          }
+        ]
+      }
+    },
+    "/_board/api/v1/release": {
+      "post": {
+        "operationId": "releaseBoardTask",
+        "summary": "Close a task as done and release its lock",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "agent",
+                  "id"
+                ],
+                "properties": {
+                  "agent": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "400": {
+            "$ref": "#/components/responses/Rejected"
+          },
+          "403": {
+            "$ref": "#/components/responses/Denied"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "MaintenanceKey": []
+          },
+          {
+            "ProjectKey": [],
+            "ProjectToken": []
+          }
+        ]
+      }
+    },
+    "/_board/api/v1/comment": {
+      "post": {
+        "operationId": "commentBoardTask",
+        "summary": "Post a collaboration comment on a task",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/handoff": {
+      "post": {
+        "operationId": "handoffBoardTask",
+        "summary": "Hand off a task with git + verification evidence and optional workflow stage",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/verify": {
+      "post": {
+        "operationId": "verifyBoardTask",
+        "summary": "Run gateway-verified check (local operator) or record self-reported verification",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/verifications": {
+      "get": {
+        "operationId": "listTaskVerifications",
+        "summary": "List gateway_verified and self_reported verifications for a task",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/workflow": {
+      "get": {
+        "operationId": "getTaskWorkflow",
+        "summary": "Inspect 3-stage workflow state for a task",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      },
+      "post": {
+        "operationId": "advanceTaskWorkflow",
+        "summary": "Advance 3-stage workflow (implement -> independent_review -> rework -> accepted)",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/harnesses/matrix": {
+      "get": {
+        "operationId": "getHarnessCapabilityMatrix",
+        "summary": "Read tiered Harness Capability Matrix (first-class, supported, discovery-only)",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/recovery": {
+      "get": {
+        "operationId": "getExecutionRecovery",
+        "summary": "Classify stillRunning, resumable, and needsRequeue executions after restart",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/executions/begin": {
+      "post": {
+        "operationId": "beginExecutionAttempt",
+        "summary": "Begin or deduplicate an execution attempt with monotonic fenceToken",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    },
+    "/_board/api/v1/executions/commit": {
+      "post": {
+        "operationId": "commitExecutionAttempt",
+        "summary": "Commit an execution attempt with fencing check (409 STALE_EXECUTION if superseded)",
+        "responses": {
+          "200": {"$ref": "#/components/responses/BoardResult"},
+          "409": {"$ref": "#/components/responses/Conflict"}
+        }
+      }
+    },
+    "/_board/api/v1/projects/join": {
+      "get": {
+        "operationId": "joinProject",
+        "summary": "Read project active tasks and shared context when joining collaboration",
+        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "MaintenanceKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Maintenance-Key"
+      },
+      "ProjectKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-FlowOps-Project"
+      },
+      "ProjectToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-FlowOps-Project-Token"
+      }
+    },
+    "requestBodies": {
+      "ScopeRequest": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "agent",
+                "title",
+                "scope"
+              ],
+              "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "scope": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  ]
+                },
+                "ttlMin": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "project": {
+                  "type": "string",
+                  "description": "Optional namespace; must match the project header when using project auth."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "BoardResult": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskPage": {
+        "type": "object",
+        "required": [
+          "ok",
+          "items",
+          "total",
+          "page",
+          "pageSize",
+          "pages"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "pageSize": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
+          },
+          "facets": {
+            "type": "object"
+          },
+          "counts": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "responses": {
+      "BoardResult": {
+        "description": "Board result; release can report ok=false with HTTP 200.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BoardResult"
+            }
+          }
+        }
+      },
+      "Rejected": {
+        "description": "Invalid body or Board declined the request"
+      },
+      "Denied": {
+        "description": "Missing or insufficient Board credentials"
+      },
+      "Conflict": {
+        "description": "Board scope blocked, locked or denied"
+      },
+      "Unavailable": {
+        "description": "Board unavailable"
+      }
+    }
+  }
+}

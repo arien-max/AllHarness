@@ -1,0 +1,80 @@
+/* Client Skills Hub: two-pane workbench, shared strip, per-client rail, custom dir import, and SKILL.md preview. */
+.sh-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.sh-head-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sh-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.sh-search-wrap{position:relative;flex:1 1 240px;min-width:180px;display:flex;align-items:center}
+.sh-search-wrap input{width:100%;padding-right:30px}
+.sh-search-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:20px;height:20px;border:none;border-radius:99px;background:var(--surface-3);color:var(--dim);font:700 12px/1 var(--sans);cursor:pointer;display:none;align-items:center;justify-content:center;padding:0}
+.sh-search-clear.show{display:inline-flex}
+.sh-search-clear:hover{color:var(--ink);background:var(--line)}
+.sh-toolbar select{width:auto;flex:0 0 auto;min-width:124px;max-width:170px}
+.sh-toolbar-acts{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:wrap}
+
+.sh-shared-strip{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:8px 10px;margin-bottom:10px;border:1px solid color-mix(in srgb,var(--ok) 32%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--ok) 7%,var(--surface-2))}
+.sh-shared-strip.empty{display:none}
+.sh-shared-label{font:700 11px/1.2 var(--sans);color:var(--ok);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.sh-shared-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--ok) 36%,var(--line));background:var(--surface);color:var(--ink);font:600 11px/1.2 var(--sans);cursor:pointer;transition:border-color .14s,background .14s}
+.sh-shared-pill:hover{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--surface))}
+.sh-shared-pill small{color:var(--dim);font:500 10px var(--mono)}
+
+.subview[data-subview="skills"].active{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+.subview[data-subview="skills"]>.card{flex:1 1 0;min-height:0}
+.sh-toolbar,.sh-shared-strip,.subview[data-subview="skills"] .hub-agent-hint{flex:0 0 auto}
+
+.sh-workspace{display:grid;grid-template-columns:252px minmax(0,1fr);gap:12px;flex:1 1 0;min-height:0;align-items:stretch}
+.sh-rail{border:1px solid var(--line);border-radius:11px;background:var(--surface-2);padding:8px;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;max-height:none;overflow:auto;scrollbar-width:thin}
+.sh-rail-sec{display:flex;flex-direction:column;gap:4px}
+.sh-rail-head{display:flex;align-items:center;justify-content:space-between;padding:2px 6px;font:700 10.5px/1.2 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--dim)}
+.sh-rail-btn{width:100%;min-height:32px;display:flex;align-items:center;justify-content:space-between;gap:7px;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-2);font:600 12px/1.25 var(--sans);cursor:pointer;text-align:left;transition:background .13s,border-color .13s,color .13s}
+.sh-rail-btn:hover{background:var(--item-hover);color:var(--ink)}
+.sh-rail-btn.active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--ink)}
+.sh-rail-btn.shared-tab.active{background:color-mix(in srgb,var(--ok) 13%,var(--surface));border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.sh-rail-name{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+.sh-rail-ico{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:5px;flex:0 0 18px;color:var(--hc,var(--accent));background:color-mix(in srgb,var(--hc,var(--accent)) 12%,transparent);font-size:11px;line-height:1}
+.sh-rail-ico svg,.sh-rail-name svg{width:13px;height:13px;max-width:13px;max-height:13px;flex:0 0 13px;display:block}
+.sh-rail-name span.lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sh-rail-badges{display:inline-flex;align-items:center;gap:4px;flex:none}
+.sh-cnt{font:650 10.5px/1 var(--mono);padding:2px 6px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--dim)}
+.sh-cnt.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.sh-dir-row{display:flex;align-items:center;gap:3px}
+.sh-dir-row .sh-rail-btn{flex:1;min-width:0}
+.sh-dir-del{flex:none;width:22px;height:24px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--dim);cursor:pointer;font:700 13px/1 var(--sans);display:inline-flex;align-items:center;justify-content:center}
+.sh-dir-del:hover{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent);background:color-mix(in srgb,var(--err) 10%,transparent)}
+
+.sh-main{min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.sh-scope-bar,.sh-discovery-details,#hub-skill-pager{flex:0 0 auto}
+.sh-main #hub-skills.hub-scroll,
+html[data-ui-zoom] .subview[data-subview="skills"] .sh-main #hub-skills.hub-scroll,
+.modal.card-zoom .sh-main #hub-skills.hub-scroll{flex:1 1 0;min-height:0;max-height:none;overflow:auto;padding-bottom:14px}
+.sh-scope-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:12px}
+.sh-scope-left{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.sh-scope-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sh-latency{font:600 10.5px/1 var(--mono);color:var(--dim);padding:2px 6px;border-radius:6px;background:var(--surface);border:1px solid var(--line)}
+
+.sh-discovery-details{border:1px solid var(--line);border-radius:9px;background:var(--surface-2);padding:6px 10px}
+.sh-discovery-details summary{cursor:pointer;font:600 11.5px/1.3 var(--sans);color:var(--dim);user-select:none}
+.sh-discovery-details[open] summary{margin-bottom:6px;color:var(--ink-2)}
+.sh-root-chip-active{border-color:var(--accent)!important;background:var(--accent-soft)!important;color:var(--ink)!important}
+
+.sh-origin-tag{font:600 10px/1 var(--mono);padding:2px 6px;border-radius:6px;border:1px solid var(--line);color:var(--dim);background:var(--surface-2)}
+.sh-origin-tag.custom{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent);background:var(--accent-soft)}
+.sh-origin-tag.project{color:var(--ink-2)}
+.sh-item-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px}
+.sh-item-actions .btn{padding:2px 8px;min-height:24px;font-size:11px}
+
+.modal.sh-preview-modal{width:min(760px,96vw);padding:0;overflow:hidden}
+.sh-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.sh-modal-title{font:700 15px/1.3 var(--sans);display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sh-modal-body{padding:14px 18px;max-height:70vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
+.sh-modal-meta{font:500 11px/1.45 var(--mono);color:var(--dim);word-break:break-all;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2)}
+.sh-code-pre{margin:0;padding:12px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);font:400 12px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:46vh;overflow:auto}
+.sh-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--line)}
+
+@media(max-width:920px){
+  .subview[data-subview="skills"].active,.subview[data-subview="skills"]>.card{flex:none}
+  .sh-workspace{grid-template-columns:1fr;flex:none;align-items:start}
+  .sh-rail{height:auto;max-height:220px}
+  .sh-main{height:auto;overflow:visible}
+  .sh-main #hub-skills.hub-scroll,
+  html[data-ui-zoom] .subview[data-subview="skills"] .sh-main #hub-skills.hub-scroll{flex:none;max-height:60vh}
+}

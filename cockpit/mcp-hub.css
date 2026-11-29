@@ -1,0 +1,41 @@
+/* ScopeBaton MCP Hub panel (scoped to #view-mcp). */
+#view-mcp .mh-wrap{display:flex;flex-direction:column;gap:12px;padding-bottom:18px}
+#view-mcp .mh-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#view-mcp .mh-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+#view-mcp .mh-stat{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
+#view-mcp .mh-stat-lbl{font:600 11px/1.2 var(--sans);color:var(--dim);margin-bottom:4px}
+#view-mcp .mh-stat-val{font:700 18px/1.1 var(--mono);color:var(--ink)}
+#view-mcp .mh-endpoints{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+#view-mcp .mh-ep-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2)}
+#view-mcp .mh-ep-lbl{font:700 11px/1.2 var(--mono);color:var(--accent);min-width:128px}
+#view-mcp .mh-ep-url{flex:1 1 220px;font:500 12px/1.3 var(--mono);color:var(--ink);word-break:break-all}
+#view-mcp .mh-grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px}
+#view-mcp .mh-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#view-mcp .mh-secret-box{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--ok) 45%,var(--line));background:color-mix(in srgb,var(--ok) 9%,var(--surface-2))}
+#view-mcp .mh-secret-val{font:700 12.5px/1.4 var(--mono);color:var(--ink);word-break:break-all;margin:4px 0}
+#view-mcp .mh-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
+#view-mcp .mh-tab{padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2);font:600 11.5px/1.2 var(--sans);cursor:pointer}
+#view-mcp .mh-tab:hover{background:var(--item-hover);color:var(--ink)}
+#view-mcp .mh-tab.active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--ink)}
+#view-mcp .mh-presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#view-mcp .mh-code-wrap{position:relative;margin-top:8px}
+#view-mcp .mh-code{margin:0;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);font:500 11.5px/1.45 var(--mono);overflow:auto;max-height:290px;white-space:pre}
+#view-mcp .mh-copy-btn{position:absolute;top:8px;right:8px}
+#view-mcp .mh-note{margin-top:8px;font:500 11.5px/1.4 var(--sans);color:var(--dim)}
+#view-mcp .mh-check-steps{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+#view-mcp .mh-check-step{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font:500 12px/1.3 var(--mono)}
+#view-mcp .mh-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font:650 10px/1.2 var(--mono);border:1px solid var(--line);background:var(--surface);color:var(--dim)}
+#view-mcp .mh-badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+#view-mcp .mh-badge.warn{color:var(--warn,#eab308);border-color:color-mix(in srgb,var(--warn,#eab308) 40%,transparent)}
+#view-mcp .mh-badge.err{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent);background:color-mix(in srgb,var(--err) 10%,transparent)}
+#view-mcp .mh-tools-group{margin-top:10px}
+#view-mcp .mh-tools-title{font:700 11.5px/1.2 var(--mono);color:var(--accent);text-transform:uppercase;margin:8px 0 6px}
+#view-mcp .mh-tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
+#view-mcp .mh-tool-card{padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px}
+#view-mcp .mh-tool-name{font:700 12px/1.3 var(--mono);color:var(--ink)}
+#view-mcp .mh-tool-desc{font:400 11.5px/1.35 var(--sans);color:var(--dim)}
+#view-mcp .mh-table-wrap{overflow:auto;max-height:240px}
+#view-mcp table{width:100%;border-collapse:collapse;font-size:12px}
+#view-mcp th,#view-mcp td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+#view-mcp th{color:var(--dim);font:650 11px/1.2 var(--mono)}
+@media (prefers-reduced-motion:reduce){#view-mcp *{transition:none!important;animation:none!important}}

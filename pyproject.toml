@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshbaton"
+version = "0.2.0"
+description = "MeshBaton — Zero-dependency local multi-agent mesh & handoff control plane (file-scope locks, evidence-backed handoffs, cross-harness CLI/MCP/ACP)"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+meshbaton = "agent_board.cli:main"
+meshbaton-server = "agent_board.server:main"
+meshbaton-mcp = "agent_board.mcp_server:main"
+scopebaton = "agent_board.cli:main"
+scopebaton-server = "agent_board.server:main"
+scopebaton-mcp = "agent_board.mcp_server:main"
+agentmux = "agent_board.server:main"
+
+[tool.setuptools]
+packages = ["agent_board"]
+package-dir = {agent_board = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+agent_board = [
+    "LICENSE",
+    "README.md",
+    "MCP.md",
+    "CAPABILITY-MATRIX.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "cockpit.html",
+    "openapi.json",
+    "cockpit/*.css",
+    "cockpit/*.js",
+    "cockpit/manifest.json",
+    "brand/favicon.ico",
+    "brand/agentboard-mark.png",
+    "brand/*.svg",
+    "brand/cockpit-preview.png",
+]

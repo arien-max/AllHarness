@@ -1,0 +1,64 @@
+/* 屏幕密度与全局缩放：只覆盖布局尺度，不改主题令牌；无 JS 时 --ui-scale=1，缩放为恒等。 */
+:root{--ui-scale:1}
+
+/* 只缩放视觉根，不缩放 body：onboarding 遮罩挂在 body 且用未缩放坐标系的 getBoundingClientRect 定位。 */
+.app,.drawer-backdrop,.modal-backdrop,.toast-root{zoom:var(--ui-scale)}
+
+/* zoom 会同时放大 vh/vw；大屏缩放时把视口单位除回去，避免固定壳层、抽屉和弹窗溢出。 */
+html[data-ui-zoom] .app{height:calc(100vh / var(--ui-scale));height:calc(100dvh / var(--ui-scale));min-height:0;overflow:hidden}
+html[data-ui-zoom] .sidebar{height:100%;min-height:0}
+html[data-ui-zoom] .workspace{height:100%;min-height:0}
+html[data-ui-zoom] .wb-sticky{height:100%;max-height:none}
+html[data-ui-zoom] .subview .hub-scroll{max-height:calc(100vh / var(--ui-scale) - 285px)}
+html[data-ui-zoom] .subview .oplog{max-height:calc(100vh / var(--ui-scale) - 260px)}
+html[data-ui-zoom] .drawer{width:min(500px,calc(100vw / var(--ui-scale)))}
+html[data-ui-zoom] .modal.card-zoom{width:min(1180px,calc(94vw / var(--ui-scale)));max-height:calc(88vh / var(--ui-scale))}
+html[data-ui-zoom] .ctx-q{width:min(280px,calc(38vw / var(--ui-scale)))}
+html[data-ui-zoom] .cg-assign-sources{max-height:min(calc(29vh / var(--ui-scale)),260px)}
+html[data-ui-zoom] .folder-list{max-height:min(390px,calc(52vh / var(--ui-scale)))}
+
+/* 以下弹窗样式由各 cockpit JS 运行时注入；带 html[data-ui-zoom] 的优先级足以压住后插入的无前缀规则。 */
+html[data-ui-zoom] .acp-shell{width:min(1080px,calc(96vw / var(--ui-scale)));height:min(820px,calc(92vh / var(--ui-scale)))}
+html[data-ui-zoom] .acp-shell.cg-context-shell{width:min(1180px,calc(96vw / var(--ui-scale)))}
+html[data-ui-zoom] .acp-shell.cg-assign-shell{width:min(860px,calc(96vw / var(--ui-scale)));max-height:min(820px,calc(92vh / var(--ui-scale)))}
+html[data-ui-zoom] .modal.run-detail-modal,
+html[data-ui-zoom] .modal.task-context-modal{width:min(1240px,calc(95vw / var(--ui-scale)));height:min(880px,calc(88vh / var(--ui-scale)));max-height:calc(90vh / var(--ui-scale))}
+html[data-ui-zoom] .deploy-publish-modal{width:min(760px,calc(94vw / var(--ui-scale)));max-height:calc(88vh / var(--ui-scale))}
+
+/* 拓扑用 clientX 位移和 getBoundingClientRect 布局，不能生活在缩放坐标系；反向 zoom 保持交互坐标真实，
+   同时把外盒尺寸乘回 --ui-scale，视觉上仍随大屏放大。scale=1 时全是恒等式，不影响小屏规则。 */
+.topo-wrap{zoom:calc(1 / var(--ui-scale));height:calc(390px * var(--ui-scale));min-height:calc(320px * var(--ui-scale));border-radius:calc(10px * var(--ui-scale))}
+.subview .topo-wrap{height:calc(100vh - 235px * var(--ui-scale));min-height:calc(480px * var(--ui-scale))}
+
+/* 列数由可用宽度决定：小屏不硬塞多列，大屏不把卡片拉成超宽行。min(100%,…) 是防窄容器溢出的关键。 */
+.kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+.grid-3{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.grid-2,.hub-layout{grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.harness-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr))}
+.perm-matrix,.cg-starters{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+.active-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:10px}
+
+/* 密度档只收卡片内部与内容间距；壳层 .app/.sidebar/.topbar 不碰，移动端既有 ≤860px 规则继续生效。 */
+html[data-density="snug"] .card-head{padding:10px 13px}
+html[data-density="snug"] .card-body{padding:11px 13px}
+html[data-density="snug"] .kpi{padding:11px 13px;gap:4px}
+html[data-density="snug"] .kpi-val{font-size:24px}
+html[data-density="snug"] .kpi-grid,
+html[data-density="snug"] .grid-3,
+html[data-density="snug"] .grid-2,
+html[data-density="snug"] .hub-layout{gap:10px}
+html[data-density="snug"] .content,
+html[data-density="snug"] .view{gap:10px}
+html[data-density="snug"] .active-row{padding:10px;gap:10px}
+
+html[data-density="compact"] .card-head{padding:9px 12px}
+html[data-density="compact"] .card-body{padding:10px 12px}
+html[data-density="compact"] .kpi{padding:10px 12px;gap:3px}
+html[data-density="compact"] .kpi-val{font-size:22px}
+html[data-density="compact"] .kpi-grid,
+html[data-density="compact"] .grid-3,
+html[data-density="compact"] .grid-2,
+html[data-density="compact"] .hub-layout{gap:8px}
+html[data-density="compact"] .content,
+html[data-density="compact"] .view{gap:8px}
+html[data-density="compact"] .active-row{padding:9px}
