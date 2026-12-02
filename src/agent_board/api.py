@@ -302,6 +302,7 @@ def revoke_session(ticket: str) -> bool:
 _BRAND_DIR = Path(__file__).with_name("brand")
 _BRAND_ASSETS = {
     "/_board/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/_board/allharness-logo.svg": ("allharness-logo.svg", "image/svg+xml"),
     "/_board/allharness-mark.png": ("allharness-mark.png", "image/png"),
     "/_board/agentboard-mark.png": ("allharness-mark.png", "image/png"),  # pre-release alias
 }

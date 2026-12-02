@@ -64,7 +64,10 @@ FALLBACK = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 
 
 def _with_brand(html: str) -> str:
-    head = ['<link rel="icon" type="image/x-icon" href="/_board/favicon.ico?v=allharness2">']
+    head = [
+        '<link rel="icon" type="image/svg+xml" href="/_board/allharness-logo.svg?v=allharness3">',
+        '<link rel="icon" type="image/x-icon" href="/_board/favicon.ico?v=allharness3">',
+    ]
     try:
         head.append(f"<style>{BRAND_CSS.read_text(encoding='utf-8')}</style>")
     except OSError:
@@ -133,7 +136,7 @@ def render(key: str) -> bytes:
     return _build_base_html().replace("__KEY_JS__", encoded_key).encode("utf-8")
 
 
-LOCKED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AllHarness · Unlock</title><link rel="icon" type="image/x-icon" href="/_board/favicon.ico?v=allharness2"><script>
+LOCKED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AllHarness · Unlock</title><link rel="icon" type="image/svg+xml" href="/_board/allharness-logo.svg?v=allharness3"><link rel="icon" type="image/x-icon" href="/_board/favicon.ico?v=allharness3"><script>
 var storedTheme='';try{storedTheme=localStorage.getItem('flowops.cockpit.theme')||''}catch(e){}
 document.documentElement.dataset.theme=storedTheme==='light'||storedTheme==='dark'?storedTheme:(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
 </script><style>
@@ -166,7 +169,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-transparency:reduce){.card,.lang{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 .err{min-height:20px;margin-top:10px;color:var(--err);font-size:12.5px}
 .foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--dim);line-height:1.5}
-</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/allharness-mark.png?v=brand2" width="36" height="36" alt="">AllHarness</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><input id="pwd2" type="password" autocomplete="new-password" placeholder="Confirm access password" aria-label="Confirm access password" style="display:none"><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
+</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/allharness-logo.svg?v=allharness3" width="36" height="36" alt="">AllHarness</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><input id="pwd2" type="password" autocomplete="new-password" placeholder="Confirm access password" aria-label="Confirm access password" style="display:none"><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
 (function(){
 var base={
  en:{title:'Control plane locked',desc:'Enter the access password to unlock the multi-agent control plane.',setupTitle:'Create local access password',setupDesc:'First launch on this machine: create the password that will protect this AllHarness control plane.',ph:'Enter access password',createPh:'Create access password',confirmPh:'Confirm access password',submit:'Unlock console',setupSubmit:'Create password and continue',foot:'Use the access password created on this machine. It is stored only as a server-side hash.',setupFoot:'This password is local to this machine and is never written into the installer. Store it somewhere safe.',failed:'Unlock failed',setupFailed:'Setup failed',mismatch:'Passwords do not match',lang:'en'},

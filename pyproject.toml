@@ -73,4 +73,5 @@ agent_board = [
     "brand/agentboard-mark.png",
     "brand/allharness-mark.png",
     "brand/allharness-icon.png",
+    "brand/*.svg",
 ]

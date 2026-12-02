@@ -25,7 +25,7 @@
   <a href="#-core-advantages">Core Advantages</a> ·
   <a href="#-mcp-remote-development--oauth-21">MCP Remote Dev</a> ·
   <a href="#-multi-agent-collaboration-rooms">Multi-Agent Rooms</a> ·
-  <a href="#-real-ai-chat-handoff--cockpit-demo">Live Demo</a> ·
+  <a href="#-live-cockpit--multi-agent-showcase">Live Demo</a> ·
   <a href="#-3-minute-quickstart">Quickstart</a> ·
   <a href="docs/MCP.md">MCP Docs</a> ·
   <a href=".github/SECURITY.md">Security</a>
@@ -84,22 +84,35 @@ Orchestrate heterogeneous AI agents (**Claude Code, Codex, Gemini CLI, Devin, Op
 
 ---
 
-## 🎬 Real AI Chat Handoff & Cockpit Demo
+## 🎬 Live Cockpit & Multi-Agent Showcase
 
-### 1. Live AI Chat Handoff & Context Compression (Real Browser Recording)
+### 1. Live AllHarness Control Plane Walkthrough
 
-Watch **AllHarness Cockpit** in action: unlocking the local control plane, inspecting claimed file scopes, switching into **AI Chat Handoff**, reviewing compressed cross-harness context, and inspecting the live **Topology & Locks** mesh:
+Watch **AllHarness Cockpit** in action across **Task Control & Scope Locks → Multi-Agent Collaboration Rooms → 36+ Harnesses Matrix → MCP Remote Dev Hub**:
 
 <div align="center">
-  <img src="brand/ai-handoff-demo.gif" alt="AllHarness Real AI Chat Handoff &amp; Cockpit Demo" width="100%" />
-  <p><sub>Prefer full HD? <a href="brand/ai-handoff-demo.mp4">Download / Watch MP4</a></sub></p>
+  <img src="brand/allharness-demo.gif" alt="AllHarness Live Cockpit Walkthrough" width="100%" />
 </div>
 
-### 2. Flagship Console: 3-Column AI Chat Handoff & Global Session Index
+### 2. Core Consoles
 
 <div align="center">
-  <strong>Cross-Harness AI Chat Handoff (Multi-Client Session Switcher · Rich Markdown/ACP Chat · 1-Click Compression &amp; Attach to Handoff)</strong><br /><br />
-  <img src="brand/ai-handoff-preview.png" alt="AllHarness 3-Column AI Chat Handoff Console" width="100%" />
+  <strong>Task Control &amp; Scope Workbench (Real-Time Overlap Alerts &amp; Exclusive Locks)</strong><br /><br />
+  <img src="brand/cockpit-preview.png" alt="AllHarness Task Control Cockpit" width="100%" />
+</div>
+
+<br />
+
+<div align="center">
+  <strong>Multi-Agent Collaboration Rooms (Role-Matched Avatars · Tiered Room Memory · Roundtable &amp; Peer @ Inquiry)</strong><br /><br />
+  <img src="brand/collaboration-room-preview.png" alt="AllHarness Multi-Agent Collaboration Room" width="100%" />
+</div>
+
+<br />
+
+<div align="center">
+  <strong>MCP Remote Development Hub &amp; OAuth 2.1 (Sandboxed File/Git Tools · Scoped Tokens · Live Diagnostics)</strong><br /><br />
+  <img src="brand/mcp-remote-dev-preview.png" alt="AllHarness MCP Remote Development Hub" width="100%" />
 </div>
 
 <br />
@@ -107,13 +120,6 @@ Watch **AllHarness Cockpit** in action: unlocking the local control plane, inspe
 <div align="center">
   <strong>36+ Multi-Client Harness Matrix (Auto-Probe, Model Pinning &amp; Reasoning Effort Control)</strong><br /><br />
   <img src="brand/harnesses-matrix-preview.png" alt="AllHarness 36+ Harnesses Matrix" width="100%" />
-</div>
-
-<br />
-
-<div align="center">
-  <strong>Task Control &amp; Scope Workbench (Real-Time Overlap Alerts &amp; Exclusive Locks)</strong><br /><br />
-  <img src="brand/cockpit-preview.png" alt="AllHarness Task Control Cockpit" width="96%" />
 </div>
 
 ### 3. Multi-Harness CLI Relay (Animated)
