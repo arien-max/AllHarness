@@ -1,0 +1,87 @@
+/* AllHarness Multi-Agent Collaboration · Expert/Bot Avatars, Identity Hero Card & Token Budget UI */
+.mas-av-svg{display:block;border-radius:inherit;flex:0 0 auto}
+.mas-avatar .mas-av-svg{width:100%;height:100%;border-radius:10px}
+.mas-person-avatar .mas-av-svg{width:100%;height:100%;border-radius:10px}
+.mas-avatar:has(.mas-av-svg),.mas-person-avatar:has(.mas-av-svg){padding:0;overflow:visible;border-color:transparent;background:transparent}
+.mas-avatar:has(.mas-av-svg) .mas-av-svg{box-shadow:0 4px 12px -4px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.28)}
+.mas-person-avatar:has(.mas-av-svg) .mas-av-svg{box-shadow:0 3px 10px -4px rgba(0,0,0,.32)}
+
+/* ── 专家库侧栏：搜索、角色筛选与头像卡片 ── */
+.mas-exp-filter{padding:8px 8px 6px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 75%,transparent)}
+.mas-exp-search{width:100%;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);color:var(--ink);font:inherit;font-size:11.5px;transition:border-color .14s,box-shadow .14s}
+.mas-exp-search:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);outline:none}
+.mas-exp-role-tabs{display:flex;gap:4px;flex-wrap:wrap}
+.mas-exp-rtab{padding:3px 8px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--dim);font:600 10.5px/1.3 var(--sans);cursor:pointer;transition:background .14s,color .14s,border-color .14s}
+.mas-exp-rtab:hover{color:var(--ink);background:var(--surface-2)}
+.mas-exp-rtab.is-active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 44%,var(--line));color:var(--accent)}
+.mas-exp-list{padding:6px 0}
+.mas-exp-card{flex-direction:row!important;align-items:flex-start;gap:10px!important;padding:9px 10px!important}
+.mas-exp-card-av{width:38px;height:38px;border-radius:12px;flex:0 0 38px;display:grid;place-items:center;box-shadow:0 4px 12px -5px rgba(0,0,0,.35)}
+.mas-exp-card-av .mas-av-svg{width:38px;height:38px;border-radius:12px}
+.mas-exp-card-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.mas-exp-card-body strong{font-size:12.5px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mas-exp-card-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--dim)}
+.mas-role-dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:0 0 auto;background:var(--accent)}
+.mas-role-dot[data-role="lead"]{background:#3B82F6}
+.mas-role-dot[data-role="worker"]{background:#8B5CF6}
+.mas-role-dot[data-role="reviewer"]{background:#F59E0B}
+.mas-exp-tok-mini{margin-left:auto;padding:1px 5px;border-radius:6px;background:var(--surface-3);color:var(--ink-2);font:600 9.5px/1.35 var(--mono);font-variant-numeric:tabular-nums}
+.mas-exp-card.selected .mas-exp-tok-mini{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+
+/* ── 专家编辑器顶部形象预览 Hero 卡片 ── */
+.mas-hero-card{max-width:920px;margin:0 0 14px;padding:14px 16px;border-radius:16px;border:1px solid color-mix(in srgb,var(--av-accent,var(--accent)) 30%,var(--line));background:linear-gradient(135deg,color-mix(in srgb,var(--av-accent,var(--accent)) 10%,var(--surface)) 0%,var(--surface) 64%);box-shadow:var(--glass-card-shadow);transition:border-color .2s ease}
+.mas-hero-main{display:flex;align-items:center;gap:14px;min-width:0}
+.mas-hero-av{width:68px;height:68px;border-radius:20px;flex:0 0 68px;display:grid;place-items:center;box-shadow:0 12px 26px -10px color-mix(in srgb,var(--av-accent,var(--accent)) 68%,rgba(0,0,0,.45)),0 0 0 2px color-mix(in srgb,var(--av-accent,var(--accent)) 28%,transparent);transition:transform .18s ease,box-shadow .18s ease}
+.mas-hero-av:hover{transform:translateY(-1px) scale(1.03)}
+.mas-hero-av .mas-av-svg{width:68px;height:68px;border-radius:20px}
+.mas-hero-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:6px}
+.mas-hero-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.mas-hero-title-row h4{margin:0;font-size:16px;font-weight:750;letter-spacing:-.015em;color:var(--ink)}
+.mas-hero-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2)}
+.mas-hero-badge[data-role="lead"]{background:rgba(59,130,246,.14);border-color:rgba(59,130,246,.32);color:#3B82F6}
+.mas-hero-badge[data-role="worker"]{background:rgba(139,92,246,.14);border-color:rgba(139,92,246,.32);color:#8B5CF6}
+.mas-hero-badge[data-role="reviewer"]{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.34);color:#D97706}
+.mas-hero-badge.is-tok{font-family:var(--mono);font-size:10.5px;background:color-mix(in srgb,var(--accent) 10%,var(--surface-2));color:var(--accent);border-color:color-mix(in srgb,var(--accent) 26%,var(--line))}
+.mas-hero-sub{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-size:11.5px;color:var(--dim)}
+.mas-hero-sub strong{color:var(--ink);font-weight:650}
+.mas-av-mode-pill{padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;background:var(--surface-3);color:var(--ink-2)}
+.mas-av-mode-pill.is-auto{background:color-mix(in srgb,var(--ok,#10B981) 14%,transparent);color:var(--ok,#10B981);border:1px solid color-mix(in srgb,var(--ok,#10B981) 30%,transparent)}
+.mas-hero-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.mas-hero-actions .btn{border-radius:999px;padding:4px 10px;font-size:11.5px}
+
+/* ── 内置形象库选择器 ── */
+.mas-av-picker{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.mas-av-picker-bar{display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.mas-av-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.mas-av-tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:9px 6px 8px;border:1px solid var(--line);border-radius:13px;background:var(--surface-2);color:var(--ink-2);font:600 11px/1.2 var(--sans);cursor:pointer;transition:transform .14s ease,border-color .14s ease,background .14s ease,box-shadow .14s ease}
+.mas-av-tile:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--accent) 44%,var(--line));background:var(--surface);color:var(--ink)}
+.mas-av-tile.is-selected{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)}
+.mas-av-tile .mas-av-svg{width:48px;height:48px;border-radius:14px;box-shadow:0 6px 14px -5px rgba(0,0,0,.38)}
+.mas-av-tile span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ── Token 限额卡片（50K 单次 + 512K 总限额） ── */
+.mas-token-card{padding:13px 15px;border:1px solid var(--line);border-radius:14px;background:color-mix(in srgb,var(--surface-2) 66%,var(--surface));display:flex;flex-direction:column;gap:10px}
+.mas-token-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.mas-token-head strong{font-size:12.5px;color:var(--ink)}
+.mas-token-summary{font:650 11px/1.3 var(--mono);color:var(--accent);padding:2px 9px;border-radius:999px;background:var(--accent-soft);font-variant-numeric:tabular-nums}
+.mas-token-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mas-tok-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.mas-tok-chip{padding:2px 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-2);font:600 10.5px/1.35 var(--mono);cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+.mas-tok-chip:hover{border-color:var(--accent);color:var(--accent)}
+.mas-tok-chip.is-active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 46%,var(--line));color:var(--accent)}
+.mas-token-bar{height:5px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.mas-token-bar>span{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--violet,#8B5CF6));transition:width .22s ease}
+
+/* ── 快捷能力标签与提示词字数 ── */
+.mas-cap-suggest{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:2px}
+.mas-cap-suggest>span{font-size:10.5px;color:var(--dim)}
+.mas-cap-chip{padding:2px 8px;border:1px dashed var(--line-strong);border-radius:999px;background:transparent;color:var(--ink-2);font:500 10.5px/1.3 var(--sans);cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+.mas-cap-chip:hover{border-style:solid;border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.mas-prompt-meta{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--dim)}
+.mas-prompt-meta span{font-variant-numeric:tabular-nums}
+
+@media(max-width:700px){
+  .mas-hero-main{flex-direction:column;align-items:flex-start}
+  .mas-token-grid{grid-template-columns:1fr}
+  .mas-av-grid{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}
+}

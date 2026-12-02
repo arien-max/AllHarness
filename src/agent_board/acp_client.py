@@ -8,17 +8,42 @@ maintenance-gateway must stay deployable without a frontend or pip install step.
 from __future__ import annotations
 
 import codecs
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import queue
+import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from .acp_config import kill_process_tree
+
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_INIT_TIMEOUT_SEC = float(os.environ.get("FLOWOPS_ACP_INIT_TIMEOUT") or 45.0)
+_TERM_IDLE_TIMEOUT_SEC = float(os.environ.get("FLOWOPS_ACP_TERM_IDLE_TIMEOUT") or 240.0)
+
+
+def _noninteractive_env(base_env: dict[str, str] | None = None, overlay: dict[str, str] | None = None) -> dict[str, str]:
+    """注入非交互防卡死环境变量（屏蔽 git 弹窗/分页器/交互提示）。"""
+    env = dict(base_env if base_env is not None else os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_PAGER"] = "cat"
+    env["PAGER"] = "cat"
+    env["LESS"] = "-FRX"
+    env["GCM_INTERACTIVE"] = "never"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("CI", "1")
+    env.setdefault("NO_COLOR", "1")
+    env.setdefault("TERM", "dumb")
+    if overlay:
+        env.update(overlay)
+    return env
 
 
 class RpcError(Exception):
@@ -53,27 +78,27 @@ def _inside_root(path: str | Path, root: str | Path) -> bool:
 class TerminalHandle:
     """One client-side terminal created at the agent's request."""
 
-    def __init__(self, terminal_id: str, argv: list[str], cwd: str, env: dict[str, str], output_limit: int):
+    def __init__(self, terminal_id: str, argv: list[str] | str, cwd: str, env: dict[str, str], output_limit: int, *, shell: bool = False, idle_timeout_sec: float = _TERM_IDLE_TIMEOUT_SEC):
         self.id = terminal_id
         self.argv = argv
         self.cwd = cwd
         self.output_limit = max(4096, int(output_limit or 262144))
+        self.idle_timeout_sec = max(30.0, float(idle_timeout_sec or _TERM_IDLE_TIMEOUT_SEC))
+        self.last_output_at = time.time()
         self._lock = threading.RLock()
         self._out = ""
         self._truncated = False
         self._released = False
-        popen_kwargs: dict[str, Any] = {
-            "cwd": cwd,
-            "env": env,
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-        }
-        if os.name == "nt":
-            popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
-        else:
-            popen_kwargs["start_new_session"] = True
-        self.proc = subprocess.Popen(argv, **popen_kwargs)
+        self.proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            shell=shell,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=_CREATE_NO_WINDOW,
+        )
         self._reader = threading.Thread(target=self._read_output, name=f"acp-term-{terminal_id}-reader", daemon=True)
         self._reader.start()
 
@@ -81,6 +106,7 @@ class TerminalHandle:
         if not text:
             return
         with self._lock:
+            self.last_output_at = time.time()
             self._out += text
             byte_len = len(self._out.encode("utf-8", errors="replace"))
             if byte_len > self.output_limit:
@@ -107,6 +133,12 @@ class TerminalHandle:
             self._append(tail)
         except Exception:
             pass
+        finally:
+            try:
+                if self.proc.stdout:
+                    self.proc.stdout.close()
+            except Exception:
+                pass
 
     def output(self) -> dict[str, Any]:
         code = self.proc.poll()
@@ -119,44 +151,37 @@ class TerminalHandle:
         return result
 
     def wait(self) -> dict[str, Any]:
-        code = self.proc.wait()
-        return {"exitCode": int(code), "signal": None}
+        while True:
+            code = self.proc.poll()
+            if code is not None:
+                return {"exitCode": int(code), "signal": None}
+            with self._lock:
+                released = self._released
+                last_out = self.last_output_at
+            if released:
+                return {"exitCode": -1, "signal": "released"}
+            if (time.time() - last_out) > self.idle_timeout_sec:
+                self._append(f"\n[AllHarness: command exceeded {int(self.idle_timeout_sec)}s idle limit and was terminated]\n")
+                self.kill()
+                return {"exitCode": 124, "signal": "timeout"}
+            try:
+                code = self.proc.wait(timeout=0.25)
+                return {"exitCode": int(code), "signal": None}
+            except subprocess.TimeoutExpired:
+                continue
 
     def kill(self) -> None:
         if self.proc.poll() is not None:
-            return
-        if os.name != "nt":
-            import signal
-            try:
-                os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
-            except (ProcessLookupError, OSError):
-                try:
-                    self.proc.terminate()
-                except Exception:
-                    pass
-            def _hard_kill_posix() -> None:
-                time.sleep(1.0)
-                if self.proc.poll() is None:
-                    try:
-                        os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
-                    except (ProcessLookupError, OSError):
-                        try:
-                            self.proc.kill()
-                        except Exception:
-                            pass
-            threading.Thread(target=_hard_kill_posix, daemon=True).start()
             return
         try:
             self.proc.terminate()
         except Exception:
             pass
+        pid = self.proc.pid
         def _hard_kill() -> None:
-            time.sleep(1.0)
+            time.sleep(0.8)
             if self.proc.poll() is None:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
+                kill_process_tree(pid)
         threading.Thread(target=_hard_kill, daemon=True).start()
 
     def release(self) -> None:
@@ -165,8 +190,14 @@ class TerminalHandle:
         self.kill()
 
 
+_SHELL_SYNTAX_RE = re.compile(r"[\s|&><;^%$\"'`]")
+_WIN_BUILTINS = frozenset({"pwd", "echo", "dir", "cd", "set", "type", "cls", "ver", "copy", "move", "del", "mkdir", "rmdir"})
+
+
 class AcpTerminalManager:
     """Terminal factory rooted at one ACP session workspace."""
+
+    _MAX_TERMINALS = 24
 
     def __init__(self, root: str):
         self.root = os.path.abspath(root)
@@ -181,27 +212,61 @@ class AcpTerminalManager:
             raise RpcError(-32602, f"terminal cwd does not exist: {candidate}")
         return candidate
 
+    def _build_argv(self, command: str, args: list[str], env: dict[str, str]) -> tuple[list[str] | str, bool]:
+        has_sep = (os.sep in command) or ("/" in command)
+        resolved = command if (has_sep and os.path.exists(command)) else shutil.which(command, path=env.get("PATH"))
+        if not args and (
+            resolved is None
+            or _SHELL_SYNTAX_RE.search(command)
+            or command.strip().lower() in _WIN_BUILTINS
+        ):
+            if os.name == "nt":
+                if command.strip().lower() == "pwd":
+                    return "cd", True
+                return command, True
+            return ["/bin/sh", "-c", command], False
+        target = resolved or command
+        if os.name == "nt":
+            low = target.lower()
+            if low.endswith((".cmd", ".bat")):
+                return ["cmd.exe", "/d", "/c", target, *args], False
+            if low.endswith(".ps1"):
+                return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", target, *args], False
+        return [target, *args], False
+
+    def _reap_finished_locked(self) -> None:
+        if len(self._items) < self._MAX_TERMINALS:
+            return
+        finished = [tid for tid, h in self._items.items() if h.proc.poll() is not None]
+        for tid in finished:
+            self._items.pop(tid, None)
+
     def create(self, params: dict[str, Any]) -> dict[str, Any]:
         command = str(params.get("command") or "").strip()
         if not command:
             raise RpcError(-32602, "terminal/create requires command")
         args = [str(x) for x in (params.get("args") or [])]
         cwd = self._checked_cwd(str(params.get("cwd") or "") or self.root)
-        env = dict(os.environ)
+        env = _noninteractive_env()
         for item in params.get("env") or []:
             if isinstance(item, dict) and item.get("name"):
                 env[str(item["name"])] = str(item.get("value") or "")
-        argv = [command, *args]
-        if os.name == "nt" and command.lower().endswith((".cmd", ".bat")):
-            argv = ["cmd.exe", "/c", command, *args]
+        argv, use_shell = self._build_argv(command, args, env)
         terminal_id = "term_" + uuid.uuid4().hex[:16]
+        with self._lock:
+            self._reap_finished_locked()
+            if len(self._items) >= self._MAX_TERMINALS:
+                raise RpcError(-32000, f"too many active terminals (limit {self._MAX_TERMINALS})")
         try:
+            idle_limit = float(params.get("timeoutMs") or 0) / 1000.0 if params.get("timeoutMs") else _TERM_IDLE_TIMEOUT_SEC
             handle = TerminalHandle(
                 terminal_id,
                 argv,
                 cwd,
                 env,
                 int(params.get("outputByteLimit") or 262144),
+                shell=use_shell,
+                idle_timeout_sec=idle_limit,
             )
         except OSError as exc:
             raise RpcError(-32000, f"failed to start terminal command: {exc}") from exc
@@ -269,6 +334,10 @@ class AcpClient:
         self.on_exit = on_exit
         self.proc: subprocess.Popen | None = None
         self.terminals = AcpTerminalManager(self.cwd)
+        self.extra_read_roots = [
+            os.path.abspath(tempfile.gettempdir()),
+            os.path.abspath(str(Path(__file__).resolve().parents[2] / "var" / "board" / "chat_files")),
+        ]
         self._write_lock = threading.RLock()
         self._pending_lock = threading.RLock()
         self._pending: dict[Any, tuple[threading.Event, dict[str, Any]]] = {}
@@ -277,32 +346,28 @@ class AcpClient:
         self._intentional_close = False
         self._reader_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._inbound_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="acp-inbound")
+        self._active_session_id = ""
         self.init_result: dict[str, Any] = {}
 
     def start_process(self) -> None:
         if self.proc and self.proc.poll() is None:
             return
-        env = None
-        if self.env_overlay:
-            env = dict(os.environ)
-            env.update(self.env_overlay)
+        env = _noninteractive_env(overlay=self.env_overlay or None)
         try:
-            popen_kwargs: dict[str, Any] = {
-                "cwd": self.cwd,
-                "env": env,
-                "stdin": subprocess.PIPE,
-                "stdout": subprocess.PIPE,
-                "stderr": subprocess.PIPE,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "bufsize": 1,
-            }
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
-            else:
-                popen_kwargs["start_new_session"] = True
-            self.proc = subprocess.Popen(self.argv, **popen_kwargs)
+            self.proc = subprocess.Popen(
+                self.argv,
+                cwd=self.cwd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=_CREATE_NO_WINDOW,
+            )
         except OSError as exc:
             raise AcpProcessError(f"failed to launch ACP agent: {exc}") from exc
         self._reader_thread = threading.Thread(target=self._read_loop, name="acp-jsonrpc-reader", daemon=True)
@@ -324,6 +389,11 @@ class AcpClient:
                 self._log(line.rstrip("\n"))
         except Exception:
             pass
+        finally:
+            try:
+                self.proc.stderr.close()
+            except Exception:
+                pass
 
     def _read_loop(self) -> None:
         assert self.proc is not None and self.proc.stdout is not None
@@ -342,6 +412,10 @@ class AcpClient:
         except Exception as exc:
             self._log(f"ACP reader error: {exc}")
         finally:
+            try:
+                self.proc.stdout.close()
+            except Exception:
+                pass
             if self.proc:
                 exit_code = self.proc.poll()
                 if exit_code is None:
@@ -362,7 +436,10 @@ class AcpClient:
         if not isinstance(msg, dict):
             return
         if "method" in msg and msg.get("id") is not None:
-            threading.Thread(target=self._answer_inbound_request, args=(msg,), daemon=True).start()
+            try:
+                self._inbound_pool.submit(self._answer_inbound_request, msg)
+            except RuntimeError:
+                threading.Thread(target=self._answer_inbound_request, args=(msg,), daemon=True).start()
             return
         if "method" in msg:
             self._handle_notification(msg)
@@ -445,16 +522,18 @@ class AcpClient:
         except Exception:
             pass
 
-    def _check_file_path(self, raw_path: str) -> str:
+    def _check_file_path(self, raw_path: str, *, allow_extra_read: bool = False) -> str:
         if not raw_path:
             raise RpcError(-32602, "path is required")
         path = os.path.abspath(raw_path)
-        if not _inside_root(path, self.cwd):
-            raise RpcError(-32602, f"path is outside the session workspace: {path}")
-        return path
+        if _inside_root(path, self.cwd):
+            return path
+        if allow_extra_read and any(_inside_root(path, r) for r in getattr(self, "extra_read_roots", ())):
+            return path
+        raise RpcError(-32602, f"path is outside the session workspace: {path}")
 
     def _fs_read(self, params: dict[str, Any]) -> dict[str, Any]:
-        path = self._check_file_path(str(params.get("path") or ""))
+        path = self._check_file_path(str(params.get("path") or ""), allow_extra_read=True)
         try:
             text = Path(path).read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -494,6 +573,9 @@ class AcpClient:
             slot.update({"error": {"code": -32000, "message": message}})
             event.set()
 
+    def force_abort_pending(self, message: str = "ACP request aborted") -> None:
+        self._fail_all_pending(message)
+
     def request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
         self.start_process()
         with self._pending_lock:
@@ -508,10 +590,21 @@ class AcpClient:
             with self._pending_lock:
                 self._pending.pop(req_id, None)
             raise
-        if not event.wait(timeout):
-            with self._pending_lock:
-                self._pending.pop(req_id, None)
-            raise TimeoutError(f"ACP request timed out: {method}")
+        deadline = None if timeout is None else (time.time() + float(timeout))
+        while True:
+            step = 0.5 if deadline is None else max(0.05, min(0.5, deadline - time.time()))
+            if event.wait(step):
+                break
+            if self._closed.is_set() or (self.proc is not None and self.proc.poll() is not None):
+                with self._pending_lock:
+                    self._pending.pop(req_id, None)
+                if "error" in slot or "result" in slot:
+                    break
+                raise AcpProcessError(f"ACP process exited while waiting for {method}")
+            if deadline is not None and time.time() >= deadline:
+                with self._pending_lock:
+                    self._pending.pop(req_id, None)
+                raise TimeoutError(f"ACP request timed out: {method}")
         if "error" in slot:
             err = slot.get("error") or {}
             raise RpcError(int(err.get("code") or -32000), str(err.get("message") or "ACP error"), err.get("data"))
@@ -531,25 +624,55 @@ class AcpClient:
             },
             "clientInfo": {"name": "flowops-agent-board", "title": "FlowOps Agent Board", "version": "1.0"},
         }
-        self.init_result = self.request("initialize", params, timeout=20)
-        version = int(self.init_result.get("protocolVersion") or 0)
-        if version != 1:
-            raise AcpProcessError(f"unsupported ACP protocol version: {version}")
+        self.init_result = self.request("initialize", params, timeout=_INIT_TIMEOUT_SEC)
+        raw_ver = self.init_result.get("protocolVersion")
+        try:
+            version = int(str(raw_ver).split(".", 1)[0])
+        except Exception:
+            version = 0
+        if version < 1:
+            raise AcpProcessError(f"unsupported ACP protocol version: {raw_ver}")
         return self.init_result
 
     def new_session(self, timeout: float = 75) -> dict[str, Any]:
-        return self.request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=timeout)
+        res = self.request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=timeout)
+        if res.get("sessionId"):
+            self._active_session_id = str(res["sessionId"])
+        return res
 
     def load_session(self, session_id: str, timeout: float = 120) -> dict[str, Any]:
-        return self.request(
+        res = self.request(
             "session/load",
             {"sessionId": session_id, "cwd": self.cwd, "mcpServers": []},
             timeout=timeout,
         )
+        self._active_session_id = str(res.get("sessionId") or session_id or "")
+        return res
 
-    def close_session(self, session_id: str, timeout: float = 8) -> dict[str, Any]:
+    def resume_session(self, session_id: str, timeout: float = 120) -> dict[str, Any]:
+        res = self.request(
+            "session/resume",
+            {"sessionId": session_id, "cwd": self.cwd, "mcpServers": []},
+            timeout=timeout,
+        )
+        self._active_session_id = str(res.get("sessionId") or session_id or "")
+        return res
+
+    def set_mode(self, session_id: str, mode_id: str, timeout: float = 10) -> dict[str, Any]:
+        return self.request(
+            "session/set_mode",
+            {"sessionId": session_id, "modeId": mode_id},
+            timeout=timeout,
+        )
+
+    def close_session(self, session_id: str, timeout: float = 4.0, *, force: bool = False) -> dict[str, Any]:
+        params: dict[str, Any] = {"sessionId": session_id}
+        if force:
+            params["_meta"] = {"cognition.ai/force": True}
+        if session_id and session_id == self._active_session_id:
+            self._active_session_id = ""
         try:
-            return self.request("session/close", {"sessionId": session_id}, timeout=timeout)
+            return self.request("session/close", params, timeout=timeout)
         except Exception:
             return {}
 
@@ -563,10 +686,14 @@ class AcpClient:
             timeout=timeout,
         )
 
-    def prompt(self, session_id: str, text: str) -> dict[str, Any]:
+    def prompt(self, session_id: str, text: str, blocks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        prompt: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        for block in blocks or []:
+            if isinstance(block, dict) and block.get("type"):
+                prompt.append(block)
         return self.request(
             "session/prompt",
-            {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]},
+            {"sessionId": session_id, "prompt": prompt},
             timeout=None,
         )
 
@@ -575,6 +702,13 @@ class AcpClient:
 
     def close(self) -> None:
         self._intentional_close = True
+        sid = self._active_session_id
+        self._active_session_id = ""
+        if sid and self.alive():
+            try:
+                self.close_session(sid, timeout=0.6)
+            except Exception:
+                pass
         self._closed.set()
         try:
             if self.proc and self.proc.stdin:
@@ -583,21 +717,33 @@ class AcpClient:
             pass
         if self.proc and self.proc.poll() is None:
             try:
-                self.proc.wait(timeout=2)
+                self.proc.wait(timeout=0.6)
             except Exception:
                 try:
                     self.proc.terminate()
                 except Exception:
                     pass
                 try:
-                    self.proc.wait(timeout=2)
+                    self.proc.wait(timeout=0.6)
                 except Exception:
+                    kill_process_tree(self.proc.pid)
                     try:
-                        self.proc.kill()
+                        self.proc.wait(timeout=0.5)
                     except Exception:
                         pass
+        for stream_name in ("stdout", "stderr"):
+            try:
+                stream = getattr(self.proc, stream_name, None) if self.proc else None
+                if stream:
+                    stream.close()
+            except Exception:
+                pass
         self.terminals.close_all()
         self._fail_all_pending("ACP client closed")
+        try:
+            self._inbound_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
     def alive(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)

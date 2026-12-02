@@ -11,6 +11,7 @@ from pathlib import Path
 
 TEMPLATE = Path(__file__).with_name("cockpit.html")
 THEME_CSS = TEMPLATE.parent / "cockpit" / "commercial-theme.css"
+GLOBAL_PROJECT_JS = TEMPLATE.parent / "cockpit" / "global-project.js"
 BRAND_CSS = TEMPLATE.parent / "cockpit" / "brand-theme.css"
 # 科技感覆盖层排在基础主题之后：只覆盖令牌与效果，缺失时页面退回基础主题。
 TECH_CSS = TEMPLATE.parent / "cockpit" / "tech-theme.css"
@@ -19,8 +20,10 @@ HARNESS_CATALOG = TEMPLATE.parent / "cockpit" / "harness-catalog.js"
 CLI_SETUP = TEMPLATE.parent / "cockpit" / "cli-setup.js"
 RUN_INSPECTOR = TEMPLATE.parent / "cockpit" / "run-inspector.js"
 CHAT_CONSOLE = TEMPLATE.parent / "cockpit" / "chat-console.js"
+CHAT_CONSOLE_EVENTS = TEMPLATE.parent / "cockpit" / "chat-console-events.js"
 CHAT_CONTEXT = TEMPLATE.parent / "cockpit" / "chat-context.js"
 WORKTREE_PANEL = TEMPLATE.parent / "cockpit" / "worktree-panel.js"
+HANDOFF_VIZ = TEMPLATE.parent / "cockpit" / "handoff-viz.js"
 CONTEXT_INDEX = TEMPLATE.parent / "cockpit" / "context-index.js"
 ONBOARDING_GUIDE = TEMPLATE.parent / "cockpit" / "onboarding-guide.js"
 COMPRESS_CSS = TEMPLATE.parent / "cockpit" / "context-compressor.css"
@@ -31,9 +34,27 @@ SKILLS_HUB_CSS = TEMPLATE.parent / "cockpit" / "skills-hub.css"
 SKILLS_HUB_JS = TEMPLATE.parent / "cockpit" / "skills-hub.js"
 MCP_HUB_CSS = TEMPLATE.parent / "cockpit" / "mcp-hub.css"
 MCP_HUB_JS = TEMPLATE.parent / "cockpit" / "mcp-hub.js"
+COLLABORATION_CSS = TEMPLATE.parent / "cockpit" / "collaboration.css"
+COLLABORATION_AVATARS_CSS = TEMPLATE.parent / "cockpit" / "collaboration-avatars.css"
+COLLABORATION_AVATARS_JS = TEMPLATE.parent / "cockpit" / "collaboration-avatars.js"
+COLLABORATION_CONTEXT_CSS = TEMPLATE.parent / "cockpit" / "collaboration-context.css"
+COLLABORATION_CONTEXT_JS = TEMPLATE.parent / "cockpit" / "collaboration-context.js"
+COLLABORATION_JS = TEMPLATE.parent / "cockpit" / "collaboration.js"
+KB_HUB_CSS = TEMPLATE.parent / "cockpit" / "kb-hub.css"
+KB_HUB_JS = TEMPLATE.parent / "cockpit" / "kb-hub.js"
+KB_NOTEBOOK_CSS = TEMPLATE.parent / "cockpit" / "kb-notebook.css"
+KB_NOTEBOOK_JS = TEMPLATE.parent / "cockpit" / "kb-notebook.js"
 # 屏幕密度层排在所有主题之后：按视口算 --ui-scale（大屏等比放大）与密度档，列数随可用宽度变化。
 DENSITY_CSS = TEMPLATE.parent / "cockpit" / "density.css"
 DENSITY_JS = TEMPLATE.parent / "cockpit" / "density.js"
+SELECT_ENHANCE_CSS = TEMPLATE.parent / "cockpit" / "select-enhance.css"
+SELECT_ENHANCE_JS = TEMPLATE.parent / "cockpit" / "select-enhance.js"
+MANAGED_DEPLOY_CSS = TEMPLATE.parent / "cockpit" / "managed-deploy.css"
+MANAGED_DEPLOY_JS = TEMPLATE.parent / "cockpit" / "managed-deploy.js"
+AGENT_TRACE_CSS = TEMPLATE.parent / "cockpit" / "agent-trace.css"
+AGENT_TRACE_JS = TEMPLATE.parent / "cockpit" / "agent-trace.js"
+NOTICES_CSS = TEMPLATE.parent / "cockpit" / "notices.css"
+NOTICES_JS = TEMPLATE.parent / "cockpit" / "notices.js"
 
 FALLBACK = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>AllHarness 协作中枢</title></head><body style="background:#0B141D;color:#EFF7F7;font:14px sans-serif">
@@ -63,9 +84,10 @@ _RENDER_CACHE: dict[str, object] = {"sig": None, "base_html": ""}
 
 def _build_base_html() -> str:
     assets = (
-        TEMPLATE, THEME_CSS, TECH_CSS, BRAND_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS,
-        HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONTEXT, WORKTREE_PANEL, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS,
-        DENSITY_CSS, DENSITY_JS,
+        TEMPLATE, THEME_CSS, TECH_CSS, BRAND_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS, COLLABORATION_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS,
+        GLOBAL_PROJECT_JS, HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS, CHAT_CONTEXT, WORKTREE_PANEL, HANDOFF_VIZ, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS, COLLABORATION_AVATARS_JS, COLLABORATION_CONTEXT_JS, COLLABORATION_JS, KB_HUB_CSS, KB_HUB_JS, KB_NOTEBOOK_CSS, KB_NOTEBOOK_JS,
+        DENSITY_CSS, DENSITY_JS, SELECT_ENHANCE_CSS, SELECT_ENHANCE_JS, MANAGED_DEPLOY_CSS, MANAGED_DEPLOY_JS,
+        AGENT_TRACE_CSS, AGENT_TRACE_JS, NOTICES_CSS, NOTICES_JS,
     )
     sig = tuple(_stat_mtime(p) for p in assets)
     if _RENDER_CACHE["sig"] == sig and _RENDER_CACHE["base_html"]:
@@ -76,7 +98,7 @@ def _build_base_html() -> str:
         html = FALLBACK
     if "/*__THEME_CSS__*/" in html:
         css = []
-        for asset in (THEME_CSS, TECH_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS, DENSITY_CSS):
+        for asset in (THEME_CSS, TECH_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, MANAGED_DEPLOY_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS, COLLABORATION_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS, KB_HUB_CSS, KB_NOTEBOOK_CSS, DENSITY_CSS, SELECT_ENHANCE_CSS, AGENT_TRACE_CSS, NOTICES_CSS):
             try:
                 css.append(asset.read_text(encoding="utf-8"))
             except OSError:
@@ -85,7 +107,7 @@ def _build_base_html() -> str:
             html = html.replace("/*__THEME_CSS__*/", "\n".join(css))
     if "/*__CLI_SETUP_JS__*/" in html:
         parts = []
-        for asset in (HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONTEXT, WORKTREE_PANEL, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS):
+        for asset in (GLOBAL_PROJECT_JS, HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS, CHAT_CONTEXT, WORKTREE_PANEL, HANDOFF_VIZ, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS, COLLABORATION_AVATARS_JS, COLLABORATION_CONTEXT_JS, COLLABORATION_JS, KB_HUB_JS, KB_NOTEBOOK_JS, SELECT_ENHANCE_JS, MANAGED_DEPLOY_JS, AGENT_TRACE_JS, NOTICES_JS):
             try:
                 parts.append(asset.read_text(encoding="utf-8"))
             except OSError:
@@ -132,6 +154,7 @@ p{margin:0 0 22px;color:var(--dim);font-size:13px;line-height:1.65}
 input,button{width:100%;border-radius:14px;padding:12px 14px;font:inherit;font-size:14px}
 input{color:var(--ink);background:var(--input);border:1px solid var(--line);outline:none;caret-color:var(--accent);transition:border-color .15s,box-shadow .15s}
 input::placeholder{color:var(--dim)}
+input+input{margin-top:10px}
 input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent),0 0 24px -8px var(--glow)}
 button{margin-top:12px;border:1px solid var(--brand-action-edge,rgba(199,210,254,.46));color:var(--brand-action-ink,#eef2ff);font-weight:700;background:var(--brand-action-fill);backdrop-filter:blur(14px) saturate(170%);-webkit-backdrop-filter:blur(14px) saturate(170%);cursor:pointer;box-shadow:var(--brand-action-shadow);transition:filter .14s,transform .14s,box-shadow .2s}
 button:active{transform:translateY(1px) scale(.985)}
@@ -143,17 +166,38 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-transparency:reduce){.card,.lang{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}}
 .err{min-height:20px;margin-top:10px;color:var(--err);font-size:12.5px}
 .foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--dim);line-height:1.5}
-</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/agentboard-mark.png?v=allharness2" width="36" height="36" alt="">AllHarness</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
+</style></head><body><main class="card"><div class="top"><div class="brand"><img src="/_board/allharness-mark.png?v=brand2" width="36" height="36" alt="">AllHarness</div><button class="lang" id="lang" type="button">中文</button></div><h1 id="title">Control plane locked</h1><p id="desc">Enter the access password to unlock the multi-agent control plane.</p><form id="f"><input id="pwd" type="password" autocomplete="current-password" placeholder="Enter access password" aria-label="Enter access password" autofocus><input id="pwd2" type="password" autocomplete="new-password" placeholder="Confirm access password" aria-label="Confirm access password" style="display:none"><button type="submit" id="submit">Unlock console</button><div class="err" id="err"></div></form><div class="foot" id="foot">Protected by server-side authentication. Contact your administrator if you need access.</div><script>
 (function(){
-var dict={
- en:{title:'Control plane locked',desc:'Enter the access password to unlock the multi-agent control plane.',ph:'Enter access password',submit:'Unlock console',foot:'Protected by server-side authentication. Contact your administrator if you need access.',failed:'Unlock failed',btn:'中文',lang:'en'},
- zh:{title:'协作中枢已锁定',desc:'输入访问密码解锁多 Agent 调度中枢。',ph:'输入访问密码',submit:'解锁控制台',foot:'受服务端鉴权保护，如需访问权限请联系管理员。',failed:'解锁失败',btn:'EN',lang:'zh-CN'}
+var base={
+ en:{title:'Control plane locked',desc:'Enter the access password to unlock the multi-agent control plane.',setupTitle:'Create local access password',setupDesc:'First launch on this machine: create the password that will protect this AllHarness control plane.',ph:'Enter access password',createPh:'Create access password',confirmPh:'Confirm access password',submit:'Unlock console',setupSubmit:'Create password and continue',foot:'Use the access password created on this machine. It is stored only as a server-side hash.',setupFoot:'This password is local to this machine and is never written into the installer. Store it somewhere safe.',failed:'Unlock failed',setupFailed:'Setup failed',mismatch:'Passwords do not match',lang:'en'},
+ zh:{title:'协作中枢已锁定',desc:'输入访问密码解锁多 Agent 调度中枢。',setupTitle:'创建本机访问密码',setupDesc:'首次在这台机器上启动：请创建用于保护本机 AllHarness 控制台的访问密码。',ph:'输入访问密码',createPh:'创建访问密码',confirmPh:'再次输入访问密码',submit:'解锁控制台',setupSubmit:'创建密码并进入',foot:'请输入在这台机器上创建的访问密码。服务端只保存哈希，不保存明文。',setupFoot:'该密码仅属于这台机器，不会写入安装包。请妥善记住或保存。',failed:'解锁失败',setupFailed:'设置失败',mismatch:'两次输入的密码不一致',lang:'zh-CN'}
 };
-var lang='en';try{lang=localStorage.getItem('flowops.cockpit.lang')==='zh'?'zh':'en'}catch(e){}
-function apply(l){lang=l==='zh'?'zh':'en';var x=dict[lang];document.documentElement.lang=x.lang;title.textContent=x.title;desc.textContent=x.desc;pwd.placeholder=x.ph;pwd.setAttribute('aria-label',x.ph);submit.textContent=x.submit;foot.textContent=x.foot;document.getElementById('lang').textContent=x.btn;try{localStorage.setItem('flowops.cockpit.lang',lang)}catch(e){}}
-document.getElementById('lang').onclick=function(){apply(lang==='zh'?'en':'zh')};
+var nextLabel={en:'中文',zh:'双语',both:'EN'};
+var lang='en',setup=false;
+try{lang=localStorage.getItem('flowops.cockpit.lang')||''}catch(e){}
+if(!lang&&typeof navigator!=='undefined'&&/^zh/i.test(navigator.language||''))lang='zh';
+if(lang!=='zh'&&lang!=='both')lang='en';
+function txt(k){var z=base.zh[k],e=base.en[k];return lang==='both'&&z!==e?z+' / '+e:(base[lang]&&base[lang][k])||e}
+function apply(l){
+ lang=(l==='zh'||l==='both')?l:'en';document.documentElement.lang=lang==='en'?'en':'zh-CN';
+ title.textContent=txt(setup?'setupTitle':'title');desc.textContent=txt(setup?'setupDesc':'desc');
+ pwd.placeholder=txt(setup?'createPh':'ph');pwd.setAttribute('aria-label',pwd.placeholder);pwd.autocomplete=setup?'new-password':'current-password';
+ pwd2.style.display=setup?'block':'none';pwd2.required=setup;pwd2.placeholder=txt('confirmPh');pwd2.setAttribute('aria-label',pwd2.placeholder);
+ submit.textContent=txt(setup?'setupSubmit':'submit');foot.textContent=txt(setup?'setupFoot':'foot');
+ document.getElementById('lang').textContent=nextLabel[lang];try{localStorage.setItem('flowops.cockpit.lang',lang)}catch(e){}
+}
+document.getElementById('lang').onclick=function(){apply(lang==='en'?'zh':(lang==='zh'?'both':'en'))};
 apply(lang);
-document.getElementById('f').onsubmit=async e=>{e.preventDefault();err.textContent='';let r=await fetch('/_board/api/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd.value})});let d=await r.json().catch(()=>({}));if(r.ok&&d.ok){location.reload()}else{err.textContent=d.error||dict[lang].failed}};
+fetch('/_board/api/auth/setup-status',{cache:'no-store'}).then(function(r){return r.ok?r.json():{}}).then(function(d){setup=!!(d&&d.setupRequired);apply(lang)}).catch(function(){});
+document.getElementById('f').onsubmit=async e=>{
+ e.preventDefault();err.textContent='';
+ if(setup&&pwd.value!==pwd2.value){err.textContent=txt('mismatch');return}
+ var target=setup?'/_board/api/auth/setup':'/_board/api/unlock';
+ var payload=setup?{newPassword:pwd.value}:{password:pwd.value};
+ let r=await fetch(target,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+ let d=await r.json().catch(()=>({}));
+ if(r.ok&&d.ok){location.reload()}else{err.textContent=d.error||txt(setup?'setupFailed':'failed')}
+};
 })();
 </script></main></body></html>"""
 

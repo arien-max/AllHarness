@@ -334,6 +334,7 @@ class SQLiteChatStore:
         include_closed: bool = True,
         q: str = "",
         harnesses: list[str] | tuple[str, ...] | None = None,
+        project_key: str = "",
     ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         args: list[Any] = []
@@ -350,11 +351,19 @@ class SQLiteChatStore:
                 args.extend(clean_h)
         if not include_closed:
             clauses.append("status != 'closed'")
+        pk = str(project_key or "").strip()
+        if pk:
+            clauses.append("CASE WHEN json_valid(meta_json) THEN COALESCE(json_extract(meta_json, '$.projectKey'), '') ELSE '' END = ?")
+            args.append(pk)
         q_norm = str(q or "").strip().lower()
         if q_norm:
             like = f"%{q_norm}%"
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(harness) LIKE ? OR CAST(task_id AS TEXT) LIKE ?)")
-            args.extend([like, like, like])
+            clauses.append(
+                "(LOWER(title) LIKE ? OR LOWER(harness) LIKE ? OR CAST(task_id AS TEXT) LIKE ?"
+                " OR LOWER(cwd) LIKE ?"
+                " OR LOWER(CASE WHEN json_valid(meta_json) THEN COALESCE(json_extract(meta_json, '$.projectKey'), '') ELSE '' END) LIKE ?)"
+            )
+            args.extend([like, like, like, like, like])
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         return where_sql, args
 
@@ -365,6 +374,7 @@ class SQLiteChatStore:
         include_closed: bool = True,
         q: str = "",
         harnesses: list[str] | tuple[str, ...] | None = None,
+        project_key: str = "",
     ) -> int:
         where_sql, args = self._chat_session_where(
             task_id=task_id,
@@ -372,6 +382,7 @@ class SQLiteChatStore:
             include_closed=include_closed,
             q=q,
             harnesses=harnesses,
+            project_key=project_key,
         )
         sql = f"SELECT COUNT(*) AS c FROM chat_sessions{where_sql}"
         with self._db_lock:
@@ -387,6 +398,7 @@ class SQLiteChatStore:
         include_closed: bool = True,
         q: str = "",
         harnesses: list[str] | tuple[str, ...] | None = None,
+        project_key: str = "",
     ) -> list[dict]:
         lim = max(1, min(200, int(limit or 50)))
         off = max(0, int(offset or 0))
@@ -396,6 +408,7 @@ class SQLiteChatStore:
             include_closed=include_closed,
             q=q,
             harnesses=harnesses,
+            project_key=project_key,
         )
         sql = f"SELECT * FROM chat_sessions{where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
         args.extend([lim, off])
@@ -485,6 +498,36 @@ class SQLiteChatStore:
         return int(cur.rowcount or 0)
 
     # ----------------------------------------------------- compressed contexts
+    @staticmethod
+    def _compressed_validation_from_row(row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        data = _json_loads(row["validation_json"], {})
+        if not isinstance(data, dict):
+            data = {}
+        data.update({
+            "status": row["status"],
+            "score": float(row["score"] or 0),
+            "coveragePct": float(row["coverage_pct"] or 0),
+            "factCount": int(row["fact_count"] or 0),
+            "missingCount": int(row["missing_count"] or 0),
+            "unexpectedCount": int(row["unexpected_count"] or 0),
+            "updatedAt": float(row["updated_at"] or 0),
+        })
+        return data
+
+    def get_compressed_validation(self, source_key: str) -> dict | None:
+        key = str(source_key or "").strip()
+        if not key:
+            return None
+        with self._db_lock:
+            row = self.conn.execute(
+                "SELECT source_key, status, score, coverage_pct, fact_count, missing_count, unexpected_count, validation_json, updated_at "
+                "FROM compressed_context_validations WHERE source_key = ?",
+                (key,),
+            ).fetchone()
+        return self._compressed_validation_from_row(row)
+
     def save_compressed_context(
         self,
         source_key: str,
@@ -496,6 +539,7 @@ class SQLiteChatStore:
         compressed_text: str = "",
         raw_chars: int = 0,
         compressed_chars: int = 0,
+        validation: dict | None = None,
     ) -> dict:
         key = str(source_key or "").strip()
         if not key:
@@ -526,6 +570,37 @@ class SQLiteChatStore:
                     text, int(raw_chars or 0), c_chars, now,
                 ),
             )
+            if validation is None:
+                self.conn.execute("DELETE FROM compressed_context_validations WHERE source_key = ?", (key,))
+            else:
+                self.conn.execute(
+                    """
+                    INSERT INTO compressed_context_validations(
+                        source_key, status, score, coverage_pct, fact_count, missing_count,
+                        unexpected_count, validation_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_key) DO UPDATE SET
+                        status = excluded.status,
+                        score = excluded.score,
+                        coverage_pct = excluded.coverage_pct,
+                        fact_count = excluded.fact_count,
+                        missing_count = excluded.missing_count,
+                        unexpected_count = excluded.unexpected_count,
+                        validation_json = excluded.validation_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        key,
+                        str(validation.get("status") or "unknown"),
+                        float(validation.get("score") or 0),
+                        float(validation.get("coveragePct") or 0),
+                        int(validation.get("factCount") or 0),
+                        int(validation.get("missingCount") or 0),
+                        int(validation.get("unexpectedCount") or 0),
+                        _json_dumps(validation),
+                        now,
+                    ),
+                )
             rev = int(self._get_meta("revision", "1") or 1) + 1
             self._set_meta("revision", rev)
             self.conn.commit()
@@ -543,7 +618,7 @@ class SQLiteChatStore:
             ).fetchone()
         if not row:
             return None
-        return {
+        out = {
             "sourceKey": row["source_key"],
             "taskId": int(row["task_id"] or 0),
             "mode": row["mode"],
@@ -554,6 +629,10 @@ class SQLiteChatStore:
             "compressedChars": int(row["compressed_chars"] or 0),
             "updatedAt": float(row["updated_at"] or 0),
         }
+        validation = self.get_compressed_validation(key)
+        if validation:
+            out["validation"] = validation
+        return out
 
     def list_compressed_contexts(self, source_keys: list[str] | None = None) -> dict[str, dict]:
         with self._db_lock:
@@ -572,6 +651,19 @@ class SQLiteChatStore:
                     "SELECT source_key, task_id, mode, backend, model, compressed_text, raw_chars, compressed_chars, updated_at "
                     "FROM compressed_contexts ORDER BY updated_at DESC LIMIT 400"
                 ).fetchall()
+            validations: dict[str, dict] = {}
+            if rows:
+                row_keys = [str(row["source_key"]) for row in rows]
+                vph = ",".join("?" for _ in row_keys)
+                validation_rows = self.conn.execute(
+                    "SELECT source_key, status, score, coverage_pct, fact_count, missing_count, unexpected_count, validation_json, updated_at "
+                    f"FROM compressed_context_validations WHERE source_key IN ({vph})",
+                    row_keys,
+                ).fetchall()
+                validations = {
+                    str(vrow["source_key"]): self._compressed_validation_from_row(vrow)
+                    for vrow in validation_rows
+                }
         out: dict[str, dict] = {}
         for row in rows:
             txt = str(row["compressed_text"] or "")
@@ -587,6 +679,9 @@ class SQLiteChatStore:
                 "compressedChars": int(row["compressed_chars"] or 0),
                 "updatedAt": float(row["updated_at"] or 0),
             }
+            validation = validations.get(str(row["source_key"]))
+            if validation:
+                out[str(row["source_key"])]["validation"] = validation
         return out
 
     def delete_compressed_context(self, source_key: str) -> bool:
@@ -595,6 +690,7 @@ class SQLiteChatStore:
             return False
         with self._db_lock:
             cur = self.conn.execute("DELETE FROM compressed_contexts WHERE source_key = ?", (key,))
+            self.conn.execute("DELETE FROM compressed_context_validations WHERE source_key = ?", (key,))
             rev = int(self._get_meta("revision", "1") or 1) + 1
             self._set_meta("revision", rev)
             self.conn.commit()

@@ -9,8 +9,23 @@ import sys
 import tempfile
 from pathlib import Path
 
-PKG_DIR = Path(__file__).resolve().parents[1] / "src" / "agent_board"
-sys.path.insert(0, str(PKG_DIR.parent))
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+_THIS_DIR = Path(__file__).resolve().parent
+if _THIS_DIR.name == "tests" and (_THIS_DIR.parent / "src" / "agent_board").is_dir():
+    ROOT = _THIS_DIR.parent
+    PKG_DIR = ROOT / "src" / "agent_board"
+    sys.path.insert(0, str(ROOT / "src"))
+else:
+    PKG_DIR = _THIS_DIR
+    ROOT = PKG_DIR.parent.parent
+    if PKG_DIR.parent.name == "tools":
+        sys.path.insert(0, str(PKG_DIR.parent))
 
 from agent_board import page  # noqa: E402
 
@@ -26,8 +41,6 @@ def check(cond, label):
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     html_path = PKG_DIR / "cockpit.html"
     html = html_path.read_text(encoding="utf-8")
     rendered = page.render('mock"key').decode("utf-8")
@@ -87,11 +100,27 @@ def main() -> int:
         check(marker in rendered, f"上下文压缩与 OpenAI API 配置包含 {marker}")
     for marker in ("data-cg-edit-msg", "data-cg-resend-msg", "data-cg-fill-input", "data-cg-copy-src", "cg-send-progress", "cgRollbackAndResend", "chat/resend"):
         check(marker in rendered, f"AI 对话交接消息编辑回退重发与上下文复制包含 {marker}")
+    for marker in ("cgExtractMessageContextInfo", "cgSentContextCardHtml", "cgOpenMessageContextModal", "data-cg-open-ctx-modal", "cg-mctx-search"):
+        check(marker in rendered, f"AI 对话交接续接上下文折叠卡片与可检索模态框包含 {marker}")
     for marker in ("data-view=\"settings\"", "id=\"view-settings\"", "gw-settings-root", "gwSettingsRender", "gwGetSettings", "gws-oai-save", "gws-pwd-save", "gws-pwd-logout", "gws-top-logout", "gws-session-logout", "gws-session-logout-all", "postBoard('auth/password'", "fetchJson('/_board/api/auth/status'", "postBoard('logout'"):
         check(marker in rendered, f"左侧网关设置页面与模型/压缩/密码配置包含 {marker}")
     for marker in ("allharness.cockpit.guide.v2", "cockpit:viewchange", "getTours", "resetOnboardingGuide", "ob-page-tag", "ob-dots", "ob-dismiss-all"):
         check(marker in rendered, f"按页面上下文新手引导包含 {marker}")
     check("api('/_board/" not in rendered and 'api("/_board/' not in rendered, "设置页不再调用未定义的 api() 函数")
+    for marker in ("roleCoverage", "暂无已启用的主理人", "暂无已启用的审计者", "e.enabled!==false"):
+        check(marker in rendered, f"多 Agent 建群角色缺失提示与 legacy 启用兼容包含 {marker}")
+    for marker in ("mas-bubble", "mas-process-fold", "mas-thought-fold", "splitThoughtText", "执行过程", "思考过程"):
+        check(marker in rendered, f"多 Agent 微信气泡与过程折叠包含 {marker}")
+    for marker in ("mas-quick-project", "mas-head-project", "quick-project-browse", "/room/project", "mas-project-path-preview"):
+        check(marker in rendered, f"多 Agent 协作项目快捷绑定与路径预览包含 {marker}")
+    for marker in ("__uiSelectEnhanceLoaded", "ui-sel-trigger", "ui-sel-menu", "ui-sel-opt"):
+        check(marker in rendered, f"全局精致下拉框增强包含 {marker}")
+    for marker in ("mh-subnav", "data-mh-tab=\"inspector\"", "data-mh-tab=\"security\"", "data-mh-tab=\"monitor\"", "id: 'diagnostics'", "/_board/mcp/admin/sessions/terminate"):
+        check(marker in rendered, f"MCP 服务 5 工作区控制台包含 {marker}")
+    for marker in ("__agentTraceLoaded", "/_board/api/traces", "data-at-filter", "data-at-page", "atOpenAdaptersModal"):
+        check(marker in rendered, f"通用多项目智能体链路中心包含 {marker}")
+    mcp_hub_js = (PKG_DIR / "cockpit" / "mcp-hub.js").read_text(encoding="utf-8")
+    check("window.confirm(" not in mcp_hub_js and "window.prompt(" not in mcp_hub_js, "mcp-hub.js 不使用阻塞式 window.confirm/prompt")
     start = rendered.index("<script>") + len("<script>")
     end = rendered.index("</script>", start)
     script = rendered[start:end]

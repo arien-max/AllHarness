@@ -1,4 +1,4 @@
-"""Standalone smoke tests for the MeshBaton open-source repository."""
+"""Standalone smoke tests for the AllHarness open-source repository."""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,7 @@ from agent_board import hub, pairing, server, store
 from agent_board.store import Board
 
 
-class MeshBatonStandaloneTest(unittest.TestCase):
+class AllHarnessStandaloneTest(unittest.TestCase):
     def test_workspace_claim_lock_handoff_and_done(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
@@ -42,16 +42,16 @@ class MeshBatonStandaloneTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             claim_cmd, done_cmd, _, _ = hub._cli_commands(root)
-            self.assertIn("scopebaton claim", claim_cmd)
-            self.assertIn("scopebaton done", done_cmd)
+            self.assertIn("allharness claim", claim_cmd)
+            self.assertIn("allharness done", done_cmd)
 
-            with mock.patch.dict(os.environ, {"SCOPEBATON_KEY": "mb-test-key-123456", "FLOWOPS_MAINT_KEY": ""}, clear=False):
+            with mock.patch.dict(os.environ, {"ALLHARNESS_KEY": "ah-test-key-123456", "FLOWOPS_MAINT_KEY": ""}, clear=False):
                 tok = server.load_or_create_admin_token(root / "state")
-                self.assertEqual(tok, "mb-test-key-123456")
+                self.assertEqual(tok, "ah-test-key-123456")
 
             self.assertEqual(store._DEPS, {})
 
-    def test_default_console_password_is_abc123(self):
+    def test_no_hardcoded_default_console_password(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             state_dir = root / "state"
@@ -59,9 +59,8 @@ class MeshBatonStandaloneTest(unittest.TestCase):
             board = Board(state_dir, repo_root=root)
             try:
                 pwd_path, created = pairing.bootstrap_standalone_console_password(state_dir, board)
-                self.assertTrue(created)
-                self.assertIsNotNone(pwd_path)
-                self.assertEqual(pwd_path.read_text(encoding="ascii").strip(), "abc123")
+                self.assertFalse(created)
+                self.assertIsNone(pwd_path)
             finally:
                 board.close_db()
 

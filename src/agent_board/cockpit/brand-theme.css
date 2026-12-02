@@ -26,23 +26,26 @@
 }
 
 .brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   overflow: hidden;
-  background: #150d1f;
-  border: 1px solid rgba(165, 134, 245, .28);
-  box-shadow: 0 6px 16px -6px rgba(21, 13, 31, .55);
+  background: #090d1c;
+  border: 1px solid rgba(129, 140, 248, .34);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14),0 8px 20px -9px rgba(27,36,95,.55);
 }
 
 :root[data-theme="light"] .brand-logo {
-  background: #150d1f;
-  border-color: rgba(165, 134, 245, .36);
-  box-shadow: 0 6px 16px -6px rgba(21, 13, 31, .32);
+  background: #090d1c;
+  border-color: rgba(129, 140, 248, .38);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14),0 8px 20px -9px rgba(27,36,95,.38);
 }
+
+.brand-name{font-weight:800;letter-spacing:-.035em;line-height:1.08}
+.brand-sub{font-size:9px;letter-spacing:.14em;font-weight:700;line-height:1.35;color:var(--accent)}
 
 .brand-logo svg {
   width: 100%;

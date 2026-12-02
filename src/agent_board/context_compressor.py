@@ -73,6 +73,17 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(round(len(s) / 3.2)))
 
 
+_COMPRESSION_OUTPUT_BUDGETS = {"compact": 8_192, "balanced": 16_384, "detailed": 25_000}
+
+
+def compression_output_budget(provider: dict[str, Any], mode: str) -> int:
+    try:
+        provider_max = int((provider or {}).get("maxTokens") or openai_api.DEFAULT_OUTPUT_TOKENS)
+    except (TypeError, ValueError):
+        provider_max = openai_api.DEFAULT_OUTPUT_TOKENS
+    return max(128, min(provider_max, _COMPRESSION_OUTPUT_BUDGETS.get(mode, 16_384)))
+
+
 def _redact(text: str) -> str:
     fn = getattr(session_discovery, "_redact_secrets", None)
     if callable(fn):
@@ -81,6 +92,125 @@ def _redact(text: str) -> str:
         except Exception:
             pass
     return str(text or "")
+
+
+_FACT_WEIGHTS = {"path": 4, "route": 3, "command": 2, "error": 2, "symbol": 1}
+_FACT_LIMITS = {"path": 40, "route": 24, "command": 24, "error": 20, "symbol": 30}
+_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])+[\w.-]+\.(?:py|js|ts|tsx|vue|java|kt|go|rs|md|json|yml|yaml|xml|properties|toml|sql|css|html|sh|ps1|bat)\b"
+)
+_ROUTE_RE = re.compile(r"/(?:_board|_deploy|api)/[\w./{}-]+")
+_ANNOTATION_ROUTE_RE = re.compile(r"@(?:Request|Get|Post|Put|Delete|Patch)Mapping\([^)]*[\"']([^\"']+)[\"']")
+_SYMBOL_RE = re.compile(r"(?:class|interface|enum|record|def|function)\s+([A-Za-z_][\w]*)")
+_COMMAND_RE = re.compile(r"^(?:python|py|npm|npx|node|mvn|mvnw|git|pytest|uv|pip|gradle|java|docker|bash|pwsh)(?:\s+|$)")
+
+
+def _norm_fact(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").replace("\\", "/")).strip().casefold()
+
+
+def _push_fact(facts: list[dict[str, str]], seen: set[tuple[str, str]], kind: str, value: str) -> None:
+    text = re.sub(r"\s+", " ", str(value or "")).strip(" `'\t\r\n")
+    if len(text) < 4 or len(facts) >= 100:
+        return
+    key = (kind, _norm_fact(text))
+    if key in seen or len([f for f in facts if f["kind"] == kind]) >= _FACT_LIMITS[kind]:
+        return
+    seen.add(key)
+    facts.append({"kind": kind, "text": text[:240]})
+
+
+def extract_critical_facts(raw_text: str) -> list[dict[str, str]]:
+    text = str(raw_text or "")
+    facts: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for match in _PATH_RE.finditer(text):
+        _push_fact(facts, seen, "path", match.group(0))
+    for match in _ROUTE_RE.finditer(text):
+        _push_fact(facts, seen, "route", match.group(0))
+    for match in _ANNOTATION_ROUTE_RE.finditer(text):
+        _push_fact(facts, seen, "route", match.group(1))
+    for line in text.splitlines():
+        stripped = line.strip()
+        if len(stripped) < 5:
+            continue
+        if any(token in stripped for token in ("Traceback", "Error:", "Exception", "AssertionError", "FAIL", "failed", "exit=")):
+            _push_fact(facts, seen, "error", stripped)
+        elif _COMMAND_RE.match(stripped):
+            _push_fact(facts, seen, "command", stripped)
+        symbol = _SYMBOL_RE.search(stripped)
+        if symbol:
+            _push_fact(facts, seen, "symbol", symbol.group(1))
+    return facts
+
+
+def validate_compression_fidelity(
+    raw_text: str,
+    compressed_text: str,
+    *,
+    compress_kind: str = "handoff",
+    mode: str = "balanced",
+) -> dict[str, Any]:
+    facts = extract_critical_facts(raw_text)
+    if not facts:
+        return {
+            "status": "insufficient",
+            "score": 0.0,
+            "coveragePct": 0.0,
+            "factCount": 0,
+            "preservedCount": 0,
+            "missingCount": 0,
+            "unexpectedCount": 0,
+            "missingFacts": [],
+            "unexpectedFacts": [],
+        }
+    compressed_norm = _norm_fact(compressed_text)
+    raw_norm = _norm_fact(raw_text)
+    preserved: list[dict[str, str]] = []
+    missing: list[dict[str, str]] = []
+    total_weight = 0
+    preserved_weight = 0
+    for fact in facts:
+        weight = _FACT_WEIGHTS.get(fact["kind"], 1)
+        total_weight += weight
+        if _norm_fact(fact["text"]) in compressed_norm:
+            preserved_weight += weight
+            preserved.append(fact)
+        else:
+            missing.append(fact)
+
+    compressed_candidates = extract_critical_facts(compressed_text)
+    unexpected = [
+        fact for fact in compressed_candidates
+        if fact["kind"] in ("path", "route") and _norm_fact(fact["text"]) not in raw_norm
+    ]
+    coverage = (preserved_weight / max(1, total_weight)) * 100.0
+    score = max(0.0, coverage - min(30.0, len(unexpected) * 8.0))
+    strict = str(compress_kind or "").lower() == "full" or mode == "detailed"
+    pass_line = 88.0 if strict else 78.0
+    warn_line = 68.0 if strict else 58.0
+    status = "pass" if score >= pass_line and not unexpected else ("warn" if score >= warn_line else "fail")
+    return {
+        "status": status,
+        "score": round(score, 1),
+        "coveragePct": round(coverage, 1),
+        "factCount": len(facts),
+        "preservedCount": len(preserved),
+        "missingCount": len(missing),
+        "unexpectedCount": len(unexpected),
+        "missingFacts": missing[:8],
+        "unexpectedFacts": unexpected[:8],
+    }
+
+
+def _clip_tool_output(content: str, limit: int = 1000) -> str:
+    """Keep head context and trailing stacktrace/summary for long tool outputs."""
+    if len(content) <= limit:
+        return content
+    marker = "\n…[tool middle clipped]…\n"
+    head = max(120, int(limit * 0.3))
+    tail = max(120, limit - head - len(marker))
+    return content[:head] + marker + content[-tail:]
 
 
 def gather_handoff_context(
@@ -97,11 +227,13 @@ def gather_handoff_context(
     sections: list[str] = []
     source_count = 0
     msg_count = 0
+    fallback_cwd = ""
 
     cid = int(chat_id or 0)
     if include_current_chat and cid > 0 and storage is not None:
         chat = storage.get_chat_session(cid)
         if chat:
+            fallback_cwd = str(chat.get("cwd") or "").strip()
             msgs = storage.list_chat_messages(cid, limit=400) or []
             lines: list[str] = []
             for m in msgs:
@@ -111,7 +243,7 @@ def gather_handoff_context(
                 if not content:
                     continue
                 if kind == "tool":
-                    content = content[:500] + ("…[tool clipped]" if len(content) > 500 else "")
+                    content = _clip_tool_output(content, limit=1000)
                 elif kind == "thought":
                     content = content[:400] + ("…[thought clipped]" if len(content) > 400 else "")
                 elif len(content) > 4500:
@@ -129,6 +261,7 @@ def gather_handoff_context(
                 sections.append(header + "\n\n" + "\n\n".join(lines))
 
     sources_list = [s for s in (handoff_sources or []) if isinstance(s, dict)]
+    has_board_task = any(str(s.get("key") or "").startswith("board_task:") or s.get("sourceType") == "board_task" for s in sources_list)
     if sources_list and storage is not None:
         bundle_text, attachments = session_discovery.format_handoff_bundle(
             storage,
@@ -141,8 +274,15 @@ def gather_handoff_context(
             sections.append(_redact(bundle_text))
             source_count += len(attachments)
             msg_count += sum(int(a.get("messageCount") or 0) for a in attachments)
+        if not fallback_cwd:
+            fallback_cwd = next((str(a.get("cwd") or "").strip() for a in attachments if str(a.get("cwd") or "").strip()), "")
     elif str(user_intent or "").strip():
         sections.append(f"## 操作员本轮交接意图\n{_redact(str(user_intent).strip())}")
+
+    if not has_board_task and fallback_cwd:
+        git_snap = session_discovery.collect_workspace_git_snapshot(fallback_cwd)
+        if git_snap.strip():
+            sections.append(_redact(git_snap))
 
     raw_text = "\n\n---\n\n".join(s for s in sections if s.strip())
     if len(raw_text) > max_chars:
@@ -193,65 +333,73 @@ def instant_compress_text(
     target_harness: str = "",
     user_intent: str = "",
 ) -> str:
-    """Deterministic sub-100ms structural context compressor with zero external API calls."""
+    """Deterministic structural summary that reserves space for the latest handoff state."""
     text = _redact(str(raw_text or "").strip())
     if not text:
         return ""
     budget = {"compact": 1200, "balanced": 3000, "detailed": 6000}.get(mode, 3000)
 
-    # Extract file paths, API routes, and error/status lines deterministically
     files = list(dict.fromkeys(re.findall(
         r"(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])+[\w.-]+\.(?:py|js|ts|tsx|vue|java|md|json|yml|yaml|sql|css|html|sh|ps1|bat)\b",
         text,
-    )))[:28]
-    routes = list(dict.fromkeys(re.findall(r"/(?:_board|_deploy|api)/[\w./{}-]+", text)))[:18]
-    diag_lines: list[str] = []
-    for ln in text.splitlines():
-        s = ln.strip()
-        if not s or len(s) < 6:
-            continue
-        if any(k in s for k in ("Traceback", "Error:", "Exception", "FAIL", "PASS", "OK", "exit=", "AssertionError", "python ", "mvn ", "npm ", "node ")):
-            if s not in diag_lines:
-                diag_lines.append(s[:220])
-            if len(diag_lines) >= 14:
-                break
-
-    # Extract user/assistant turns if present
+    )))
+    routes = list(dict.fromkeys(re.findall(r"/(?:_board|_deploy|api)/[\w./{}-]+", text)))
     paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
-    first_para = paragraphs[0][:600] if paragraphs else ""
-    tail_paras = "\n\n".join(p[:550] for p in paragraphs[-4:]) if len(paragraphs) > 1 else ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    signal_words = ("待办", "未完成", "阻塞", "下一步", "报错", "失败", "已验证", "PASS", "FAIL",
+                    "Traceback", "Error:", "Exception", "exit=", "python ", "mvn ", "npm ", "node ")
+    recent_signals = list(dict.fromkeys(ln for ln in reversed(lines) if any(k in ln for k in signal_words)))
+    latest_user = next((ln for ln in reversed(lines) if ln.startswith(("[user/", "用户：", "用户:"))), "")
+    target_label = _redact(str(target_harness or "接手模型").strip()) or "接手模型"
+    target_clipped = len(target_label) > 80
+    if target_clipped:
+        target_label = target_label[:79].rstrip() + "…"
+    footer = ("\n## 4. 下一步执行指引\n"
+              f"- 请 **{target_label}** 核对原始上下文和工作区 diff，按最新指令补齐未完成项并定向验证。")
+    omission = "\n- **省略提示**：受档位预算限制，需回看原始上下文核对未列出的事实。"
+    # Reserve the action and omission lines first: a long early tool output must not evict them.
+    content_budget = budget - len(footer) - len(omission)
+    parts: list[str] = []
+    omitted = target_clipped or len(text) > budget or len(files) > 12 or len(routes) > 8 or len(recent_signals) > 12
 
-    sections = [
-        "## 1. 核心目标与交接意图",
-        f"- **原始上下文规模**：{len(text):,} 字符（~{estimate_tokens(text):,} tokens） | **压缩模式**：`instant/{mode}/{compress_kind}`",
-    ]
-    if user_intent.strip():
-        sections.append(f"- **操作员最新指令**：{_redact(user_intent.strip())}")
-    if first_para:
-        sections.append(f"- **初始上下文**：{first_para}")
+    def add_group(heading: str, candidates: list[str], *, item_limit: int, group_budget: int) -> None:
+        nonlocal omitted
+        unique = list(dict.fromkeys(item for item in candidates if str(item).strip()))
+        if not unique:
+            return
+        prefix = "\n" + heading
+        if sum(map(len, parts)) + len(prefix) >= content_budget or len(prefix) >= group_budget:
+            omitted = True
+            return
+        group = [prefix]
+        for item in unique:
+            clean = " ".join(str(item).split())
+            if len(clean) > item_limit:
+                clean = clean[:item_limit - 1].rstrip() + "…"
+                omitted = True
+            row = "\n- " + clean
+            if sum(map(len, parts)) + sum(map(len, group)) + len(row) > content_budget or sum(map(len, group)) + len(row) > group_budget:
+                omitted = True
+                continue
+            group.append(row)
+        if len(group) > 1:
+            parts.extend(group)
 
-    if files or routes:
-        sections.append("\n## 2. 涉及文件与接口落点")
-        if files:
-            sections.append("- **关键文件**：" + ", ".join(f"`{f}`" for f in files))
-        if routes:
-            sections.append("- **接口路由**：" + ", ".join(f"`{r}`" for r in routes))
-
-    if diag_lines or tail_paras:
-        sections.append("\n## 3. 关键进展、验证与最新结论")
-        if diag_lines:
-            sections.extend(f"- `{d}`" for d in diag_lines[:10])
-        if tail_paras:
-            sections.append(f"\n{tail_paras}")
-
-    sections.extend([
-        "\n## 4. 下一步执行指引",
-        f"- 请 **{target_harness or '接手模型'}** 先核对上述关键文件与当前工作区 diff，勿重复已完成步骤，直接补齐剩余缺口并运行定向验证。",
-    ])
-    out = "\n".join(sections).strip()
-    if len(out) > budget:
-        out = out[: budget - 24] + "\n…[按档位截断]…"
-    return out
+    add_group("## 1. 核心目标与最新指令", [
+        "操作员最新指令：" + _redact(user_intent.strip()) if user_intent.strip() else "",
+        "最近用户消息：" + latest_user if latest_user else "",
+        "初始目标：" + paragraphs[0] if paragraphs else "",
+        f"原始规模：{len(text):,} 字符；模式：instant/{mode}/{compress_kind}",
+    ], item_limit=240, group_budget=max(180, int(content_budget * 0.40)))
+    add_group("## 2. 当前状态、证据与未完成项", recent_signals[:12],
+              item_limit=220, group_budget=max(160, int(content_budget * 0.32)))
+    add_group("## 3. 文件与接口落点", [
+        *("关键文件：`" + f + "`" for f in reversed(files[-12:])),
+        *("接口路由：`" + r + "`" for r in reversed(routes[-8:])),
+        "最近上下文：" + paragraphs[-1] if len(paragraphs) > 1 else "",
+    ], item_limit=240, group_budget=content_budget)
+    out = "".join(parts).lstrip() + (omission if omitted else "") + footer
+    return out.strip()
 
 
 def compress_handoff_context(
@@ -322,6 +470,7 @@ def compress_handoff_context(
             "reductionPct": reduction_pct, "elapsedMs": elapsed_ms,
             "mode": mode, "backend": "instant", "model": "instant-structural",
             "providerId": "instant", "providerName": "Instant (<0.1s)",
+            "validation": validate_compression_fidelity(raw_text, compressed_text, mode=mode),
         }
         emit("done", out)
         return out
@@ -352,7 +501,7 @@ def compress_handoff_context(
         user_intent=user_intent,
     )
     target_chars = {"compact": 800, "balanced": 1800, "detailed": 3200}.get(mode, 1800)
-    max_tok = min(int(provider.get("maxTokens") or 4096), 4096 if mode != "detailed" else 6144)
+    max_tok = compression_output_budget(provider, mode)
 
     emit("stage", {
         "stage": "streaming",
@@ -385,7 +534,6 @@ def compress_handoff_context(
         res = openai_api.stream_chat_completion(
             provider,
             messages,
-            temperature=min(0.3, float(provider.get("temperature") or 0.2)),
             max_tokens=max_tok,
             on_delta=on_delta,
             on_thought=on_thought,
@@ -419,6 +567,7 @@ def compress_handoff_context(
         "providerName": provider.get("name") or model_name,
         "usage": res.get("usage") or {},
         "stopReason": res.get("stopReason") or "end_turn",
+        "validation": validate_compression_fidelity(raw_text, compressed_text, mode=mode),
     }
     emit("done", out)
     return out
@@ -667,7 +816,7 @@ def compress_and_bind(
             return {"ok": False, "error": err}
         model_label = str(provider.get("model") or provider.get("name") or "")
         emit("stage", {"stage": "streaming", "progress": 30, "message": f"正在通过 {model_label} 流式压缩…", "rawChars": raw_chars})
-        max_tok = min(int(provider.get("maxTokens") or 4096), 4096 if mode != "detailed" else 6144)
+        max_tok = compression_output_budget(provider, mode)
         target_chars = {"compact": 800, "balanced": 1800, "detailed": 3200}.get(mode, 1800)
         acc_chars = 0
 
@@ -681,7 +830,6 @@ def compress_and_bind(
             res = openai_api.stream_chat_completion(
                 provider,
                 messages,
-                temperature=min(0.3, float(provider.get("temperature") or 0.2)),
                 max_tokens=max_tok,
                 on_delta=on_delta,
                 cancel_event=cancel_event,
@@ -696,6 +844,7 @@ def compress_and_bind(
     compressed_chars = len(compressed_text)
     reduction_pct = round(max(0.0, (1.0 - (compressed_chars / max(1, raw_chars))) * 100.0), 1)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
+    validation = validate_compression_fidelity(raw_text, compressed_text, compress_kind=kind, mode=mode)
     saved = storage.save_compressed_context(
         key,
         task_id=int(task_id or 0),
@@ -705,6 +854,7 @@ def compress_and_bind(
         compressed_text=compressed_text,
         raw_chars=raw_chars,
         compressed_chars=compressed_chars,
+        validation=validation,
     )
     out = {
         "ok": True,
@@ -719,6 +869,7 @@ def compress_and_bind(
         "compressedChars": compressed_chars,
         "reductionPct": reduction_pct,
         "elapsedMs": elapsed_ms,
+        "validation": validation,
     }
     emit("done", out)
     return out

@@ -455,7 +455,7 @@ def _iter_skill_files(root: Path):
 
 
 def _cli_commands(root: Path | None = None) -> tuple[str, str, str, str]:
-    """Return (claim, done, status, list) CLI snippets for host boardq or standalone scopebaton."""
+    """Return (claim, done, status, list) CLI snippets for host boardq or standalone allharness."""
     for base in (root, FLOWOPS_ROOT):
         if base is not None:
             candidate = Path(base) / "tools" / "boardq.py"
@@ -468,10 +468,10 @@ def _cli_commands(root: Path | None = None) -> tuple[str, str, str, str]:
                     f'python "{bq}" list',
                 )
     return (
-        'scopebaton claim --title "what you change" --scope <files>',
-        'scopebaton done <id>',
-        'scopebaton status',
-        'scopebaton list',
+        'allharness claim --title "what you change" --scope <files>',
+        'allharness done <id>',
+        'allharness status',
+        'allharness list',
     )
 
 
@@ -485,7 +485,8 @@ def _managed_block(project: str, gateway: str, root: Path | None = None) -> str:
 Enrolled in the local multi-agent gateway as `{project}`; full rules in `.flowops/gateway-rules.md` (read before editing).
 1. Claim before editing: `{claim_cmd}`; finish with `done <id>`; never edit another active agent's claimed scope.
 2. Shared skills/MCP-error knowledge: `{gateway}/_board/api/shared/context?project={project}`. Shared skills are invocable — when a task matches one, read the SKILL.md at its `sourcePath` and follow it yourself.
-3. Report reusable MCP failures to the gateway; never commit `.flowops/gateway-token` (local credential).
+3. Project knowledge base (low-token): fetch L0 brief `{gateway}/_board/api/kb/brief?project={project}` or `boardq kb search "<topic>"`; contribute reusable habits/hotspots/backtest notes via `boardq kb add`.
+4. Report reusable MCP failures to the gateway; never commit `.flowops/gateway-token` (local credential).
 {_END}"""
 
 
@@ -538,13 +539,24 @@ Markdown 指令，与客户端无关，任何 agent 都能遵循；少数带客�
 解决后把报错摘要、触发客户端、server 名与修复方法上报到网关，勾选共享后
 其它项目和 harness 都能检索。
 
-## 4. 安全边界
+## 4. 轻量级项目知识库（低 Token 检索与自我治理）
+
+- **L0 极简名片（≤300 tokens）**：`{gateway}/_board/api/kb/brief?project={project}` 或 `boardq kb brief`
+- **L1 按需检索**：`boardq kb search "<关键词>"` 或调用 MCP `allharness_kb_search`
+- **L2 精确正文**：`boardq kb get <id...>` 或调用 MCP `allharness_kb_get`
+- **自我治理**：沉淀用户使用习惯、热点模块、回测工作流、架构约定或排障配方时，调用 `boardq kb add` / `allharness_kb_contribute` 提交提案，并对已有条目用 `boardq kb feedback` 点赞或标疑。
+
+## 4.1 通用智能体链路接入（可选上报）
+
+- 任意语言/框架的智能体运行完成后，可 `POST {gateway}/_board/api/traces/ingest`（携带 `X-FlowOps-Project` 与 `.flowops/gateway-token` 作为 `X-FlowOps-Project-Token`），并在载荷中标注 `actor`（`userId`、`username`、`displayName`、`role`）即可在网关「运维与适配器 → 智能体链路」中按项目与用户分页检索。
+
+## 5. 安全边界
 
 - `.flowops/gateway-token` 是本机协作令牌，禁止提交、禁止贴进聊天或日志。
 - 不上传密钥、cookie、SSH 私钥、浏览器凭证或生产数据。
 - 网关协作规则不替代项目自身测试与发布规则；发布/重启仍按项目自己的硬规则执行。
 
-## 5. 本文件更新
+## 6. 本文件更新
 
 重新在网关中枢点击「植入/更新规则」会覆盖本文件，并更新各客户端入口文件里
 `FLOWOPS-GATEWAY` 标记之间的内容；标记之外的项目原有内容不会被覆盖。
@@ -684,7 +696,15 @@ class GatewayHub:
             key = f"{base[:38]}-{_sha(str(path).lower())[:6]}"
         row = self.storage.upsert_project(key, label or path.name, str(path), created_by=actor)
         scanned = self.scan_skills(force=True, extra_project_roots=[path])
+        detected_deploy: dict[str, Any] = {}
+        try:
+            from deploy_queue import managed as managed_mod
+
+            detected_deploy = managed_mod.detect_project_stack(path)
+        except Exception:
+            detected_deploy = {}
         return {"ok": True, "project": row, "skillsScanned": scanned.get("scanned", 0),
+                "detectedDeploy": detected_deploy,
                 "message": "项目已导入；下一步可植入网关规则"}
 
     def list_projects(self, *, page: int | None = None, page_size: int = 20, q: str = "", status: str = "") -> dict[str, Any]:
@@ -793,6 +813,341 @@ class GatewayHub:
                 "sharedContextUrl": f"{gateway}/_board/api/shared/context?project={key}",
                 "skillsScanned": scanned.get("scanned", 0),
                 "message": "网关规则已植入；各客户端入口使用受管块，未覆盖原有项目内容"}
+
+    def inject_deploy_scripts(
+        self,
+        key_or_path: str,
+        *,
+        gateway: str = "",
+        upstream_host: str = "",
+        upstream_port: int = 0,
+        health_path: str = "",
+        build_cmd: str = "",
+        stop_cmd: str = "",
+        start_cmd: str = "",
+        restart_cmd: str = "",
+        proxy_port: int = 0,
+        display_name: str = "",
+        actor: str = "",
+        managed_manager: Any = None,
+    ) -> dict[str, Any]:
+        """Inject universal AllHarness gateway managed-deploy scripts into an imported project."""
+        key_or_path = str(key_or_path or "").strip()
+        row = self.storage.get_project(key_or_path) or self.storage.get_project(norm_project_key(key_or_path))
+        path: Path | None = None
+        key = norm_project_key(key_or_path)
+        if row:
+            key = row["key"]
+            path = Path(row["rootPath"])
+        else:
+            path, error = self._project_path(key_or_path)
+            if error or path is None:
+                return {"ok": False, "error": error or "项目不存在，请先导入"}
+            imported = self.import_project(str(path), label=display_name, actor=actor)
+            if not imported.get("ok"):
+                return imported
+            row = imported["project"]
+            key = row["key"]
+        if not path.is_dir():
+            return {"ok": False, "error": f"项目目录已不存在: {path}"}
+
+        from deploy_queue import managed as managed_mod
+
+        mgr = managed_manager or managed_mod.get_managed_manager(board=self.board if hasattr(self, "board") else None)
+        detected = managed_mod.detect_project_stack(path)
+        existing = mgr.get_profile(key) or {}
+        gw = (gateway or self.gateway_url).rstrip("/")
+        eff_host = (upstream_host or existing.get("upstreamHost") or detected["upstreamHost"]).strip() or "127.0.0.1"
+        eff_port = int(upstream_port or existing.get("upstreamPort") or detected["upstreamPort"] or 8080)
+        eff_health = (health_path or existing.get("healthPath") or detected["healthPath"]).strip() or "/health"
+        if not eff_health.startswith("/"):
+            eff_health = "/" + eff_health
+        eff_build = build_cmd if build_cmd != "" else str(existing.get("buildCmd") or detected["buildCmd"] or "")
+        eff_stop = stop_cmd if stop_cmd != "" else str(existing.get("stopCmd") or detected["stopCmd"] or "")
+        eff_start = start_cmd if start_cmd != "" else str(existing.get("startCmd") or detected["startCmd"] or "")
+        eff_restart = restart_cmd if restart_cmd != "" else str(existing.get("restartCmd") or detected["restartCmd"] or "")
+        eff_proxy = int(proxy_port if proxy_port else (existing.get("proxyPort") or 0))
+        eff_name = (display_name or existing.get("displayName") or (row.get("label") if row else "") or key).strip()
+
+        ah_dir = path / ".allharness"
+        scripts_dir = path / "scripts"
+        ah_dir.mkdir(parents=True, exist_ok=True)
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+
+        cfg_doc = {
+            "projectKey": key,
+            "displayName": eff_name,
+            "gateway": gw,
+            "stack": detected["stack"],
+            "upstreamHost": eff_host,
+            "upstreamPort": eff_port,
+            "healthPath": eff_health,
+            "proxyPort": eff_proxy,
+            "buildCmd": eff_build,
+            "stopCmd": eff_stop,
+            "startCmd": eff_start,
+            "restartCmd": eff_restart,
+            "healthTimeoutSec": int(existing.get("healthTimeoutSec") or 90),
+            "autoVerifySec": int(existing.get("autoVerifySec") or 2),
+        }
+        cfg_path = ah_dir / "deploy.json"
+        py_path = ah_dir / "gateway_deploy.py"
+        ps1_path = scripts_dir / "gateway-deploy.ps1"
+        sh_path = scripts_dir / "gateway-deploy.sh"
+
+        py_script = '''#!/usr/bin/env python3
+"""AllHarness Gateway universal managed-deploy runner (stdlib only).
+
+Dual-channel real-time progress sync:
+1. HTTP callback -> POST <gateway>/_deploy/api/managed/<projectKey>/stage
+2. Structured stdout -> [ALLHARNESS_STAGE] <stage> <pct> <message>
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG_PATH = Path(__file__).resolve().with_name("deploy.json")
+
+
+def load_cfg() -> dict:
+    if CFG_PATH.is_file():
+        return json.loads(CFG_PATH.read_text(encoding="utf-8"))
+    return {}
+
+
+def load_token() -> tuple[str, str]:
+    env_key = (os.environ.get("ALLHARNESS_DEPLOY_KEY") or os.environ.get("FLOWOPS_DEPLOY_KEY") or "").strip()
+    if env_key:
+        return "X-FlowOps-Deploy-Key", env_key
+    maint = (os.environ.get("ALLHARNESS_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or "").strip()
+    if maint:
+        return "X-Maintenance-Key", maint
+    tok_file = ROOT / ".flowops" / "gateway-token"
+    if tok_file.is_file():
+        try:
+            doc = json.loads(tok_file.read_text(encoding="utf-8"))
+            tok = str(doc.get("token") or "").strip()
+            if tok:
+                return "X-Project-Token", tok
+        except Exception:
+            pass
+    return "", ""
+
+
+def report_stage(cfg: dict, stage: str, pct: int, message: str, *, status: str = "running", maintenance: bool | None = None, task_id: int | None = None) -> None:
+    print(f"[ALLHARNESS_STAGE] {stage} {pct} {message}", flush=True)
+    gateway = str(cfg.get("gateway") or "").rstrip("/")
+    key = str(cfg.get("projectKey") or "").strip()
+    if not gateway or not key:
+        return
+    body = {"stage": stage, "pct": int(pct), "message": message, "status": status}
+    if maintenance is not None:
+        body["maintenance"] = bool(maintenance)
+    if task_id:
+        body["taskId"] = int(task_id)
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    h_name, h_val = load_token()
+    if h_name and h_val:
+        headers[h_name] = h_val
+    req = Request(
+        f"{gateway}/_deploy/api/managed/{key}/stage",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=4.0) as resp:
+            resp.read(64)
+    except Exception:
+        pass
+
+
+def run_cmd(cmd: str) -> int:
+    if not cmd:
+        return 0
+    print(f"$ {cmd}", flush=True)
+    proc = subprocess.run(cmd, shell=True, cwd=str(ROOT))
+    return int(proc.returncode)
+
+
+def probe_http(host: str, port: int, path: str) -> bool:
+    if not host or port <= 0:
+        return True
+    p = path if str(path).startswith("/") else f"/{path}"
+    conn = None
+    try:
+        conn = HTTPConnection(host, int(port), timeout=2.5)
+        conn.request("GET", p)
+        resp = conn.getresponse()
+        resp.read(128)
+        return resp.status < 500
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="AllHarness Managed Deploy Runner")
+    ap.add_argument("--restart-only", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--task-id", type=int, default=0)
+    ap.add_argument("--wrap", default="", help="Wrap an existing shell command with gateway stage reporting")
+    args = ap.parse_args()
+    cfg = load_cfg()
+    tid = args.task_id or (int(os.environ.get("ALLHARNESS_TASK_ID") or 0) or None)
+
+    report_stage(cfg, "preflight", 8, "检查配置与工作目录", status="running", task_id=tid)
+    if args.dry_run:
+        for code, pct, msg in (
+            ("preflight", 12, "预检通过 (dry-run)"),
+            ("build", 40, "跳过构建 (dry-run)"),
+            ("stop", 58, "模拟停服 (dry-run)"),
+            ("start", 75, "模拟启服 (dry-run)"),
+            ("healthcheck", 90, "模拟探活通过 (dry-run)"),
+            ("verify", 96, "模拟验证通过 (dry-run)"),
+            ("done", 100, "托管发布演练完成"),
+        ):
+            report_stage(cfg, code, pct, msg, status="done", maintenance=code in ("stop", "start", "healthcheck"), task_id=tid)
+            time.sleep(0.1)
+        return 0
+
+    report_stage(cfg, "preflight", 12, "预检通过", status="done", task_id=tid)
+    try:
+        if args.wrap:
+            report_stage(cfg, "build", 35, "执行托管包装命令", status="running", maintenance=True, task_id=tid)
+            if run_cmd(args.wrap) != 0:
+                raise RuntimeError("包装命令执行失败")
+        else:
+            if not args.restart_only and cfg.get("buildCmd"):
+                report_stage(cfg, "build", 32, "正在编译构建", status="running", task_id=tid)
+                if run_cmd(str(cfg["buildCmd"])) != 0:
+                    raise RuntimeError("构建命令执行失败")
+                report_stage(cfg, "build", 45, "编译构建完成", status="done", task_id=tid)
+            else:
+                report_stage(cfg, "build", 40, "跳过构建阶段", status="skipped", task_id=tid)
+
+            report_stage(cfg, "stop", 55, "进入维护态并停止旧实例", status="running", maintenance=True, task_id=tid)
+            if cfg.get("stopCmd"):
+                if run_cmd(str(cfg["stopCmd"])) != 0:
+                    raise RuntimeError("停服命令执行失败")
+            report_stage(cfg, "stop", 62, "停服阶段完成", status="done" if cfg.get("stopCmd") else "skipped", maintenance=True, task_id=tid)
+
+            report_stage(cfg, "start", 72, "正在启动新版本服务", status="running", maintenance=True, task_id=tid)
+            start_cmd = str(cfg.get("restartCmd") or cfg.get("startCmd") or "").strip()
+            if start_cmd:
+                if run_cmd(start_cmd) != 0:
+                    raise RuntimeError("启服命令执行失败")
+            report_stage(cfg, "start", 80, "服务启动命令完成", status="done" if start_cmd else "skipped", maintenance=True, task_id=tid)
+
+        host = str(cfg.get("upstreamHost") or "127.0.0.1")
+        port = int(cfg.get("upstreamPort") or 0)
+        hpath = str(cfg.get("healthPath") or "/health")
+        timeout = int(cfg.get("healthTimeoutSec") or 90)
+        need_ok = max(1, min(3, int(cfg.get("autoVerifySec") or 2)))
+        if port > 0:
+            report_stage(cfg, "healthcheck", 86, f"轮询健康检查 {host}:{port}{hpath}", status="running", maintenance=True, task_id=tid)
+            deadline = time.time() + timeout
+            ok_cnt = 0
+            while time.time() <= deadline:
+                if probe_http(host, port, hpath):
+                    ok_cnt += 1
+                    if ok_cnt >= need_ok:
+                        break
+                else:
+                    ok_cnt = 0
+                time.sleep(1.0)
+            else:
+                raise RuntimeError(f"健康探活超时 ({timeout}s)")
+            report_stage(cfg, "healthcheck", 92, "健康探活通过", status="done", maintenance=True, task_id=tid)
+        else:
+            report_stage(cfg, "healthcheck", 90, "未配置探活端口，跳过", status="skipped", maintenance=False, task_id=tid)
+
+        report_stage(cfg, "verify", 96, "确认服务恢复并退出维护态", status="done", maintenance=False, task_id=tid)
+        report_stage(cfg, "done", 100, "发布完成，服务已恢复", status="done", maintenance=False, task_id=tid)
+        return 0
+    except Exception as exc:
+        report_stage(cfg, "verify", 100, f"发布失败: {exc}", status="failed", maintenance=False, task_id=tid)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+        ps1_script = (
+            "$ErrorActionPreference = 'Stop'\n"
+            "$Root = Split-Path -Parent $PSScriptRoot\n"
+            "python (Join-Path $Root '.allharness\\gateway_deploy.py') @args\n"
+        )
+        sh_script = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "ROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n"
+            "exec python3 \"$ROOT/.allharness/gateway_deploy.py\" \"$@\"\n"
+        )
+
+        cfg_path.write_text(json.dumps(cfg_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        py_path.write_text(py_script, encoding="utf-8")
+        ps1_path.write_text(ps1_script, encoding="utf-8")
+        sh_path.write_text(sh_script, encoding="utf-8")
+        if os.name == "posix":
+            for p in (py_path, sh_path):
+                try:
+                    os.chmod(p, 0o755)
+                except OSError:
+                    pass
+
+        injected_files = [
+            ".allharness/deploy.json",
+            ".allharness/gateway_deploy.py",
+            "scripts/gateway-deploy.ps1",
+            "scripts/gateway-deploy.sh",
+        ]
+        conf_res = mgr.configure(
+            key,
+            {
+                "displayName": eff_name,
+                "rootPath": str(path),
+                "stack": detected["stack"],
+                "upstreamHost": eff_host,
+                "upstreamPort": eff_port,
+                "healthPath": eff_health,
+                "proxyPort": eff_proxy,
+                "deployScript": ".allharness/gateway_deploy.py",
+                "buildCmd": eff_build,
+                "stopCmd": eff_stop,
+                "startCmd": eff_start,
+                "restartCmd": eff_restart,
+                "scriptInjectedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "injectedFiles": injected_files,
+                "enabled": True,
+            },
+        )
+        return {
+            "ok": True,
+            "projectKey": key,
+            "rootPath": str(path),
+            "files": injected_files,
+            "profile": conf_res.get("profile"),
+            "pageUrl": f"/_deploy/page/{key}",
+            "statusUrl": f"/_deploy/status/{key}",
+            "eventsUrl": f"/_deploy/events/{key}",
+            "message": "已注入通用网关托管发布脚本并同步启用托管流水线",
+        }
 
     # ----------------------------------------------------------- skills ----
     def _registered_project_roots(self) -> list[Path]:
@@ -1344,6 +1699,23 @@ class GatewayHub:
         row = self.storage.get_project(key) if key else None
         skills = self.storage.list_skills(shared=True, include_content=True)
         errors = self.storage.list_mcp_errors(shared=True)
+        try:
+            from . import notices_store
+            active_notices = notices_store.list_active_notices(self.storage, project=key)
+        except Exception:
+            active_notices = []
+        rules = [
+            "Claim files with boardq before editing; finish with done/unlock.",
+            "When a task matches a shared skill's description, invoke it yourself: read the SKILL.md at its sourcePath and follow it, after verifying it applies to the current harness.",
+            "Prefer existing shared MCP-error fixes before rediscovering failures.",
+            "Never expose gateway tokens, credentials, cookies, SSH keys, or production data.",
+        ]
+        if active_notices:
+            notice_rules = [
+                f"[ACTIVE NOTICE · {str(n.get('level') or 'warn').upper()} · until {n.get('expiresAtIso') or ''}] {n.get('content') or ''}"
+                for n in active_notices
+            ]
+            rules = notice_rules + rules
         return {
             "ok": True,
             "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1352,12 +1724,12 @@ class GatewayHub:
             "gateway": self.gateway_url,
             "boardq": str((self.repo_root / "tools" / "boardq.py").as_posix()),
             "clients": self.clients(),
+            "activeNotices": active_notices,
             "sharedSkills": skills,
             "sharedMcpErrors": errors,
-            "rules": [
-                "Claim files with boardq before editing; finish with done/unlock.",
-                "When a task matches a shared skill's description, invoke it yourself: read the SKILL.md at its sourcePath and follow it, after verifying it applies to the current harness.",
-                "Prefer existing shared MCP-error fixes before rediscovering failures.",
-                "Never expose gateway tokens, credentials, cookies, SSH keys, or production data.",
-            ],
+            "kb": {
+                "briefUrl": f"{self.gateway_url}/_board/api/kb/brief?project={key or self.default_project}",
+                "searchUrl": f"{self.gateway_url}/_board/api/kb/search?project={key or self.default_project}",
+            },
+            "rules": rules,
         }

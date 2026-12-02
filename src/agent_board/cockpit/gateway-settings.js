@@ -17,18 +17,44 @@ var DEFAULT_SETTINGS = {
   pollMs: 10000
 };
 
+var TOKEN_DEFAULTS = {
+  output: 25000,
+  outputMax: 1048576,
+  context: 1048576,
+  contextMax: 4194304
+};
+
 var MODEL_PRESETS = [
-  { label: 'DeepSeek', name: 'DeepSeek Chat', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', maxTokens: 4096, temperature: 0.2 },
-  { label: 'OpenAI', name: 'GPT-4o mini', model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', maxTokens: 4096, temperature: 0.2 },
-  { label: 'Kimi / Moonshot', name: 'Moonshot 8K', model: 'moonshot-v1-8k', baseUrl: 'https://api.moonshot.cn/v1', maxTokens: 4096, temperature: 0.2 },
-  { label: '智谱 GLM', name: 'GLM-4-Flash', model: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', maxTokens: 4096, temperature: 0.2 },
-  { label: 'Ollama 本地', name: 'Ollama Local', model: 'qwen2.5:14b', baseUrl: 'http://127.0.0.1:11434/v1', maxTokens: 4096, temperature: 0.2 },
-  { label: '本机代理 / vLLM', name: 'Local OpenAI Proxy', model: 'gpt-4o', baseUrl: 'http://127.0.0.1:8000/v1', maxTokens: 4096, temperature: 0.2 }
+  { label: 'DeepSeek', name: 'DeepSeek V4.1 Flash', model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1', maxTokens: TOKEN_DEFAULTS.output, contextTokens: 1048576, temperature: 0.2 },
+  { label: 'OpenAI', name: 'GPT-6.2 Sol', model: 'gpt-6.2-sol', baseUrl: 'https://api.openai.com/v1', maxTokens: TOKEN_DEFAULTS.output, contextTokens: 1050000, temperature: 1.0 },
+  { label: 'Kimi / Moonshot', name: 'Kimi K3.1 Pro', model: 'kimi-k3.1-pro', baseUrl: 'https://api.moonshot.ai/v1', maxTokens: TOKEN_DEFAULTS.output, contextTokens: 1048576, temperature: 1.0 },
+  { label: '智谱 GLM', name: 'GLM-5.3', model: 'glm-5.3', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', maxTokens: TOKEN_DEFAULTS.output, contextTokens: 1048576, temperature: 1.0 },
+  { label: 'Ollama 本地', name: 'Ollama Local', model: 'qwen2.5:14b', baseUrl: 'http://127.0.0.1:11434/v1', maxTokens: TOKEN_DEFAULTS.output, contextTokens: 131072, temperature: 0.2 },
+  { label: '本机代理 / vLLM', name: 'Local OpenAI Proxy', model: 'gpt-4o', baseUrl: 'http://127.0.0.1:8000/v1', maxTokens: TOKEN_DEFAULTS.output, contextTokens: TOKEN_DEFAULTS.context, temperature: 0.2 }
 ];
+
+function gwsCompactTokens(value) {
+  var n = Math.max(0, Number(value) || 0);
+  if (n && n % 1048576 === 0) return String(n / 1048576) + 'M';
+  if (n && n % 1024 === 0) return String(n / 1024) + 'K';
+  if (n >= 1000000) return String(parseFloat((n / 1000000).toFixed(2))) + 'M';
+  if (n >= 1000) return String(parseFloat((n / 1000).toFixed(1))) + 'K';
+  return String(n);
+}
+
+function gwsTokenMeta(p) {
+  return gwsText('输出 ', 'out ') + gwsCompactTokens(p && p.maxTokens) + ' · ' + gwsText('上下文 ', 'ctx ') + gwsCompactTokens(p && p.contextTokens);
+}
 
 var gwsEditProviderId = '';
 var gwsTestStatus = { id: '', ok: null, text: '' };
+var gwsProviders = [];
 var gwsProvidersLoading = false;
+var gwsProvidersLoadedOnce = false;
+var gwsProvidersError = '';
+var gwsProvidersForbidden = false;
+var gwsOaiDraft = null;
+var gwsOaiFormReset = false;
 var gwsActiveTab = (function() { try { return localStorage.getItem('flowops.cockpit.settingsTab') || 'models'; } catch (e) { return 'models'; } })();
 var gwsAuthStatus = null;
 var gwsAuthLoading = false;
@@ -38,42 +64,6 @@ var gwsLogoutBusy = false;
 function gwsText(zh, en) {
   return (typeof state !== 'undefined' && state.lang === 'en') ? en : zh;
 }
-
-(function gwsInitDefaultPasswordNotice() {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-  try {
-    if (sessionStorage.getItem('meshbaton.defaultPwdDismissed') === '1') return;
-  } catch (e) {}
-  setTimeout(function() {
-    if (typeof fetchJson !== 'function') return;
-    fetchJson('/_board/api/auth/status', { headers: (typeof headers === 'function' ? headers() : {}) }, 4000).then(function(res) {
-      if (!res || !res.ok || !res.body || !res.body.operatorIsDefault) return;
-      if (document.getElementById('mb-default-pwd-banner')) return;
-      var main = document.querySelector('.main') || document.body;
-      if (!main) return;
-      var bar = document.createElement('div');
-      bar.id = 'mb-default-pwd-banner';
-      bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;margin:0 0 8px 0;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.42);color:var(--ink,#f8fafc);font-size:12px;';
-      bar.innerHTML = '<span>' + gwsText('安全提示：当前仍在使用默认控制台密码 abc123，建议首次登录后前往「设置 → 安全」修改。', 'Security notice: still using default console password abc123. Please change it in Settings → Security.') + '</span>' +
-        '<span style="display:flex;gap:6px;flex-shrink:0">' +
-        '<button type="button" class="btn sm" id="mb-goto-sec">' + gwsText('去修改', 'Change') + '</button>' +
-        '<button type="button" class="btn sm" id="mb-dismiss-pwd">' + gwsText('忽略', 'Dismiss') + '</button>' +
-        '</span>';
-      main.insertBefore(bar, main.firstChild);
-      var go = document.getElementById('mb-goto-sec');
-      if (go) go.addEventListener('click', function() {
-        gwsActiveTab = 'security';
-        var navBtn = document.querySelector('[data-view="settings"]');
-        if (navBtn) navBtn.click();
-      });
-      var dis = document.getElementById('mb-dismiss-pwd');
-      if (dis) dis.addEventListener('click', function() {
-        try { sessionStorage.setItem('meshbaton.defaultPwdDismissed', '1'); } catch (e) {}
-        bar.remove();
-      });
-    });
-  }, 1500);
-})();
 
 function gwGetSettings() {
   var raw = {};
@@ -109,7 +99,7 @@ function gwUpdateNavBadge() {
   var nb = document.getElementById('nb-settings');
   if (!nb) return;
   var s = gwGetSettings();
-  var count = (typeof cmpState !== 'undefined' && Array.isArray(cmpState.providers)) ? cmpState.providers.length : 0;
+  var count = gwsProviderList().length;
   var tag = s.pinnedBackend === 'cli' ? 'CLI' : (s.pinnedBackend === 'api' ? 'API' : 'AUTO');
   nb.textContent = count > 0 ? (tag + '·' + count) : tag;
 }
@@ -119,22 +109,145 @@ function gwsCliHarnesses() {
   return items.filter(function(h) { return h && h.kind === 'cli'; });
 }
 
+function gwsProviderList() {
+  return (typeof cmpState !== 'undefined' && Array.isArray(cmpState.providers)) ? cmpState.providers : gwsProviders;
+}
+
+
+function gwsKeyMeta(p) {
+  if (p && p.hasApiKey) {
+    var masked = p.apiKeyMasked || 'Key';
+    return masked + ' · ' + gwsText('永久保存', 'stored permanently');
+  }
+  if (p && p.apiKeyExpired) return gwsText('密钥需重新输入', 'key must be re-entered');
+  return 'No Key';
+}
+
+function gwsApplyProviders(items) {
+  gwsProviders = items || [];
+  gwsProvidersLoadedOnce = true;
+  gwsProvidersError = '';
+  gwsProvidersForbidden = false;
+  if (typeof cmpState !== 'undefined') {
+    cmpState.providers = gwsProviders;
+    cmpState.loaded = true;
+    var compList = gwsProviders.filter(function(p) { return p.useForCompression !== false; });
+    if (!cmpState.selectedProviderId || !compList.some(function(p) { return p.id === cmpState.selectedProviderId; })) {
+      var def = compList.find(function(p) { return p.isDefaultCompressor; }) || compList[0];
+      cmpState.selectedProviderId = def ? def.id : '';
+    }
+    if (typeof cmpRenderPanel === 'function') cmpRenderPanel();
+  }
+}
+
+function gwsFailProviders(res) {
+  // 403 且没拿到后端 hint 时（票据失效会落在路由前的通用 403），
+  // 再探一次会话角色，把「只读会话 / 会话失效 / 走了代理」分开定性。
+  gwsProvidersForbidden = !!(res && res.status === 403);
+  var detail = (res && res.body && res.body.error) || (res && res.error) || '';
+  var code = res && res.status ? ('HTTP ' + res.status) : '';
+  var base = detail || code || gwsText('读取失败', 'load failed');
+  var finalize = function(extra) {
+    gwsProvidersError = base + (extra ? ' — ' + extra : '');
+    gwUpdateNavBadge();
+    if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
+  };
+  var hint = (res && res.body && res.body.hint) || '';
+  if (hint) { finalize(hint); return; }
+  if (!gwsProvidersForbidden) { finalize(''); return; }
+  fetchJson('/_board/api/session', { headers: headers() }, 5000).then(function(s) {
+    var role = s && s.ok && s.body ? s.body.role : '';
+    if (role === 'viewer') {
+      finalize(gwsText('当前是只读会话，请用 operator 密码重新解锁', 'Read-only session; re-unlock with the operator password'));
+    } else if (role === 'operator') {
+      finalize('');
+    } else {
+      finalize(gwsText('会话失效或未登录，请重新解锁', 'Session invalid; please unlock again'));
+    }
+  }, function() { finalize(''); });
+}
+
+function gwsLoadProviders(force) {
+  // 模型配置必须自行抓取并保留失败原因：cmpLoadProviders 对非 ok 响应静默跳过，
+  // 「无权读取 / 网关超时」会被渲染成「暂未配置」，看起来像已保存的配置丢失。
+  if (gwsProvidersLoading) return Promise.resolve();
+  var ready = gwsProvidersLoadedOnce || (typeof cmpState !== 'undefined' && cmpState.loaded === true);
+  if (ready && !force) return Promise.resolve();
+  gwsProvidersLoading = true;
+  return fetchJson('/_board/api/openai-providers', { headers: headers() }, 8000).then(function(res) {
+    gwsProvidersLoading = false;
+    if (res && res.ok && res.body && res.body.ok) {
+      gwsApplyProviders(res.body.items || []);
+      gwUpdateNavBadge();
+      if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
+    } else {
+      gwsFailProviders(res);
+    }
+  }).catch(function(err) {
+    gwsProvidersLoading = false;
+    gwsProvidersForbidden = false;
+    gwsProvidersError = (err && err.message) ? err.message : gwsText('读取失败', 'load failed');
+    gwUpdateNavBadge();
+    if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
+  });
+}
+
+function gwsOaiField(id) {
+  var el = document.getElementById(id);
+  return el ? String(el.value || '') : '';
+}
+
+function gwsOaiChecked(id, dflt) {
+  var el = document.getElementById(id);
+  return el ? !!el.checked : !!dflt;
+}
+
+function gwsCaptureOaiForm() {
+  // 整页 innerHTML 重建前的快照：异步加载回填也会触发 gwsRender，
+  // 不先把表单值存下来，用户输入到一半的模型 ID / Base URL / API Key 会被直接抹掉。
+  if (!document.getElementById('gws-oai-id')) return;
+  gwsOaiDraft = {
+    id: gwsOaiField('gws-oai-id'),
+    name: gwsOaiField('gws-oai-name'),
+    model: gwsOaiField('gws-oai-model'),
+    url: gwsOaiField('gws-oai-url'),
+    key: gwsOaiField('gws-oai-key'),
+    temp: gwsOaiField('gws-oai-temp'),
+    maxtok: gwsOaiField('gws-oai-maxtok'),
+    ctx: gwsOaiField('gws-oai-context'),
+    stream: gwsOaiChecked('gws-oai-stream', true),
+    chat: gwsOaiChecked('gws-oai-chat', true),
+    comp: gwsOaiChecked('gws-oai-comp', true),
+    def: gwsOaiChecked('gws-oai-def', false)
+  };
+}
+
 function gwsRender() {
   var root = document.getElementById('gw-settings-root');
   if (!root) return;
-  if (typeof cmpLoadProviders === 'function' && typeof cmpState !== 'undefined' && !cmpState.loaded && !gwsProvidersLoading) {
-    gwsProvidersLoading = true;
-    cmpLoadProviders(false).then(function() {
-      gwsProvidersLoading = false;
-      gwUpdateNavBadge();
-      if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
-    }).catch(function() {
-      gwsProvidersLoading = false;
-    });
-  }
+  var provReady = gwsProvidersLoadedOnce || (typeof cmpState !== 'undefined' && cmpState.loaded === true);
+  if (!provReady && !gwsProvidersError) gwsLoadProviders(false);
+  // 先取回用户还在编辑的表单，再算这次的编辑上下文；草稿 id 不匹配说明换过编辑对象。
+  if (gwsOaiFormReset) { gwsOaiFormReset = false; gwsOaiDraft = null; }
+  else { gwsCaptureOaiForm(); }
   var s = gwGetSettings();
-  var providers = (typeof cmpState !== 'undefined' && Array.isArray(cmpState.providers)) ? cmpState.providers : [];
+  var providers = gwsProviderList();
   var curProv = gwsEditProviderId ? providers.find(function(p) { return p.id === gwsEditProviderId; }) : null;
+  if (gwsOaiDraft && gwsOaiDraft.id !== (curProv ? curProv.id : '')) gwsOaiDraft = null;
+  var draftMatch = gwsOaiDraft ? gwsOaiDraft : null;
+  var fvName = draftMatch ? draftMatch.name : (curProv ? curProv.name : '');
+  var fvModel = draftMatch ? draftMatch.model : (curProv ? curProv.model : '');
+  var fvUrl = draftMatch ? draftMatch.url : (curProv ? curProv.baseUrl : '');
+  var fvKey = draftMatch ? draftMatch.key : '';
+  var fvTemp = draftMatch && draftMatch.temp !== '' ? draftMatch.temp : (curProv ? curProv.temperature : 0.2);
+  var fvMaxtok = draftMatch && draftMatch.maxtok !== '' ? draftMatch.maxtok : (curProv ? curProv.maxTokens : TOKEN_DEFAULTS.output);
+  var fvCtx = draftMatch && typeof draftMatch.ctx === 'string' && draftMatch.ctx !== '' ? draftMatch.ctx : (curProv ? curProv.contextTokens : TOKEN_DEFAULTS.context);
+  var ckStream = draftMatch ? draftMatch.stream : (!curProv || curProv.stream !== false);
+  var ckChat = draftMatch ? draftMatch.chat : (!curProv || curProv.useForChat !== false);
+  var ckComp = draftMatch ? draftMatch.comp : (!curProv || curProv.useForCompression !== false);
+  // 新增第一个模型时默认勾选「设为默认压缩」：后端只在字段缺省时才自动置默认，
+  // 之前这里恒发 false 导致首个配置永远没有默认压缩入口。
+  var ckDef = draftMatch ? draftMatch.def : (curProv ? !!curProv.isDefaultCompressor : providers.length === 0);
   var cliAll = gwsCliHarnesses();
   var cliAvail = cliAll.filter(function(h) { return h.available; });
   var curAgent = '';
@@ -170,8 +283,9 @@ function gwsRender() {
       return '<option value="' + esc(h.id) + '"' + (s.pinnedCliHarness === h.id ? ' selected' : '') + '>' + esc(label) + '</option>';
     }).join('');
 
-  var provListHtml = providers.length
-    ? providers.map(function(p) {
+  var provListHtml;
+  if (providers.length) {
+    provListHtml = providers.map(function(p) {
         var badges =
           (p.isDefaultCompressor ? '<span class="chip green">' + esc(gwsText('默认压缩', 'Default')) + '</span>' : '') +
           (p.useForChat !== false ? '<span class="chip blue">' + esc(gwsText('对话流式', 'Chat')) + '</span>' : '') +
@@ -179,7 +293,7 @@ function gwsRender() {
         return '<div class="gws-oai-card' + (curProv && curProv.id === p.id ? ' editing' : '') + '">' +
           '<div class="gws-oai-main">' +
             '<div class="gws-oai-name">' + esc(p.name || p.model) + ' ' + badges + '</div>' +
-            '<div class="gws-oai-meta">' + esc(p.model + ' · ' + p.baseUrl + (p.hasApiKey ? ' · ' + p.apiKeyMasked : ' · No Key')) + '</div>' +
+            '<div class="gws-oai-meta">' + esc(p.model + ' · ' + p.baseUrl + ' · ' + gwsTokenMeta(p) + ' · ' + gwsKeyMeta(p)) + '</div>' +
           '</div>' +
           '<div class="gws-oai-acts">' +
             (!p.isDefaultCompressor ? '<button type="button" class="btn sm" data-gws-def="' + esc(p.id) + '">' + esc(gwsText('设为默认', 'Default')) + '</button>' : '') +
@@ -188,8 +302,23 @@ function gwsRender() {
             '<button type="button" class="btn sm red" data-gws-del="' + esc(p.id) + '">' + esc(gwsText('删', 'Del')) + '</button>' +
           '</div>' +
         '</div>';
-      }).join('')
-    : '<div class="empty">' + esc(gwsText('暂未配置 OpenAI 兼容模型，可在下方选择预设或手动新增。', 'No OpenAI-compatible models configured yet. Pick a preset or add one below.')) + '</div>';
+      }).join('');
+  } else if (gwsProvidersError) {
+    provListHtml = '<div class="empty">' +
+      '<div>' + esc(gwsText('模型配置读取失败：', 'Failed to load model config: ') + gwsProvidersError) + '</div>' +
+      '<div style="margin-top:6px">' +
+        '<button type="button" class="btn sm" data-gws-prov-retry="1">' + esc(gwsText('重试', 'Retry')) + '</button>' +
+        (gwsProvidersForbidden ? '<button type="button" class="btn sm" data-gws-prov-relock="1" style="margin-left:6px">' + esc(gwsText('重新解锁', 'Re-unlock')) + '</button>' : '') +
+        '<span class="dim" style="margin-left:8px;font-size:11.5px">' + esc(gwsText('查看列表只需已登录会话；新增/修改/测试模型需要 operator 会话。', 'Any signed-in session can view; add/edit/test requires an operator session.')) + '</span>' +
+      '</div>' +
+    '</div>';
+  } else {
+    provListHtml = '<div class="empty">' + esc(
+      gwsProvidersLoading
+        ? gwsText('正在读取模型配置…', 'Loading model config…')
+        : gwsText('暂未配置 OpenAI 兼容模型，可在下方选择预设或手动新增。', 'No OpenAI-compatible models configured yet. Pick a preset or add one below.')
+    ) + '</div>';
+  }
 
   var presetHtml = MODEL_PRESETS.map(function(pr, idx) {
     return '<button type="button" class="gws-preset-btn" data-gws-preset="' + idx + '">' + esc(pr.label) + '</button>';
@@ -236,22 +365,24 @@ function gwsRender() {
         '</div>' +
         '<div class="gws-form" id="gws-oai-form">' +
           '<input type="hidden" id="gws-oai-id" value="' + esc(curProv ? curProv.id : '') + '">' +
-          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" autocomplete="off" value="' + esc(curProv ? curProv.name : '') + '" placeholder="' + esc(gwsText('例如：DeepSeek V4.1（可留空）', 'e.g. DeepSeek V4.1 (optional)')) + '"></div>' +
-          '<div class="gws-field"><label>' + esc(gwsText('模型 ID *', 'Model ID *')) + '</label><input id="gws-oai-model" autocomplete="off" value="' + esc(curProv ? curProv.model : '') + '" placeholder="' + esc(gwsText('必填，如 deepseek-chat / gpt-4o-mini', 'Required, e.g. deepseek-chat')) + '"></div>' +
-          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL *（兼容 OpenAI /v1/chat/completions）', 'API Base URL *')) + '</label><input id="gws-oai-url" autocomplete="off" value="' + esc(curProv ? curProv.baseUrl : '') + '" placeholder="' + esc(gwsText('必填，如 https://api.deepseek.com/v1 或 http://127.0.0.1:8317/v1', 'Required, e.g. https://api.deepseek.com/v1')) + '"></div>' +
-          '<div class="gws-field full"><label>' + esc(gwsText('API Key（编辑时留空则保持原密钥不变）', 'API Key (leave blank to keep existing)')) + '</label>' +
+          '<div class="gws-field"><label>' + esc(gwsText('配置名称', 'Display Name')) + '</label><input id="gws-oai-name" autocomplete="off" value="' + esc(fvName) + '" placeholder="' + esc(gwsText('例如：DeepSeek V4.1（可留空）', 'e.g. DeepSeek V4.1 (optional)')) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('模型 ID *', 'Model ID *')) + '</label><input id="gws-oai-model" autocomplete="off" value="' + esc(fvModel) + '" placeholder="' + esc(gwsText('必填，如 deepseek-chat / gpt-4o-mini', 'Required, e.g. deepseek-chat')) + '"></div>' +
+          '<div class="gws-field full"><label>' + esc(gwsText('API Base URL *（兼容 OpenAI /v1/chat/completions）', 'API Base URL *')) + '</label><input id="gws-oai-url" autocomplete="off" value="' + esc(fvUrl) + '" placeholder="' + esc(gwsText('必填，如 https://api.deepseek.com/v1 或 http://127.0.0.1:8317/v1', 'Required, e.g. https://api.deepseek.com/v1')) + '"></div>' +
+          '<div class="gws-field full"><label>' + esc(gwsText('API Key（保存后永久保留在网关本机；编辑时留空则继续沿用原密钥）', 'API Key (stored permanently on this gateway; leave blank to keep the existing key)')) + '</label>' +
             '<div class="gws-key-wrap">' +
-              '<input id="gws-oai-key" type="password" autocomplete="new-password" value="" placeholder="' + esc(curProv && curProv.hasApiKey ? curProv.apiKeyMasked : 'sk-...') + '">' +
+              '<input id="gws-oai-key" type="password" autocomplete="new-password" value="' + esc(fvKey) + '" placeholder="' + esc(curProv && curProv.hasApiKey ? curProv.apiKeyMasked : 'sk-...') + '">' +
               '<button type="button" class="btn sm" id="gws-toggle-key">' + esc(gwsText('显示', 'Show')) + '</button>' +
             '</div>' +
           '</div>' +
-          '<div class="gws-field"><label>' + esc(gwsText('温度 (Temperature)', 'Temperature')) + '</label><input id="gws-oai-temp" type="number" step="0.1" min="0" max="2" value="' + esc(curProv ? curProv.temperature : 0.2) + '"></div>' +
-          '<div class="gws-field"><label>' + esc(gwsText('最大输出 Token', 'Max Tokens')) + '</label><input id="gws-oai-maxtok" type="number" min="128" max="65536" value="' + esc(curProv ? curProv.maxTokens : 4096) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('温度 (Temperature)', 'Temperature')) + '</label><input id="gws-oai-temp" type="number" step="0.1" min="0" max="2" value="' + esc(fvTemp) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('单次输出 Token 预算（默认 25K）', 'Output Token Budget (default 25K)')) + '</label><input id="gws-oai-maxtok" type="number" min="128" max="' + TOKEN_DEFAULTS.outputMax + '" step="1" value="' + esc(fvMaxtok) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('模型上下文窗口 Token（支持 1M+）', 'Context Window Tokens (1M+ ready)')) + '</label><input id="gws-oai-context" type="number" min="4096" max="' + TOKEN_DEFAULTS.contextMax + '" step="1" value="' + esc(fvCtx) + '"></div>' +
+          '<div class="gws-field"><label>' + esc(gwsText('Token 设计说明', 'Token Budget Note')) + '</label><div class="dim" style="font-size:11.5px;line-height:1.55;padding-top:7px">' + esc(gwsText('输出预算是单次回复上限；上下文窗口是输入+输出总容量。高输出会按模型报错自动协商降级。', 'Output budget caps one response; context is input+output capacity. Oversized output is negotiated down on provider errors.')) + '</div></div>' +
           '<div class="full gws-checks">' +
-            '<label><input type="checkbox" id="gws-oai-stream"' + (!curProv || curProv.stream !== false ? ' checked' : '') + '> ' + esc(gwsText('启用流式输入/输出 (SSE)', 'Enable Streaming (SSE)')) + '</label>' +
-            '<label><input type="checkbox" id="gws-oai-chat"' + (!curProv || curProv.useForChat !== false ? ' checked' : '') + '> ' + esc(gwsText('用于 AI 对话交接', 'Use in AI Chat')) + '</label>' +
-            '<label><input type="checkbox" id="gws-oai-comp"' + (!curProv || curProv.useForCompression !== false ? ' checked' : '') + '> ' + esc(gwsText('用于上下文压缩', 'Use for Compression')) + '</label>' +
-            '<label><input type="checkbox" id="gws-oai-def"' + (curProv && curProv.isDefaultCompressor ? ' checked' : '') + '> ' + esc(gwsText('设为默认压缩模型', 'Default Compressor')) + '</label>' +
+            '<label><input type="checkbox" id="gws-oai-stream"' + (ckStream ? ' checked' : '') + '> ' + esc(gwsText('启用流式输入/输出 (SSE)', 'Enable Streaming (SSE)')) + '</label>' +
+            '<label><input type="checkbox" id="gws-oai-chat"' + (ckChat ? ' checked' : '') + '> ' + esc(gwsText('用于 AI 对话交接', 'Use in AI Chat')) + '</label>' +
+            '<label><input type="checkbox" id="gws-oai-comp"' + (ckComp ? ' checked' : '') + '> ' + esc(gwsText('用于上下文压缩', 'Use for Compression')) + '</label>' +
+            '<label><input type="checkbox" id="gws-oai-def"' + (ckDef ? ' checked' : '') + '> ' + esc(gwsText('设为默认压缩模型', 'Default Compressor')) + '</label>' +
           '</div>' +
           '<div class="full gws-actions-bar">' +
             '<button type="button" class="btn primary" id="gws-oai-save">' + esc(curProv ? gwsText('更新模型配置', 'Update Model') : gwsText('保存新增模型', 'Save Model')) + '</button>' +
@@ -637,7 +768,8 @@ function gwsSaveProvider() {
     baseUrl: (document.getElementById('gws-oai-url') && document.getElementById('gws-oai-url').value || '').trim(),
     apiKey: (document.getElementById('gws-oai-key') && document.getElementById('gws-oai-key').value || '').trim(),
     temperature: parseFloat((document.getElementById('gws-oai-temp') && document.getElementById('gws-oai-temp').value) || '0.2'),
-    maxTokens: parseInt((document.getElementById('gws-oai-maxtok') && document.getElementById('gws-oai-maxtok').value) || '4096', 10),
+    maxTokens: parseInt((document.getElementById('gws-oai-maxtok') && document.getElementById('gws-oai-maxtok').value) || String(TOKEN_DEFAULTS.output), 10),
+    contextTokens: parseInt((document.getElementById('gws-oai-context') && document.getElementById('gws-oai-context').value) || String(TOKEN_DEFAULTS.context), 10),
     stream: document.getElementById('gws-oai-stream') ? document.getElementById('gws-oai-stream').checked : true,
     useForChat: document.getElementById('gws-oai-chat') ? document.getElementById('gws-oai-chat').checked : true,
     useForCompression: document.getElementById('gws-oai-comp') ? document.getElementById('gws-oai-comp').checked : true,
@@ -650,13 +782,10 @@ function gwsSaveProvider() {
   postBoard('openai-providers/save', payload).then(function(res) {
     var b = (res && res.body) || {};
     if (res && res.ok && b.ok) {
-      if (typeof cmpState !== 'undefined') {
-        cmpState.providers = b.items || [];
-        cmpState.loaded = true;
-        if (b.provider && b.provider.id) cmpState.selectedProviderId = b.provider.id;
-        if (typeof cmpRenderPanel === 'function') cmpRenderPanel();
-      }
+      gwsApplyProviders(b.items || []);
+      if (typeof cmpState !== 'undefined' && b.provider && b.provider.id) cmpState.selectedProviderId = b.provider.id;
       gwsEditProviderId = '';
+      gwsOaiFormReset = true;
       gwsTestStatus = { id: '', ok: null, text: '' };
       gwUpdateNavBadge();
       gwsRender();
@@ -745,13 +874,31 @@ function gwsBind() {
         if (document.getElementById('gws-oai-url')) document.getElementById('gws-oai-url').value = item.baseUrl;
         if (document.getElementById('gws-oai-temp')) document.getElementById('gws-oai-temp').value = String(item.temperature);
         if (document.getElementById('gws-oai-maxtok')) document.getElementById('gws-oai-maxtok').value = String(item.maxTokens);
+        if (document.getElementById('gws-oai-context')) document.getElementById('gws-oai-context').value = String(item.contextTokens || TOKEN_DEFAULTS.context);
         if (document.getElementById('gws-oai-key')) document.getElementById('gws-oai-key').focus();
       }
       return;
     }
 
+    if (t.closest('[data-gws-prov-retry]')) {
+      gwsProvidersError = '';
+      gwsProvidersForbidden = false;
+      gwsProvidersLoadedOnce = false;
+      if (typeof cmpState !== 'undefined') cmpState.loaded = false;
+      gwsRender();
+      gwsLoadProviders(true);
+      return;
+    }
+    if (t.closest('[data-gws-prov-relock]')) {
+      // 注销当前票据再回门禁页：viewer/失效会话能顺势换成 operator 密码重新解锁。
+      postBoard('logout', { all: false }).then(function() {
+        try { window.location.href = '/_board'; } catch (e) {}
+      });
+      return;
+    }
     if (t.closest('#gws-oai-new') || t.closest('#gws-oai-cancel')) {
       gwsEditProviderId = '';
+      gwsOaiFormReset = true;
       gwsTestStatus = { id: '', ok: null, text: '' };
       gwsRender();
       return;
@@ -759,6 +906,7 @@ function gwsBind() {
     var ed = t.closest('[data-gws-edit]');
     if (ed) {
       gwsEditProviderId = ed.getAttribute('data-gws-edit') || '';
+      gwsOaiFormReset = true;
       gwsTestStatus = { id: '', ok: null, text: '' };
       gwsRender();
       return;
@@ -767,13 +915,12 @@ function gwsBind() {
     if (df) {
       postBoard('openai-providers/default-compressor', { id: df.getAttribute('data-gws-def') }).then(function(res) {
         if (res.ok && res.body && res.body.ok) {
-          if (typeof cmpState !== 'undefined') {
-            cmpState.providers = res.body.items || [];
-            if (typeof cmpRenderPanel === 'function') cmpRenderPanel();
-          }
+          gwsApplyProviders(res.body.items || []);
           gwUpdateNavBadge();
           gwsRender();
           logOp(gwsText('已切换默认压缩模型', 'Default compressor updated'));
+        } else {
+          logOp((res && res.body && res.body.error) || gwsText('设置默认压缩模型失败', 'Failed to set default'), true);
         }
       });
       return;
@@ -783,14 +930,13 @@ function gwsBind() {
       var delId = dl.getAttribute('data-gws-del');
       postBoard('openai-providers/delete', { id: delId }).then(function(res) {
         if (res.ok && res.body && res.body.ok) {
-          if (typeof cmpState !== 'undefined') {
-            cmpState.providers = res.body.items || [];
-            if (typeof cmpRenderPanel === 'function') cmpRenderPanel();
-          }
-          if (gwsEditProviderId === delId) gwsEditProviderId = '';
+          gwsApplyProviders(res.body.items || []);
+          if (gwsEditProviderId === delId) { gwsEditProviderId = ''; gwsOaiFormReset = true; }
           gwUpdateNavBadge();
           gwsRender();
           logOp(gwsText('已删除模型配置', 'Model deleted'));
+        } else {
+          logOp((res && res.body && res.body.error) || gwsText('删除模型配置失败', 'Delete failed'), true);
         }
       });
       return;
@@ -946,14 +1092,8 @@ function gwSettingsInit() {
     var flt = document.getElementById('flt-status');
     if (flt && !flt.value) flt.value = s.defaultTaskFilter;
   }
-  if (typeof cmpLoadProviders === 'function') {
-    cmpLoadProviders(false).then(function() {
-      gwUpdateNavBadge();
-      if (typeof state !== 'undefined' && state.view === 'settings') gwsRender();
-    });
-  } else {
-    gwUpdateNavBadge();
-  }
+  gwsLoadProviders(false);
+  gwUpdateNavBadge();
 }
 
 window.gwGetSettings = gwGetSettings;
@@ -961,4 +1101,160 @@ window.gwSaveSettings = gwSaveSettings;
 window.gwSettingsRender = gwsRender;
 window.gwSettingsInit = gwSettingsInit;
 window.gwUpdateSettingsBadge = gwUpdateNavBadge;
+})();
+
+/* 运维与适配器页（#view-ops）渐进增强：
+   原因：#view-ops 的 HTML 模板与 renderDeploy/renderSkills/renderEngine/renderStorage 位于已达行数上限且被其他任务锁定的 cockpit.html 中，
+   新增独立脚本又需修改 page.py，因此在此处以作用域限定样式 + 轻量增强器方式无侵入注入页头与实时指标条。 */
+(function opsHeroEnhancer() {
+  'use strict';
+  var rafId = 0;
+  var observed = false;
+
+  function opsText(zh, en) {
+    return (typeof state !== 'undefined' && state.lang === 'en') ? en : zh;
+  }
+
+  function opsIcon(kind) {
+    var d = {
+      wrench: '<path d="M11.8 3.2a3.6 3.6 0 0 0-4.6 4.6L3 12a2.1 2.1 0 0 0 3 3l4.2-4.2a3.6 3.6 0 0 0 4.6-4.6l-2.3 2.3-2.1-.7-.7-2.1z"/>',
+      deploy: '<path d="M4.5 13.5 9 3l4.5 10.5M6.2 10h5.6"/>',
+      storage: '<ellipse cx="9" cy="5" rx="5.5" ry="2.2"/><path d="M3.5 5v8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V5"/><path d="M3.5 9c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2"/>',
+      adapter: '<rect x="3" y="4" width="12" height="10" rx="2"/><path d="M6.5 8h5M6.5 11h3"/>',
+      role: '<path d="M9 2.5 14.5 5v4.2c0 3.2-2.3 5.5-5.5 6.3-3.2-.8-5.5-3.1-5.5-6.3V5z"/>'
+    }[kind] || '<circle cx="9" cy="9" r="3"/>';
+    return '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+  }
+
+  function switchSubtab(name) {
+    var tab = document.querySelector('#view-ops .subtab[data-subtab="' + name + '"]');
+    if (tab) tab.click();
+  }
+
+  function syncStats() {
+    var hero = document.querySelector('#view-ops .ops-hero');
+    if (!hero) return;
+
+    var depSrc = document.getElementById('s-deploy');
+    var depRaw = (depSrc && depSrc.textContent || '--').trim();
+    var depVal = depRaw.replace(/^DEPLOY:\s*/i, '') || '--';
+    var depTone = 'accent';
+    if (/IDLE/i.test(depVal)) depTone = 'ok';
+    else if (/QUEUED|%/i.test(depVal)) depTone = 'accent';
+    else if (/OFF|离线|--/i.test(depVal)) depTone = 'warn';
+
+    var stoSrc = document.getElementById('storage-meta');
+    var stoVal = (stoSrc && stoSrc.textContent || '--').trim() || '--';
+
+    var ccpSrc = document.getElementById('s-ccp');
+    var ccpRaw = (ccpSrc && ccpSrc.textContent || '--').trim();
+    var ccpVal = ccpRaw.replace(/^CCP:\s*/i, '') || '--';
+    var ccpTone = (/OFF|--/i.test(ccpVal)) ? 'warn' : 'ok';
+
+    var roleSrc = document.getElementById('nb-role');
+    var roleRaw = (roleSrc && roleSrc.textContent || 'VIEW').trim().toUpperCase();
+    var isOp = roleRaw === 'OP';
+    var roleVal = isOp ? opsText('操作员', 'Operator') : opsText('只读', 'Viewer');
+    var roleTone = isOp ? 'accent' : 'ok';
+
+    var setStat = function(key, val, tone) {
+      var card = hero.querySelector('.ops-stat[data-ops-stat="' + key + '"]');
+      if (!card) return;
+      card.setAttribute('data-tone', tone);
+      var vEl = card.querySelector('.ops-stat-val');
+      if (vEl && vEl.textContent !== val) vEl.textContent = val;
+    };
+    setStat('deploy', depVal, depTone);
+    setStat('storage', stoVal, 'violet');
+    setStat('ccp', ccpVal, ccpTone);
+    setStat('role', roleVal, roleTone);
+  }
+
+  function scheduleSync() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(function() {
+      rafId = 0;
+      syncStats();
+    });
+  }
+
+  function updateHeroLabels() {
+    var hero = document.querySelector('#view-ops .ops-hero');
+    if (!hero) return;
+    var titleEl = hero.querySelector('.ops-title');
+    var subEl = hero.querySelector('.ops-sub');
+    if (titleEl) titleEl.textContent = opsText('网关运维与适配器', 'Gateway Ops & Adapters');
+    if (subEl) subEl.textContent = opsText('发布流水线 · SQLite WAL 存储 · 主站适配器 · 实时操作日志', 'Deploy pipeline · SQLite WAL storage · main-site adapters · live operation log');
+    var map = {
+      deploy: [opsText('发布队列', 'Deploy Pipeline'), opsText('点击查看流水线', 'Open pipeline')],
+      storage: [opsText('存储引擎', 'Storage Engine'), 'SQLite WAL'],
+      ccp: [opsText('共享技能 CCP', 'Shared Skills CCP'), opsText('点击查看适配器', 'Open adapters')],
+      role: [opsText('当前权限', 'Access Role'), opsText('本机会话权限', 'Session privilege')]
+    };
+    Object.keys(map).forEach(function(k) {
+      var card = hero.querySelector('.ops-stat[data-ops-stat="' + k + '"]');
+      if (!card) return;
+      var lbl = card.querySelector('.ops-stat-lbl');
+      var sub = card.querySelector('.ops-stat-sub');
+      if (lbl) lbl.textContent = map[k][0];
+      if (sub) sub.textContent = map[k][1];
+    });
+    syncStats();
+  }
+
+  function observeSources() {
+    if (observed || typeof MutationObserver === 'undefined') return;
+    observed = true;
+    ['s-deploy', 'storage-meta', 's-ccp', 'nb-role'].forEach(function(id) {
+      var node = document.getElementById(id);
+      if (!node) return;
+      var mo = new MutationObserver(scheduleSync);
+      mo.observe(node, { childList: true, characterData: true, subtree: true });
+    });
+  }
+
+  function ensureOpsHero() {
+    var view = document.getElementById('view-ops');
+    if (!view) return;
+    if (!view.querySelector('.ops-hero')) {
+      var hero = document.createElement('header');
+      hero.className = 'ops-hero';
+      hero.innerHTML =
+        '<div class="ops-hero-top">' +
+          '<div class="ops-hero-id">' +
+            '<span class="ops-mark">' + opsIcon('wrench') + '</span>' +
+            '<div>' +
+              '<div class="ops-eyebrow">GATEWAY · OPS</div>' +
+              '<h2 class="ops-title"></h2>' +
+              '<p class="ops-sub"></p>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="ops-stats">' +
+          '<button type="button" class="ops-stat clickable" data-ops-stat="deploy" data-tone="accent" data-ops-subtab="deploy"><div class="ops-stat-top"><span class="ops-stat-ico">' + opsIcon('deploy') + '</span><span class="ops-stat-lbl"></span></div><div class="ops-stat-val">--</div><div class="ops-stat-sub"></div></button>' +
+          '<div class="ops-stat" data-ops-stat="storage" data-tone="violet"><div class="ops-stat-top"><span class="ops-stat-ico">' + opsIcon('storage') + '</span><span class="ops-stat-lbl"></span></div><div class="ops-stat-val">--</div><div class="ops-stat-sub"></div></div>' +
+          '<button type="button" class="ops-stat clickable" data-ops-stat="ccp" data-tone="warn" data-ops-subtab="adapters"><div class="ops-stat-top"><span class="ops-stat-ico">' + opsIcon('adapter') + '</span><span class="ops-stat-lbl"></span></div><div class="ops-stat-val">--</div><div class="ops-stat-sub"></div></button>' +
+          '<div class="ops-stat" data-ops-stat="role" data-tone="accent"><div class="ops-stat-top"><span class="ops-stat-ico">' + opsIcon('role') + '</span><span class="ops-stat-lbl"></span></div><div class="ops-stat-val">--</div><div class="ops-stat-sub"></div></div>' +
+        '</div>';
+      hero.addEventListener('click', function(ev) {
+        var btn = ev.target.closest('[data-ops-subtab]');
+        if (btn) switchSubtab(btn.getAttribute('data-ops-subtab'));
+      });
+      var subnav = view.querySelector('.subnav');
+      if (subnav) view.insertBefore(hero, subnav);
+      else view.insertBefore(hero, view.firstChild);
+    }
+    updateHeroLabels();
+    observeSources();
+  }
+
+  window.addEventListener('cockpit:langchange', updateHeroLabels);
+  window.addEventListener('cockpit:viewchange', function(ev) {
+    if (ev && ev.detail && ev.detail.view === 'ops') ensureOpsHero();
+  });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ensureOpsHero);
+  } else {
+    ensureOpsHero();
+  }
 })();

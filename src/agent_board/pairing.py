@@ -1,4 +1,4 @@
-"""Standalone pairing, per-instance credentials, and runtime discovery for ScopeBaton."""
+"""Standalone pairing, per-instance credentials, and runtime discovery for AllHarness."""
 from __future__ import annotations
 
 import hashlib
@@ -6,17 +6,16 @@ import ipaddress
 import json
 import os
 import re
-import secrets
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import security
 
-BRAND_NAME = "ScopeBaton"
+BRAND_NAME = "AllHarness"
 VERSION = "0.2.0"
-STATE_HOME_NAME = ".scopebaton"
-LEGACY_STATE_HOME_NAME = ".agentmux"
+STATE_HOME_NAME = ".allharness"
+LEGACY_STATE_HOME_NAMES = (".scopebaton", ".agentmux")
 DEFAULT_STANDALONE_URL = "http://127.0.0.1:8790"
 DEFAULT_HOST_URL = "http://127.0.0.1:8787"
 MAX_TOKEN_BYTES = 8192
@@ -35,10 +34,22 @@ def default_state_dir(workspace: Path | str) -> Path:
     preferred = home / STATE_HOME_NAME / "state" / digest
     if preferred.exists():
         return preferred
-    legacy = home / LEGACY_STATE_HOME_NAME / "state" / digest
-    if legacy.exists():
-        return legacy
+    for legacy_name in LEGACY_STATE_HOME_NAMES:
+        legacy = home / legacy_name / "state" / digest
+        if legacy.exists():
+            return legacy
     return preferred
+
+
+def host_state_dir(workspace: Path | str) -> Path:
+    """Private state for the repository host gateway's operator credential.
+
+    This intentionally differs from default_state_dir(): a standalone AllHarness
+    instance and the repository maintenance gateway must never share board.db or
+    machine credentials merely because they coordinate the same workspace.
+    """
+    base = default_state_dir(workspace)
+    return base.with_name(base.name + "-host")
 
 
 def instances_registry_path() -> Path:
@@ -169,7 +180,7 @@ def write_runtime_descriptor(
     workspace: Path,
     pid: int | None = None,
 ) -> Path:
-    """Persist runtime.json in state_dir and register in ~/.scopebaton/instances.json."""
+    """Persist runtime.json in state_dir and register in ~/.allharness/instances.json."""
     state_dir = Path(state_dir).resolve()
     workspace_res = Path(workspace).expanduser().resolve()
     proc_pid = int(pid or os.getpid())
@@ -249,59 +260,58 @@ def remove_runtime_descriptor(
                 pass
 
 
-def bootstrap_standalone_console_password(state_dir: Path, board) -> tuple[Path | None, bool]:
-    """Generate a unique per-instance browser console password on first standalone boot.
+def prepare_standalone_console_setup(state_dir: Path, board) -> tuple[Path | None, bool]:
+    """Prepare first-run console authentication for a standalone instance.
 
-    FlowOps host tests expect `Board(state_dir)` to remain compatible with the
-    legacy bootstrap record, so this function is invoked ONLY by standalone
-    `server.py`. Returns `(password_file_path, freshly_created)`.
+    Existing installs keep their database-backed password. A legacy plaintext
+    `console-password` bootstrap file is migrated once for compatibility, but a
+    fresh install no longer receives a machine-generated password: the first
+    local browser session must create one explicitly.
     """
     state_dir = Path(state_dir)
     existing = board.storage.get_auth_record() if hasattr(board, "storage") else {}
-    if isinstance(existing, dict) and str(existing.get("operatorHash") or "").startswith("pbkdf2-sha256$"):
-        pwd_path = state_dir / "console-password"
-        return (pwd_path if pwd_path.is_file() and not pwd_path.is_symlink() else None), False
+    if isinstance(existing, dict):
+        operator_hash = str(existing.get("operatorHash") or "")
+        source = str(existing.get("source") or "")
+        if operator_hash.startswith("pbkdf2-sha256$"):
+            pwd_path = state_dir / "console-password"
+            return (pwd_path if pwd_path.is_file() and not pwd_path.is_symlink() else None), False
+        if source == "standalone-setup-pending" and not operator_hash:
+            return None, False
 
     pwd_path = state_dir / "console-password"
-    created = False
     password = ""
     if pwd_path.exists() or pwd_path.is_symlink():
         password = read_private_token(pwd_path)
-    if not password:
-        password = (
-            os.environ.get("ALLHARNESS_CONSOLE_PASSWORD")
-            or os.environ.get("MESHBATON_CONSOLE_PASSWORD")
-            or "abc123"
-        ).strip() or "abc123"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        try:
-            fd = os.open(pwd_path, flags, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as handle:
-                handle.write(password + "\n")
-            if os.name == "posix":
-                try:
-                    os.chmod(pwd_path, 0o600)
-                except OSError:
-                    pass
-            created = True
-        except FileExistsError:
-            password = read_private_token(pwd_path)
-    if not password:
-        return None, False
 
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if password:
+        record = {
+            "version": 1,
+            "operatorHash": security.hash_access_password(password),
+            "viewerHash": "",
+            "createdAt": now,
+            "updatedAt": now,
+            "source": "standalone-bootstrap",
+        }
+        board.storage.save_auth_record(record)
+        return pwd_path, False
+
     record = {
         "version": 1,
-        "operatorHash": security.hash_access_password(password),
+        "operatorHash": "",
         "viewerHash": "",
         "createdAt": now,
         "updatedAt": now,
-        "source": "standalone-bootstrap",
+        "source": "standalone-setup-pending",
     }
     board.storage.save_auth_record(record)
-    return pwd_path, created
+    return None, False
+
+
+def bootstrap_standalone_console_password(state_dir: Path, board) -> tuple[Path | None, bool]:
+    """Compatibility wrapper retained for older callers/tests."""
+    return prepare_standalone_console_setup(state_dir, board)
 
 
 def _discover_project_token_file(start_dir: Path) -> dict:
@@ -309,7 +319,7 @@ def _discover_project_token_file(start_dir: Path) -> dict:
     if cur.is_file():
         cur = cur.parent
     while True:
-        for folder in (".allharness", ".meshbaton", ".scopebaton", ".flowops"):
+        for folder in (".allharness", ".scopebaton", ".flowops"):
             candidate = cur / folder / "gateway-token"
             data = _read_json_file(candidate)
             project = str(data.get("project") or "").strip()
@@ -395,8 +405,8 @@ def _match_standalone_instance(start_dir: Path) -> dict:
 def _discover_host_token(start_dir: Path) -> dict:
     cur = start_dir.resolve()
     while True:
-        candidate = cur / "var" / "gateway" / "admin-token"
-        token = read_private_token(candidate)
+        state_dir = host_state_dir(cur)
+        token = read_private_token(state_dir / "admin-token")
         if token:
             return {
                 "mode": "host",
@@ -404,7 +414,7 @@ def _discover_host_token(start_dir: Path) -> dict:
                 "token": token,
                 "project": "",
                 "projectToken": "",
-                "stateDir": str(cur / "var" / "board"),
+                "stateDir": str(state_dir),
                 "workspace": str(cur),
                 "pid": 0,
             }
@@ -415,7 +425,7 @@ def _discover_host_token(start_dir: Path) -> dict:
 
 
 def discover_local_runtime(start_dir: str | Path = "", *, state_dir: str | Path = "") -> dict:
-    """Auto-discover local ScopeBaton/FlowOps runtime & credentials (fail-closed)."""
+    """Auto-discover local AllHarness/FlowOps runtime & credentials (fail-closed)."""
     if state_dir:
         sdir = Path(state_dir).expanduser().resolve()
         token = read_private_token(sdir / "admin-token")
@@ -434,8 +444,8 @@ def discover_local_runtime(start_dir: str | Path = "", *, state_dir: str | Path 
             "pid": int(rt.get("pid") or 0),
         }
 
-    env_url = os.environ.get("ALLHARNESS_URL") or os.environ.get("MESHBATON_URL") or os.environ.get("SCOPEBATON_URL") or os.environ.get("FLOWOPS_MAINT_URL") or ""
-    env_key = os.environ.get("ALLHARNESS_KEY") or os.environ.get("MESHBATON_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
+    env_url = os.environ.get("ALLHARNESS_URL") or os.environ.get("SCOPEBATON_URL") or os.environ.get("FLOWOPS_MAINT_URL") or ""
+    env_key = os.environ.get("ALLHARNESS_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
     if env_key:
         gateway = _valid_loopback_gateway(env_url) or DEFAULT_HOST_URL
         return {

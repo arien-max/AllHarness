@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .acp_config import kill_process_tree
+
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 CLI_CHAT_HARNESSES = frozenset({"codex", "claude-code", "codebuddy", "opencode", "gemini-cli", "agy", "aider", "deepseek-harness", "zcode", "minimax-code", "grok"})
 
@@ -51,7 +53,100 @@ def _extract_text_parts(val: Any) -> str:
     return ""
 
 
-def build_terminal_resume_argv(harness_id: str, binary: str, session_id: str = "", model: str = "") -> list[str]:
+_CLAUDE_PERM_MAP = {
+    "plan": "plan", "read-only": "plan",
+    "manual": "manual",
+    "acceptedits": "acceptEdits", "workspace-write": "acceptEdits",
+    "dontask": "dontAsk",
+    "auto": "auto", "full-auto": "auto",
+    "bypasspermissions": "bypassPermissions", "bypass": "bypassPermissions",
+    "dangerous": "bypassPermissions", "yolo": "bypassPermissions",
+    "danger-full-access": "bypassPermissions", "yes": "bypassPermissions",
+}
+
+
+def _claude_permission_args(harness_id: str, permission_mode: str) -> list[str]:
+    """Build permission CLI flags for Claude-family harnesses without leaking unsupported flags to CodeBuddy."""
+    hid = str(harness_id or "").strip().lower()
+    perm = str(permission_mode or "default").strip().lower()
+    mapped = _CLAUDE_PERM_MAP.get(perm)
+    if not mapped:
+        return []
+    if hid == "claude-code" and mapped == "bypassPermissions":
+        return ["--dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+    return ["--permission-mode", mapped]
+
+
+def interactive_permission_args(harness_id: str, permission_mode: str, *, resuming: bool = False) -> list[str]:
+    """Map permission_mode to CLI flags for interactive terminal launch/resume."""
+    hid = str(harness_id or "").strip().lower()
+    perm = str(permission_mode or "default").strip().lower()
+    if not perm or perm == "default":
+        return []
+    if hid in ("claude-code", "codebuddy"):
+        return _claude_permission_args(hid, perm)
+    if hid == "codex":
+        if perm in ("bypass", "dangerous", "bypasspermissions", "yolo", "yes"):
+            return ["--dangerously-bypass-approvals-and-sandbox"]
+        if perm in ("read-only", "workspace-write", "danger-full-access"):
+            return ["-c", f'sandbox_mode="{perm}"'] if resuming else ["-s", perm]
+        if perm in ("approve-for-me", "full-auto"):
+            return ["-c", 'sandbox_mode="workspace-write"'] if resuming else ["--approve-for-me"]
+        return []
+    if hid == "devin":
+        devin_perm = {
+            "auto": "auto", "read-only": "auto",
+            "accept-edits": "accept-edits", "workspace-write": "accept-edits",
+            "smart": "smart", "full-auto": "smart",
+            "dangerous": "dangerous", "bypass": "dangerous",
+            "bypasspermissions": "dangerous", "danger-full-access": "dangerous",
+            "yolo": "dangerous", "yes": "dangerous",
+        }.get(perm)
+        return ["--permission-mode", devin_perm] if devin_perm else []
+    if hid == "gemini-cli":
+        if perm in ("plan", "read-only"):
+            return ["--approval-mode", "plan"]
+        if perm in ("auto_edit", "workspace-write"):
+            return ["--approval-mode", "auto_edit"]
+        if perm == "sandbox-auto_edit":
+            return ["--sandbox", "--approval-mode", "auto_edit"]
+        if perm == "sandbox-yolo":
+            return ["--sandbox", "--approval-mode", "yolo"]
+        if perm in ("yolo", "full-auto", "bypass", "dangerous", "bypasspermissions", "danger-full-access", "yes"):
+            return ["--approval-mode", "yolo"]
+        return []
+    if hid == "agy":
+        if perm in ("plan", "read-only"):
+            return ["--mode", "plan"]
+        if perm in ("accept-edits", "workspace-write"):
+            return ["--mode", "accept-edits"]
+        if perm == "sandbox-accept-edits":
+            return ["--sandbox", "--mode", "accept-edits"]
+        if perm in ("auto", "full-auto"):
+            return ["--mode", "auto"]
+        if perm == "sandbox-auto":
+            return ["--sandbox", "--mode", "auto"]
+        if perm in ("bypass", "dangerous", "bypasspermissions", "danger-full-access", "yolo", "yes"):
+            return ["--dangerously-skip-permissions"]
+        return []
+    if hid == "aider":
+        if perm in ("yes", "bypass", "dangerous", "bypasspermissions", "danger-full-access", "yolo", "full-auto"):
+            return ["--yes"]
+        if perm == "yes-no-commit":
+            return ["--yes", "--no-auto-commits"]
+        if perm in ("dry-run", "read-only", "plan"):
+            return ["--dry-run"]
+        return []
+    return []
+
+
+def build_terminal_resume_argv(
+    harness_id: str,
+    binary: str,
+    session_id: str = "",
+    model: str = "",
+    permission_mode: str = "default",
+) -> list[str]:
     hid = str(harness_id or "").strip().lower()
     sid = str(session_id or "").strip()
     mod = str(model or "").strip()
@@ -105,6 +200,7 @@ def build_terminal_resume_argv(harness_id: str, binary: str, session_id: str = "
             args.extend(["--resume", sid])
         if mod:
             args.extend(["-m", mod])
+    args.extend(interactive_permission_args(hid, permission_mode, resuming=bool(sid)))
     return [binary, *args]
 
 
@@ -161,18 +257,7 @@ def build_turn_argv(
         args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if sid:
             args.extend(["--resume", sid])
-        claude_perm = {
-            "plan": "plan", "read-only": "plan",
-            "manual": "manual",
-            "acceptedits": "acceptEdits", "workspace-write": "acceptEdits",
-            "dontask": "dontAsk",
-            "auto": "auto", "full-auto": "auto",
-            "bypasspermissions": "bypassPermissions", "bypass": "bypassPermissions",
-            "dangerous": "bypassPermissions", "yolo": "bypassPermissions",
-            "danger-full-access": "bypassPermissions", "yes": "bypassPermissions",
-        }.get(perm)
-        if claude_perm:
-            args.extend(["--permission-mode", claude_perm])
+        args.extend(_claude_permission_args(hid, perm))
         if eff:
             args.extend(["--effort", eff])
         if mod:
@@ -191,7 +276,7 @@ def build_turn_argv(
         if mod:
             eff_model = f"{mod}#{eff}" if (eff and "#" not in mod) else mod
             args.extend(["-m", eff_model])
-        if len(prompt_str) > 6000:
+        if len(prompt_str) > (4000 if os.name == "nt" else 6000):
             fd, temp_file = tempfile.mkstemp(prefix="flowops-opencode-", suffix=".md")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(prompt_str)
@@ -237,7 +322,7 @@ def build_turn_argv(
             args.extend(["--effort", eff])
         if mod:
             args.extend(["--model", mod])
-        if len(prompt_str) > 6000 or (os.name == "nt" and binary.lower().endswith((".cmd", ".bat"))):
+        if len(prompt_str) > (4000 if os.name == "nt" else 6000) or (os.name == "nt" and binary.lower().endswith((".cmd", ".bat"))):
             # 跨客户端交接可能超过 Windows 命令行上限，长输入走 CLI 的逐行 JSON 协议。
             args.extend(["--input-format", "stream-json"])
             stdin_text = json.dumps({"event": "user", "message": {"content": prompt_str}}, ensure_ascii=False) + "\n"
@@ -256,7 +341,7 @@ def build_turn_argv(
             args.extend(["--reasoning-effort", eff])
         if mod:
             args.extend(["--model", mod])
-        if len(prompt_str) > 6000:
+        if len(prompt_str) > (4000 if os.name == "nt" else 6000):
             fd, temp_file = tempfile.mkstemp(prefix="flowops-aider-", suffix=".md")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(prompt_str)
@@ -306,7 +391,7 @@ def build_turn_argv(
         stdin_text = prompt_str
 
     elif hid == "grok":
-        if len(prompt_str) > 6000:
+        if len(prompt_str) > (4000 if os.name == "nt" else 6000):
             fd, temp_file = tempfile.mkstemp(prefix="flowops-grok-", suffix=".md")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(prompt_str)
@@ -353,6 +438,7 @@ class _TurnParserState:
         on_thought_delta: Callable[[str, str], None] | None = None,
         on_tool_update: Callable[[str, str, str, str, str], None] | None = None,
         on_usage: Callable[[dict[str, Any]], None] | None = None,
+        on_init: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.harness_id = str(harness_id or "").strip().lower()
         self.on_session_id = on_session_id
@@ -360,10 +446,13 @@ class _TurnParserState:
         self.on_thought_delta = on_thought_delta
         self.on_tool_update = on_tool_update
         self.on_usage = on_usage
+        self.on_init = on_init
 
         self.session_id = ""
         self.error_text = ""
         self.usage: dict[str, Any] = {}
+        self.applied_permission_mode = ""
+        self.init_meta: dict[str, Any] = {}
         self.saw_json = False
         self.had_text = False
         self.emitted_text_len: dict[str, int] = {}
@@ -506,6 +595,21 @@ class _TurnParserState:
         if obj.get("session_id"):
             self._set_session(str(obj.get("session_id") or ""))
         etype = str(obj.get("type") or "")
+        if etype == "system" and str(obj.get("subtype") or "") == "init":
+            pm = str(obj.get("permissionMode") or "").strip()
+            meta: dict[str, Any] = {}
+            if pm:
+                self.applied_permission_mode = pm
+                meta["appliedPermissionMode"] = pm
+            if obj.get("claude_code_version"):
+                meta["cliVersion"] = str(obj["claude_code_version"])[:40]
+            if isinstance(obj.get("sandbox_enabled"), bool):
+                meta["sandboxEnabled"] = obj["sandbox_enabled"]
+            if meta:
+                self.init_meta.update(meta)
+                if self.on_init:
+                    self.on_init(dict(self.init_meta))
+            return
         if etype == "stream_event":
             ev = obj.get("event")
             if not isinstance(ev, dict):
@@ -865,46 +969,18 @@ class CliTurnRunner:
             self._cancelled = True
             proc = self._proc
         if proc and proc.poll() is None:
-            if os.name == "nt":
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                def _force_kill() -> None:
-                    time.sleep(0.9)
-                    if proc.poll() is None:
-                        try:
-                            subprocess.run(
-                                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                                stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                creationflags=_CREATE_NO_WINDOW,
-                                timeout=5,
-                            )
-                        except Exception:
-                            pass
-                threading.Thread(target=_force_kill, daemon=True).start()
-            else:
-                import signal
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except (ProcessLookupError, OSError):
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                def _force_kill_posix() -> None:
-                    time.sleep(0.9)
-                    if proc.poll() is None:
-                        try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                        except (ProcessLookupError, OSError):
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
-                threading.Thread(target=_force_kill_posix, daemon=True).start()
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            pid = proc.pid
+
+            def _force_kill() -> None:
+                time.sleep(0.6)
+                if proc.poll() is None:
+                    kill_process_tree(pid)
+
+            threading.Thread(target=_force_kill, daemon=True).start()
 
     def run_turn(
         self,
@@ -922,6 +998,7 @@ class CliTurnRunner:
         on_thought_delta: Callable[[str, str], None] | None = None,
         on_tool_update: Callable[[str, str, str, str, str], None] | None = None,
         on_usage: Callable[[dict[str, Any]], None] | None = None,
+        on_init: Callable[[dict[str, Any]], None] | None = None,
         on_stderr: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -936,8 +1013,22 @@ class CliTurnRunner:
         )
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_PAGER"] = "cat"
+        env["PAGER"] = "cat"
+        env["LESS"] = "-FRX"
+        env["GCM_INTERACTIVE"] = "never"
         env["NO_COLOR"] = "1"
         env.setdefault("CI", "1")
+        env.setdefault("TERM", "dumb")
+        if str(harness_id or "").strip().lower() == "deepseek-harness":
+            p = str(permission_mode or "default").strip().lower()
+            if p in ("plan", "read-only"):
+                env["DSH_PERMISSION_MODE"] = "read-only"
+            elif p in ("bypass", "dangerous", "bypasspermissions", "danger-full-access", "yolo", "yes"):
+                env["DSH_PERMISSION_MODE"] = "danger-full-access"
+            else:
+                env["DSH_PERMISSION_MODE"] = "workspace-write"
 
         stderr_lines: list[str] = []
         parser = _TurnParserState(
@@ -947,44 +1038,51 @@ class CliTurnRunner:
             on_thought_delta=on_thought_delta,
             on_tool_update=on_tool_update,
             on_usage=on_usage,
+            on_init=on_init,
         )
         try:
-            popen_kwargs: dict[str, Any] = {
-                "cwd": cwd,
-                "env": env,
-                "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-                "stdout": subprocess.PIPE,
-                "stderr": subprocess.PIPE,
-            }
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
-            else:
-                popen_kwargs["start_new_session"] = True
-            proc = subprocess.Popen(argv, **popen_kwargs)
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=_CREATE_NO_WINDOW,
+            )
             with self._lock:
                 self._proc = proc
                 already_cancelled = self._cancelled or (cancel_event is not None and cancel_event.is_set())
             if already_cancelled:
                 self.cancel()
 
+            stdin_thread: threading.Thread | None = None
             if stdin_text is not None and proc.stdin is not None:
-                try:
-                    proc.stdin.write(stdin_text.encode("utf-8"))
-                    proc.stdin.flush()
-                except OSError:
-                    pass
-                finally:
+                def _write_stdin() -> None:
+                    assert proc.stdin is not None
                     try:
-                        proc.stdin.close()
+                        proc.stdin.write(stdin_text.encode("utf-8"))
+                        proc.stdin.flush()
                     except OSError:
                         pass
+                    finally:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+
+                stdin_thread = threading.Thread(target=_write_stdin, name="cli-turn-stdin", daemon=True)
+                stdin_thread.start()
 
             def _read_stderr() -> None:
                 assert proc.stderr is not None
                 dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
                 buf = ""
                 while True:
-                    chunk = proc.stderr.read(4096)
+                    try:
+                        chunk = proc.stderr.read1(4096)  # type: ignore[attr-defined]
+                    except AttributeError:
+                        chunk = proc.stderr.read(4096)
                     if not chunk:
                         break
                     buf += dec.decode(chunk)
@@ -1004,11 +1102,13 @@ class CliTurnRunner:
             err_thread = threading.Thread(target=_read_stderr, daemon=True)
             err_thread.start()
 
+            turn_done = threading.Event()
             if cancel_event is not None:
                 def _watch_cancel() -> None:
-                    while proc.poll() is None:
+                    while not turn_done.is_set() and proc.poll() is None:
                         if cancel_event.wait(0.15):
-                            self.cancel()
+                            if not turn_done.is_set():
+                                self.cancel()
                             return
                 threading.Thread(target=_watch_cancel, daemon=True).start()
 
@@ -1031,6 +1131,9 @@ class CliTurnRunner:
                 parser.feed_line(rem)
 
             rc = proc.wait()
+            turn_done.set()
+            if stdin_thread is not None:
+                stdin_thread.join(timeout=1.0)
             err_thread.join(timeout=2.0)
 
             with self._lock:
@@ -1041,6 +1144,7 @@ class CliTurnRunner:
                     "sessionId": parser.session_id or session_id,
                     "stopReason": "cancelled",
                     "usage": parser.usage,
+                    "appliedPermissionMode": parser.applied_permission_mode,
                     "error": "",
                 }
             if parser.error_text:
@@ -1048,6 +1152,7 @@ class CliTurnRunner:
                     "sessionId": parser.session_id or session_id,
                     "stopReason": "error",
                     "usage": parser.usage,
+                    "appliedPermissionMode": parser.applied_permission_mode,
                     "error": parser.error_text,
                 }
             if rc != 0 and not parser.had_text:
@@ -1056,17 +1161,38 @@ class CliTurnRunner:
                     "sessionId": parser.session_id or session_id,
                     "stopReason": "error",
                     "usage": parser.usage,
+                    "appliedPermissionMode": parser.applied_permission_mode,
                     "error": err_msg[:1400],
                 }
             return {
                 "sessionId": parser.session_id or session_id,
                 "stopReason": "end_turn",
                 "usage": parser.usage,
+                "appliedPermissionMode": parser.applied_permission_mode,
                 "error": "",
             }
         finally:
+            try:
+                turn_done.set()
+            except Exception:
+                pass
             with self._lock:
+                proc_ref = self._proc
                 self._proc = None
+            if proc_ref is not None:
+                if proc_ref.poll() is None:
+                    try:
+                        proc_ref.terminate()
+                        proc_ref.wait(timeout=0.5)
+                    except Exception:
+                        kill_process_tree(proc_ref.pid)
+                for stream_name in ("stdin", "stdout", "stderr"):
+                    try:
+                        s = getattr(proc_ref, stream_name, None)
+                        if s:
+                            s.close()
+                    except Exception:
+                        pass
             if temp_file:
                 try:
                     os.remove(temp_file)

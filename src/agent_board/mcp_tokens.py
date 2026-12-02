@@ -1,8 +1,9 @@
-"""Scoped MCP bearer token store for ScopeBaton Gateway.
+"""Scoped MCP bearer token store for AllHarness Gateway.
 
 Tokens are stored as SHA-256 hashes in ``<board_dir>/mcp-tokens.json`` with
 private file permissions via ``security.write_private_text``. Plaintext
-tokens (prefixed with ``sbmcp_``) are returned only once at creation time.
+tokens (prefixed with ``ahmcp_``) are returned only once at creation time.
+Legacy pre-release ``sbmcp_`` tokens remain accepted when already stored.
 """
 from __future__ import annotations
 
@@ -29,12 +30,44 @@ def _hash_token(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
 
+def _norm_projects(projects) -> list[str]:
+    if not projects:
+        return []
+    if isinstance(projects, str):
+        items = [p.strip() for p in projects.replace(",", "\n").splitlines() if p.strip()]
+    elif isinstance(projects, list):
+        items = [str(p or "").strip() for p in projects if str(p or "").strip()]
+    else:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in items:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out[:30]
+
+
+def _is_expired(expires_at: str) -> bool:
+    val = str(expires_at or "").strip()
+    if not val:
+        return False
+    try:
+        ts = time.mktime(time.strptime(val[:19], "%Y-%m-%dT%H:%M:%S"))
+        return time.time() > ts
+    except Exception:
+        return False
+
+
 def _public_record(rec: dict) -> dict:
     return {
         "id": str(rec.get("id") or ""),
         "label": str(rec.get("label") or ""),
         "role": str(rec.get("role") or "viewer"),
         "prefix": str(rec.get("prefix") or ""),
+        "projects": _norm_projects(rec.get("projects")),
+        "allowRemote": bool(rec.get("allowRemote", False)),
+        "expiresAt": str(rec.get("expiresAt") or ""),
         "createdAt": str(rec.get("createdAt") or ""),
         "lastUsedAt": str(rec.get("lastUsedAt") or ""),
         "uses": int(rec.get("uses") or 0),
@@ -83,12 +116,28 @@ class TokenStore:
         security.write_private_text(self.path, payload, encoding="utf-8")
         self._mtime_ns = self._stat_mtime_ns()
 
-    def create(self, label: str, role: str = "viewer") -> tuple[dict, str]:
+    def create(
+        self,
+        label: str,
+        role: str = "viewer",
+        *,
+        projects=None,
+        allow_remote: bool | None = None,
+        expires_days: int = 0,
+    ) -> tuple[dict, str]:
         role_norm = str(role or "").strip().lower()
         if role_norm not in VALID_ROLES:
             raise ValueError(f"role must be one of {VALID_ROLES}")
         clean_label = str(label or "").strip()[:MAX_LABEL_LEN] or f"mcp-{role_norm}"
-        plaintext = "sbmcp_" + secrets.token_urlsafe(32)
+        proj_list = _norm_projects(projects)
+        remote_flag = (role_norm == "viewer") if allow_remote is None else bool(allow_remote)
+        days = max(0, min(int(expires_days or 0), 3650))
+        expires_at = (
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + days * 86400))
+            if days > 0
+            else ""
+        )
+        plaintext = "ahmcp_" + secrets.token_urlsafe(32)
         digest = _hash_token(plaintext)
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
         with self._lock:
@@ -102,6 +151,9 @@ class TokenStore:
                 "id": tid,
                 "label": clean_label,
                 "role": role_norm,
+                "projects": proj_list,
+                "allowRemote": remote_flag,
+                "expiresAt": expires_at,
                 "hash": digest,
                 "prefix": plaintext[:12],
                 "createdAt": now_iso,
@@ -126,13 +178,50 @@ class TokenStore:
             self._save_locked()
             return True
 
+    def update(
+        self,
+        token_id: str,
+        *,
+        label: str | None = None,
+        role: str | None = None,
+        projects=None,
+        allow_remote: bool | None = None,
+    ) -> dict | None:
+        tid = str(token_id or "").strip()
+        if not tid:
+            return None
+        with self._lock:
+            self._load_locked()
+            target: dict | None = None
+            for rec in self._tokens:
+                if str(rec.get("id") or "") == tid:
+                    target = rec
+                    break
+            if target is None:
+                return None
+            if label is not None:
+                clean = str(label or "").strip()[:MAX_LABEL_LEN]
+                if clean:
+                    target["label"] = clean
+            if role is not None:
+                role_norm = str(role or "").strip().lower()
+                if role_norm not in VALID_ROLES:
+                    raise ValueError(f"role must be one of {VALID_ROLES}")
+                target["role"] = role_norm
+            if projects is not None:
+                target["projects"] = _norm_projects(projects)
+            if allow_remote is not None:
+                target["allowRemote"] = bool(allow_remote)
+            self._save_locked()
+            return _public_record(target)
+
     def list(self) -> list[dict]:
         with self._lock:
             self._load_locked()
             return [_public_record(r) for r in self._tokens]
 
     def match(self, token: str) -> dict | None:
-        if not isinstance(token, str) or not token.startswith("sbmcp_"):
+        if not isinstance(token, str) or not token.startswith(("ahmcp_", "sbmcp_")):
             return None
         candidate_hash = _hash_token(token)
         now = time.monotonic()
@@ -146,6 +235,8 @@ class TokenStore:
                     matched = rec
                     break
             if matched is None:
+                return None
+            if _is_expired(str(matched.get("expiresAt") or "")):
                 return None
             matched["uses"] = int(matched.get("uses") or 0) + 1
             matched["lastUsedAt"] = now_iso

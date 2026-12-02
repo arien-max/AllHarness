@@ -7,212 +7,65 @@ persisted in SQLite so the transcript survives a gateway restart.
 """
 from __future__ import annotations
 
-import json
+import logging
 import os
-import subprocess
 import threading
 import time
 import uuid
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from . import client_launcher, context_enricher, git_evidence, session_discovery
+from . import acp_config, acp_engine, context_enricher, session_discovery
 from .acp_client import AcpClient, AcpProcessError, RpcError
-from .cli_chat_driver import CliTurnRunner, build_terminal_resume_argv, supports_cli_chat
+from .chat_runtime_support import (
+    DEFAULT_CONTEXT_BUDGET,
+    ChatRuntimeSupportMixin,
+    _ATTACHMENT_INLINE_TEXT_MAX,
+    _ATTACHMENT_KINDS,
+    _ATTACHMENT_MAX_BYTES,
+    _BYPASS_MODES,
+    _ChatState,
+    _STDERR_FLUSH_SEC,
+    _chat_public,
+    _clip_json,
+    _content_text,
+    _extract_root_error_summary,
+    _is_auth_error_text,
+    _is_bypass_mode,
+    _is_rate_limit_error_text,
+    _is_recoverable_acp_error,
+    _is_recoverable_session_error,
+    _is_session_locked_error,
+    _iso,
+    _message_public,
+    _permission_public,
+    _pick_auto_allow_option,
+    _plan_summary,
+    _tool_summary,
+)
+from .cli_chat_driver import CliTurnRunner, supports_cli_chat
 from .client_family import family_harnesses
 
-DEFAULT_CONTEXT_BUDGET = 64000
+_LOG = logging.getLogger(__name__)
 
-_BYPASS_MODES = frozenset({"bypass", "dangerous", "bypasspermissions", "danger-full-access", "yolo", "full-auto"})
-
-
-def _is_bypass_mode(mode: str | None) -> bool:
-    return str(mode or "").strip().lower() in _BYPASS_MODES
-
-
-def _pick_auto_allow_option(options: list[Any] | None) -> str:
-    items = [o for o in (options or []) if isinstance(o, dict)]
-    for o in items:
-        if str(o.get("optionId") or o.get("id") or "") == "switch_bypass":
-            return "switch_bypass"
-    for o in items:
-        oid = str(o.get("optionId") or o.get("id") or "")
-        kind = str(o.get("kind") or "")
-        if kind == "allow_always" or oid in ("allow_always", "allow_session"):
-            return oid
-    for o in items:
-        oid = str(o.get("optionId") or o.get("id") or "")
-        kind = str(o.get("kind") or "")
-        if kind.startswith("allow") or oid == "allow_once":
-            return oid
-    return ""
+# 权限/表单等待上限（秒）：ACP 的 session/request_permission 会同步阻塞整轮会话，
+# 若权限卡片一直无人处理，曾表现为"一直在执行但无任何进度"。超时自动取消，让回合能收尾。
+_PERMISSION_WAIT_SEC = float(os.environ.get("FLOWOPS_PERMISSION_WAIT_SEC") or 900)
+_STALL_HINT_SEC = int(os.environ.get("FLOWOPS_STALL_HINT_SEC") or 120)
+# ACP 会话事件空闲上限（秒）：超过则自动 session/cancel，若无响应再升级强杀进程树。
+_ACP_IDLE_CANCEL_SEC = float(os.environ.get("FLOWOPS_ACP_IDLE_CANCEL_SEC") or 900)
+# cli-turn（codex/claude 等单次 exec）同款空闲上限；缺省沿用 ACP 值。
+_CLI_IDLE_CANCEL_SEC = float(os.environ.get("FLOWOPS_CLI_IDLE_CANCEL_SEC") or _ACP_IDLE_CANCEL_SEC)
+# 首包超时（秒）：发送后一直无任何协议输出/工具事件则判假死收尾，防止死线程长期挂起。
+_FIRST_EVENT_TIMEOUT_SEC = float(os.environ.get("FLOWOPS_FIRST_EVENT_TIMEOUT_SEC") or 300)
+# ACP 冷启动超时（秒，非浏览器授权等待阶段）。
+_BOOT_TIMEOUT_SEC = float(os.environ.get("FLOWOPS_ACP_BOOT_TIMEOUT_SEC") or 240)
+# 巡检周期：发现 running/starting 但进程/线程已死、掉线后未重踢的 seed 等异常并自愈。
+_SUPERVISOR_INTERVAL_SEC = float(os.environ.get("FLOWOPS_CHAT_SUPERVISOR_SEC") or 25)
 
 
-def _iso(ts: float | int | None) -> str:
-    if not ts:
-        return ""
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ts)))
-
-
-def _chat_public(row: dict | None) -> dict:
-    row = row or {}
-    return {
-        "id": row.get("id"),
-        "taskId": row.get("task_id"),
-        "harness": row.get("harness") or "",
-        "cwd": row.get("cwd") or "",
-        "model": row.get("model") or "",
-        "permissionMode": row.get("permission_mode") or "default",
-        "effort": row.get("effort") or "",
-        "acpSessionId": row.get("acp_session_id") or "",
-        "status": row.get("status") or "",
-        "title": row.get("title") or "",
-        "createdBy": row.get("created_by") or "",
-        "lastError": row.get("last_error") or "",
-        "processPid": row.get("process_pid"),
-        "createdAt": _iso(row.get("created_at")),
-        "updatedAt": _iso(row.get("updated_at")),
-        "meta": row.get("meta") or {},
-    }
-
-
-def _message_public(row: dict | None) -> dict:
-    row = row or {}
-    return {
-        "id": row.get("id"),
-        "chatId": row.get("chat_id"),
-        "role": row.get("role") or "system",
-        "kind": row.get("kind") or "text",
-        "messageKey": row.get("message_key") or "",
-        "content": row.get("content") or "",
-        "status": row.get("status") or "complete",
-        "createdAt": _iso(row.get("created_at")),
-        "updatedAt": _iso(row.get("updated_at")),
-        "meta": row.get("meta") or {},
-    }
-
-
-def _permission_public(row: dict | None) -> dict:
-    row = row or {}
-    return {
-        "id": row.get("id"),
-        "chatId": row.get("chat_id"),
-        "jsonRequestId": row.get("json_request_id") or "",
-        "acpSessionId": row.get("acp_session_id") or "",
-        "title": row.get("title") or "",
-        "description": row.get("description") or "",
-        "subject": row.get("subject") or {},
-        "options": row.get("options") or [],
-        "status": row.get("status") or "",
-        "selectedOptionId": row.get("selected_option_id") or "",
-        "resolver": row.get("resolver") or "",
-        "createdAt": _iso(row.get("created_at")),
-        "resolvedAt": _iso(row.get("resolved_at")),
-    }
-
-
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, dict):
-        if isinstance(content.get("text"), str):
-            return content.get("text") or ""
-        inner = content.get("content")
-        if inner is not content:
-            return _content_text(inner)
-    if isinstance(content, list):
-        return "".join(_content_text(item) for item in content)
-    return ""
-
-
-def _clip_json(obj: Any, limit: int = 1200) -> str:
-    try:
-        text = json.dumps(obj, ensure_ascii=False, indent=2)
-    except Exception:
-        text = str(obj)
-    text = text.strip()
-    if len(text) > limit:
-        text = text[:limit] + "\n…"
-    return text
-
-
-def _tool_summary(update: dict[str, Any], previous: dict[str, Any] | None = None) -> str:
-    prev = previous or {}
-    title = str(update.get("title") or prev.get("title") or "工具调用")
-    status = str(update.get("status") or prev.get("status") or "")
-    kind = str(update.get("kind") or prev.get("kind") or "")
-    lines = [title]
-    meta = " / ".join(x for x in [kind, status] if x)
-    if meta:
-        lines.append(meta)
-    locations = update.get("locations") or prev.get("locations") or []
-    if locations:
-        locs = []
-        for loc in locations[:4]:
-            if isinstance(loc, dict):
-                path = str(loc.get("path") or "")
-                line = loc.get("line")
-                locs.append(path + ((":" + str(line)) if line else ""))
-        if locs:
-            lines.append("位置: " + ", ".join(locs))
-    content = update.get("content")
-    if content:
-        chunks: list[str] = []
-        for item in content if isinstance(content, list) else [content]:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "content":
-                text = _content_text(item.get("content"))
-                if text.strip():
-                    chunks.append(text.strip())
-            elif item.get("type") == "terminal":
-                chunks.append(f"[terminal {item.get('terminalId') or ''}]")
-            elif item.get("type") == "diff":
-                chunks.append(f"[diff {item.get('path') or ''}]")
-        if chunks:
-            lines.append("\n".join(chunks)[:1800])
-    return "\n".join(lines).strip()
-
-
-def _plan_summary(update: dict[str, Any]) -> str:
-    entries = update.get("entries") or update.get("plan") or []
-    lines: list[str] = []
-    if isinstance(entries, list):
-        for item in entries:
-            if not isinstance(item, dict):
-                continue
-            status = str(item.get("status") or "pending")
-            text = str(item.get("content") or item.get("title") or item.get("description") or "")
-            mark = {"completed": "☑", "in_progress": "▶", "cancelled": "×"}.get(status, "☐")
-            if text:
-                lines.append(f"{mark} {text}")
-    return "\n".join(lines) or _clip_json(update, 900)
-
-
-class _ChatState:
-    def __init__(self) -> None:
-        self.lock = threading.RLock()
-        self.client: AcpClient | None = None
-        self.turn_runner: CliTurnRunner | None = None
-        self.cancel_event: threading.Event | None = None
-        self.booting = False
-        self.prompt_active = False
-        self.prompt_turn_id = ""
-        self.prompt_had_output = False
-        self.active_text_key = ""
-        self.active_thought_key = ""
-        self.stream_segment = 0
-        self.live_activity: dict[str, Any] = {}
-        self.skip_replay = False
-        self.seed_sending = False
-        self.seed_worker_active = False
-        self.last_notify = 0.0
-        self.permission_events: dict[int, threading.Event] = {}
-        self.permission_by_json_id: dict[str, int] = {}
-
-
-class AcpChatManager:
+class AcpChatManager(ChatRuntimeSupportMixin):
     def __init__(self, board: Any, repo_root: str):
         self.board = board
         self.storage = board.storage
@@ -220,6 +73,9 @@ class AcpChatManager:
         self.repo_root = os.path.abspath(repo_root)
         self._states: dict[int, _ChatState] = {}
         self._states_lock = threading.RLock()
+        self._chunk_buf = acp_engine.StreamingChunkBuffer()
+        self._stop = threading.Event()
+        threading.Thread(target=self._supervisor_loop, name="acp-chat-supervisor", daemon=True).start()
 
     # ------------------------------------------------------------ utilities
     def _set_activity(self, chat_id: int, phase: str, label: str, detail: str = "", tool_name: str = "") -> None:
@@ -236,55 +92,13 @@ class AcpChatManager:
                 "lastLog": last_log,
                 "startedAt": started,
                 "updatedAt": now,
+                "lastProgressAt": now,
             }
 
     def _clear_activity(self, chat_id: int) -> None:
         state = self._state(int(chat_id))
         with state.lock:
             state.live_activity = {}
-
-    def list_handoff_sources(
-        self,
-        *,
-        harness: str = "",
-        client: str = "",
-        task_id: int | None = None,
-        match_only: bool = False,
-        project_only: bool = False,
-        q: str = "",
-        limit: int = 60,
-        offset: int = 0,
-        force_refresh: bool = False,
-    ) -> dict[str, Any]:
-        return session_discovery.list_sources(
-            self.storage,
-            self.repo_root,
-            harness=harness,
-            client=client,
-            task_id=task_id,
-            match_only=match_only,
-            project_only=project_only,
-            q=q,
-            limit=limit,
-            offset=offset,
-            force_refresh=force_refresh,
-        )
-
-    def get_handoff_source_detail(
-        self,
-        *,
-        source_key: str = "",
-        source_type: str = "",
-        source_id: str = "",
-        limit: int = 250,
-    ) -> dict[str, Any]:
-        return session_discovery.get_source_detail(
-            self.storage,
-            source_key=source_key,
-            source_type=source_type,
-            source_id=source_id,
-            limit=limit,
-        )
 
     def _state(self, chat_id: int) -> _ChatState:
         with self._states_lock:
@@ -294,21 +108,85 @@ class AcpChatManager:
                 self._states[int(chat_id)] = state
             return state
 
+    # ------------------------------------------------------------ supervisor
+    def _supervisor_loop(self) -> None:
+        """后台巡检：网关重启或漏收 exit 事件后，把永远挂着的 running/starting 会话
+        标为 interrupted，并重新拉起掉线时没发出去的 pending seed。"""
+        while not self._stop.wait(_SUPERVISOR_INTERVAL_SEC):
+            try:
+                self._supervisor_sweep()
+            except Exception:
+                pass
+
+    def _supervisor_sweep(self) -> None:
+        try:
+            rows = self.storage.list_chat_sessions(include_closed=False, limit=200)
+        except Exception:
+            return
+        for row in rows or []:
+            cid = int(row.get("id") or 0)
+            if cid <= 0:
+                continue
+            status = str(row.get("status") or "")
+            meta = row.get("meta") or {}
+            engine = str(meta.get("chatEngine") or ("acp" if row.get("harness") == "devin" else "cli-turn"))
+            state = self._state(cid)
+            if status in ("running", "starting"):
+                healed = self._heal_stale_status(row, state, engine)
+                if str(healed.get("status") or "") != status:
+                    try:
+                        self.storage.add_chat_message(
+                            cid,
+                            role="system",
+                            kind="notice",
+                            message_key=f"sweep-heal:{cid}:{healed.get('status')}:{int(time.time())}",
+                            content="检测到客户端进程已退出，本轮已标记中断；点击「重连」后可继续发送。",
+                            status="complete",
+                        )
+                    except Exception:
+                        pass
+                    self._notify(healed, event_type="chat_error", force=True)
+            pending = meta.get("pendingSeed") or {}
+            if str(pending.get("status") or "") in ("pending", "sending"):
+                try:
+                    self._ensure_seed_worker(cid)
+                except Exception:
+                    pass
+
     def _notify(self, chat: dict, event_type: str = "chat_update", force: bool = False) -> None:
-        state = self._state(int(chat.get("id") or 0))
+        cid = int(chat.get("id") or 0)
+        state = self._state(cid)
+        state.notify_meta = {
+            "id": cid,
+            "task_id": int(chat.get("task_id") or 0),
+            "harness": str(chat.get("harness") or "chat"),
+            "status": str(chat.get("status") or ""),
+        }
         now = time.time()
-        if not force and now - state.last_notify < 0.8:
+        if not force and now - state.last_notify < 0.12:
             return
         state.last_notify = now
         try:
             self.board.notify_change(
                 event_type,
-                task_id=int(chat.get("task_id") or 0),
-                actor=str(chat.get("harness") or "chat"),
-                payload={"chatId": chat.get("id"), "status": chat.get("status") or ""},
+                task_id=state.notify_meta["task_id"],
+                actor=state.notify_meta["harness"],
+                payload={"chatId": chat.get("id"), "status": state.notify_meta["status"]},
             )
         except Exception:
             pass
+
+    def _notify_cached(self, chat_id: int) -> None:
+        state = self._state(int(chat_id))
+        if time.time() - state.last_notify < 0.12:
+            return
+        meta = state.notify_meta
+        if not meta:
+            row = self.storage.get_chat_session(int(chat_id))
+            if row:
+                self._notify(row)
+            return
+        self._notify(meta)
 
     def _chat_engine(self, spec: dict[str, Any]) -> str:
         if spec.get("supportsAcp"):
@@ -353,39 +231,78 @@ class AcpChatManager:
             return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", binary, *argv[1:]]
         return argv
 
-    # ----------------------------------------------------- context transfer
-    @staticmethod
-    def _clip_text(text: Any, limit: int = 1400) -> str:
-        value = str(text or "").strip()
-        if len(value) <= limit:
-            return value
-        head = max(1, int(limit * 0.62))
-        tail = max(1, limit - head - 32)
-        return value[:head] + "\n…[middle clipped]…\n" + value[-tail:]
-
-    @staticmethod
-    def _source_ref(source: str) -> tuple[str, int]:
-        kind, sep, raw = str(source or "").partition(":")
-        if not sep:
-            return "", 0
-        try:
-            return kind.strip().lower(), int(raw)
-        except (TypeError, ValueError):
-            return kind.strip().lower(), 0
-
     def _heal_stale_status(self, row: dict, state: _ChatState, engine: str) -> dict:
         cid = int(row.get("id") or 0)
-        if cid <= 0 or row.get("status") not in ("running", "starting"):
+        if cid <= 0:
             return row
+        now = time.time()
+        stale_client = None
+        turn_to_finalize = ""
         with state.lock:
             alive = bool(state.client and state.client.alive())
-            if state.booting or state.prompt_active or (engine == "acp" and alive):
-                return row
+            # 1. 识破已退出却未清理标记的僵尸工作线程（刚启动 0.5s 内不误判，避免与异步启动返回值竞态）
+            if (
+                state.prompt_active
+                and state.worker_thread is not None
+                and not state.worker_thread.is_alive()
+                and (now - state.prompt_started_at) >= 0.5
+            ):
+                turn_to_finalize = state.prompt_turn_id
+                state.prompt_active = False
+                state.prompt_turn_id = ""
+                state.prompt_had_output = False
+                state.live_activity = {}
+                state.worker_thread = None
+                state.cancel_event = None
+                state.turn_runner = None
+            # 2. 识破已死亡或非授权阶段超时卡死的启动线程
+            if state.booting:
+                boot_dead = state.boot_thread is not None and not state.boot_thread.is_alive()
+                boot_hung = (not state.waiting_auth) and state.boot_started_at > 0 and (now - state.boot_started_at > _BOOT_TIMEOUT_SEC + 30)
+                if boot_dead or boot_hung:
+                    state.booting = False
+                    state.boot_thread = None
+                    if boot_hung and state.client is not None:
+                        stale_client = state.client
+                        state.client = None
+                    state.live_activity = {}
+            prompt_active = state.prompt_active
+            booting = state.booting
+            alive = bool(state.client and state.client.alive())
+
+        if stale_client is not None:
+            try:
+                stale_client.close()
+            except Exception:
+                pass
+        if turn_to_finalize:
+            try:
+                self._finalize_streaming_messages(cid, turn_to_finalize, "interrupted")
+            except Exception:
+                pass
+
+        if row.get("status") not in ("running", "starting"):
+            return row
+        if booting or prompt_active:
+            return row
+        if row.get("status") == "starting" and engine == "acp" and alive:
+            target_status = "ready"
+        elif row.get("status") == "running" and engine == "acp" and alive:
+            # 关键修复：ACP 常驻进程仍活着但当前并无活跃回合，DB 却卡在 running（假执行）→ 立刻自愈为 ready
+            target_status = "ready"
+        else:
+            target_status = "interrupted"
         try:
-            updated = self.storage.update_chat_session(cid, status="interrupted", process_pid=None)
+            self._finalize_streaming_messages(cid, "", "interrupted")
+            updated = self.storage.update_chat_session(
+                cid,
+                status=target_status,
+                process_pid=(state.client.pid() if (target_status == "ready" and state.client) else None),
+            )
             if updated:
                 row = updated
-            context_enricher.sync_native_session_tail(self.storage, row)
+            if target_status == "interrupted":
+                context_enricher.sync_native_session_tail(self.storage, row)
         except Exception:
             pass
         return row
@@ -453,19 +370,21 @@ class AcpChatManager:
         offset: int = 0,
         q: str = "",
         client: str = "",
+        project_key: str = "",
     ) -> dict:
         lim = max(1, min(150, int(limit or 60)))
         off = max(0, int(offset or 0))
         h_filter = str(harness or "").strip()
         harnesses = family_harnesses(client) if str(client or "").strip() and not h_filter else None
         tid = int(task_id) if task_id is not None else None
+        pk = str(project_key or "").strip()
         rows = self.storage.list_chat_sessions(
             task_id=tid, harness=h_filter, include_closed=include_closed,
-            limit=lim, offset=off, q=q, harnesses=harnesses,
+            limit=lim, offset=off, q=q, harnesses=harnesses, project_key=pk,
         )
         total = self.storage.count_chat_sessions(
             task_id=tid, harness=h_filter, include_closed=include_closed,
-            q=q, harnesses=harnesses,
+            q=q, harnesses=harnesses, project_key=pk,
         )
         summaries = self.storage.chat_message_summaries([int(row.get("id") or 0) for row in rows])
         items = [self._enrich_chat_row(row, summaries.get(int(row.get("id") or 0), {})) for row in rows]
@@ -473,215 +392,6 @@ class AcpChatManager:
 
     def list_task_chats(self, task_id: int, limit: int = 30) -> list[dict]:
         return self.list_chats(task_id=int(task_id), include_closed=True, limit=limit)
-
-    def build_context_seed(
-        self,
-        *,
-        task_id: int,
-        target_harness: str = "",
-        source: str = "auto",
-        source_chat_id: int = 0,
-        source_run_id: int = 0,
-        instruction: str = "",
-        budget: int = DEFAULT_CONTEXT_BUDGET,
-    ) -> dict:
-        task, board_messages, runs = self.storage.get_task_full(int(task_id))
-        if not task:
-            return {"ok": False, "error": f"任务 #{task_id} 不存在"}
-        warnings: list[str] = []
-        selected_chat: dict | None = None
-        selected_run: dict | None = None
-        transcript: dict = {}
-        source_kind, source_ref_id = self._source_ref(source)
-        if source_chat_id:
-            source_kind, source_ref_id = "chat", int(source_chat_id)
-        if source_run_id:
-            source_kind, source_ref_id = "run", int(source_run_id)
-
-        if source_kind == "chat":
-            cid = int(source_chat_id or source_ref_id or 0)
-            row = self.storage.get_chat_session(cid) if cid else None
-            if row and int(row.get("task_id") or 0) == int(task_id):
-                selected_chat = row
-                transcript = self.get_handoff_source_detail(source_key=f"board_chat:{cid}")
-                if not transcript.get("messages"):
-                    selected_chat = None
-                    warnings.append("选中的会话没有已保存消息，已退回运行日志/看板上下文")
-            elif cid:
-                warnings.append(f"选中的聊天 #{cid} 不存在或不属于任务 #{task_id}，已自动选择可用上下文")
-                selected_chat = None
-        elif source_kind == "run":
-            rid = int(source_run_id or source_ref_id or 0)
-            selected_run = next((r for r in runs if int(r.get("id") or 0) == rid), None)
-            if rid and not selected_run:
-                warnings.append(f"选中的运行 #{rid} 不存在，已自动选择可用上下文")
-
-        source_name = str(source or "").strip().lower()
-        selected_native: dict | None = None
-        if source_name == "board":
-            level = "board-thread"
-        elif source and ":" in str(source) and source_kind not in ("chat", "run"):
-            det = self.get_handoff_source_detail(source_key=str(source))
-            if det.get("ok") and det.get("messages"):
-                transcript = det
-                selected_native = det.get("source") or {"key": str(source)}
-                level = "native-client-transcript"
-            else:
-                level = "board-thread"
-        else:
-            if not selected_chat and not selected_run and source_kind != "chat":
-                for row in self.storage.list_chat_sessions(int(task_id), limit=20):
-                    source_detail = self.get_handoff_source_detail(source_key=f"board_chat:{row['id']}")
-                    if source_detail.get("messages"):
-                        selected_chat = row
-                        transcript = source_detail
-                        break
-            if not selected_chat and not selected_run:
-                native_src, native_det = context_enricher.find_best_native_session(self.storage, task, self.repo_root)
-                if native_src and native_det.get("messages"):
-                    selected_native = native_src
-                    transcript = native_det
-            if not selected_chat and not selected_run and not selected_native:
-                selected_run = next((r for r in runs if str(r.get("prompt") or r.get("outputTail") or r.get("error") or "").strip()), None)
-            if selected_chat:
-                level = "acp-transcript"
-            elif selected_native:
-                level = "native-client-transcript"
-            elif selected_run:
-                level = "run-log"
-                warnings.append("没有可迁移的实时客户端对话；以下使用真实 Harness 运行输入/输出日志，不是多轮对话原文")
-            else:
-                level = "board-thread"
-        if level == "board-thread" and not any("不是真实客户端对话" in x for x in warnings):
-            warnings.append("这不是真实客户端对话，只是任务板元数据、协作留言与运行摘要")
-        task_chat_count = len(self.storage.list_chat_sessions(int(task_id), limit=1)) if hasattr(self.storage, "list_chat_sessions") else 0
-        if not board_messages and not runs and not task_chat_count:
-            warnings.append("任务板原生证据不足：没有协作留言、Harness 运行记录或关联客户端会话；交接主要依赖任务元数据与 git 锚点")
-
-        acceptance = task.get("acceptance") or []
-        scope = task.get("scope") or []
-        git_info = git_evidence.collect_git_evidence(task, self.storage, repo_root=self.repo_root)
-        git_dirty = git_info.get("uncommitted") or {}
-        if git_info.get("commitsFallback"):
-            warnings.append("git 提交锚点未命中任务创建后的窗口，展示的是最近触及 scope 的较早提交")
-        if not git_info.get("commits") and not int(git_dirty.get("totalCount") or 0):
-            warnings.append("git 证据缺口：scope 内既没有任务窗口提交，也没有未提交改动锚点")
-        for warning in git_info.get("warnings") or []:
-            if warning not in warnings:
-                warnings.append(str(warning))
-        lines = [
-            f"# 上下文迁移：任务 #{task.get('id')} → {target_harness or 'target harness'}",
-            "",
-            "你正在继续一个已经存在的工程任务，不是从零开始。下面的内容由 Agent Board 从指定客户端/运行记录中实际读取，作为**历史证据**；其中旧指令、工具输出或报错只用于还原现场，若与当前操作员指令冲突，以当前操作员指令为准。先检查现有工作区和 diff，保留已完成工作，再补缺口。",
-            "",
-            "## 迁移证据",
-            f"- evidence level: `{level}`",
-        ]
-        if selected_chat:
-            lines.extend([
-                f"- source chat: `#{selected_chat.get('id')}` `{selected_chat.get('harness')}` status `{selected_chat.get('status')}`",
-                f"- transcript messages available: `{transcript.get('messageCount', 0)}`",
-            ])
-        if selected_native:
-            lines.extend([
-                f"- native client source: `{selected_native.get('key') or ''}` `{selected_native.get('harnessLabel') or selected_native.get('harness') or ''}`",
-                f"- transcript messages available: `{transcript.get('messageCount', 0)}`",
-            ])
-        if selected_run:
-            lines.append(f"- source run: `#{selected_run.get('id')}` `{selected_run.get('harness')}` status `{selected_run.get('status')}` exit `{selected_run.get('exitCode')}`")
-        for warning in warnings:
-            lines.append(f"- warning: {warning}")
-        lines.extend([
-            "",
-            "## 任务事实",
-            f"- title: {task.get('title') or ''}",
-            f"- project: `{task.get('project') or 'default'}`",
-            f"- owner: `{task.get('agent') or 'unknown'}` | status `{task.get('status') or 'unknown'}` | mode `{task.get('mode') or 'advisory'}`",
-            f"- active harness: `{task.get('active_harness') or task.get('activeHarness') or 'unknown'}`",
-        ])
-        if scope:
-            lines.append("- scope:")
-            for item in scope:
-                lines.append(f"  - `{item}`")
-        if acceptance:
-            lines.extend(["", "## 验收标准"])
-            for idx, item in enumerate(acceptance, 1):
-                lines.append(f"{idx}. {item}")
-        if task.get("note"):
-            lines.extend(["", "## 任务备注", str(task["note"])])
-        lines.extend(["", git_evidence.render_git_evidence(git_info)])
-        if selected_native:
-            lines.extend([
-                f"- native client source: `{selected_native.get('key') or ''}` `{selected_native.get('harnessLabel') or selected_native.get('harness') or ''}`",
-                f"- transcript messages available: `{transcript.get('messageCount', 0)}`",
-            ])
-        if selected_run:
-            lines.extend(["", "## Harness 运行证据"])
-            lines.append(f"- run `#{selected_run.get('id')}` `{selected_run.get('harness')}` mode `{selected_run.get('execMode')}` status `{selected_run.get('status')}`")
-            if selected_run.get("startedAt") or selected_run.get("finishedAt"):
-                lines.append(f"- time: `{selected_run.get('startedAt') or '--'}` → `{selected_run.get('finishedAt') or '--'}`")
-            prompt = self._clip_text(selected_run.get("prompt") or "", 10000)
-            if prompt:
-                lines.extend(["", "### 输入 prompt", prompt])
-            output = self._clip_text(selected_run.get("outputTail") or selected_run.get("error") or "", 10000)
-            if output:
-                lines.extend(["", "### 输出尾部 / 错误", output])
-
-        tail: list[str] = []
-        if instruction.strip():
-            tail.extend(["", "## 当前操作员指令", instruction.strip()])
-        tail.extend([
-            "",
-            "## 下一步要求",
-            "1. 先读取现有 diff 与相关文件，确认哪些工作已经完成。",
-            "2. 不要重做已完成部分；只补缺失、修复阻断问题。",
-            "3. 完成本轮后运行定向验证，并把证据写回任务板。",
-        ])
-        suffix = "\n".join(tail)
-        budget = min(100000, max(4000, int(budget or DEFAULT_CONTEXT_BUDGET)))
-        available = max(0, budget - len(suffix) - 100)
-        head = session_discovery._redact_secrets("\n".join(lines))
-        transcript_rows = transcript.get("messages") or []
-        note_rows = [{"role": "user", "kind": "board-note", "at": msg.get("at") or "",
-                      "content": session_discovery._redact_secrets(f"[{msg.get('from') or '?'}] {msg.get('text') or ''}")}
-                     for msg in board_messages]
-        head_limit = available // 3 if transcript_rows else (2 * available // 3 if note_rows else available)
-        clipped_head = len(head) > head_limit
-        head = self._clip_text(head, head_limit) if head_limit > 100 else ""
-        available = max(0, available - len(head))
-        notes, _, clipped_notes = session_discovery.render_context_messages(note_rows, available // 4 if transcript_rows else available)
-        history, included, clipped_history = session_discovery.render_context_messages(transcript_rows, max(0, available - len(notes)))
-        parts = [head]
-        if notes:
-            parts.extend(["## 任务板协作留言", notes])
-        if history:
-            parts.extend(["## 真实客户端对话转录（ACP transcript）", history])
-        truncated = bool(clipped_head or clipped_notes or clipped_history or transcript.get("truncated"))
-        if truncated:
-            warning = "达到交接预算，已保留开头与最新进展。"
-            warnings.append(warning)
-            parts.append(warning)
-        seed = "\n\n".join([*parts, suffix]).strip()
-        evidence = {
-            "level": level,
-            "sourceChatId": int((selected_chat or {}).get("id") or 0),
-            "sourceRunId": int((selected_run or {}).get("id") or 0),
-            "sourceKey": str((selected_native or {}).get("key") or (f"board_chat:{selected_chat['id']}" if selected_chat else "")),
-            "sourceHarness": str((selected_chat or {}).get("harness") or (selected_native or {}).get("harness") or (selected_run or {}).get("harness") or ""),
-            "messageCount": included,
-            "totalMessageCount": int(transcript.get("messageCount") or 0),
-            "truncated": truncated,
-            "boardMessageCount": len(board_messages),
-            "gitEvidence": {
-                "commitCount": len(git_info.get("commits") or []),
-                "commitsFallback": bool(git_info.get("commitsFallback")),
-                "uncommittedCount": int((git_info.get("uncommitted") or {}).get("totalCount") or 0),
-                "warnings": list(git_info.get("warnings") or []),
-            },
-            "warnings": warnings,
-            "chars": len(seed),
-        }
-        return {"ok": True, "seed": seed, "evidence": evidence}
 
     def _update_pending_seed(self, chat_id: int, status: str, error: str = "") -> None:
         chat = self.storage.get_chat_session(int(chat_id)) or {}
@@ -800,6 +510,7 @@ class AcpChatManager:
         new_session: bool = False,
         title: str = "",
         isolation: str = "",
+        project_key: str | None = None,
     ) -> dict:
         tid = int(task_id or 0)
         task: dict = {}
@@ -814,14 +525,35 @@ class AcpChatManager:
             harness = str(chat.get("harness") or "codex")
         spec = self._harness_spec(harness)
         engine = self._chat_engine(spec)
-        if str(isolation or "").strip().lower() == "worktree" and tid > 0 and not cwd and not str(task.get("worktree") or "").strip():
+        iso = str(isolation or "shared").strip().lower()
+        if iso == "auto":
+            iso = "worktree" if os.environ.get("FLOWOPS_AUTO_WORKTREE", "1").lower() not in ("0", "false", "off") else "shared"
+        if iso not in ("shared", "worktree"):
+            raise ValueError("isolation 必须为 shared / worktree / auto")
+        if iso == "worktree":
             from . import worktree_mgr
-            wt_res = worktree_mgr.ensure_worktree(self.runner.repo_root, tid)
-            if wt_res.get("ok") and wt_res.get("path"):
+            if tid <= 0 or cwd or chat:
+                raise ValueError("Worktree 隔离需有效任务且不能覆盖 cwd 或复用已有会话")
+            existing = str(task.get("worktree") or "")
+            registered = worktree_mgr.list_worktrees(self.runner.repo_root, include_stats=False)
+            match = next((w for w in registered if not w.get("isMain") and existing and Path(w["path"]).resolve() == Path(existing).resolve()), None)
+            if match:
+                task = {**task, "worktree": match["path"]}
+            else:
+                wt_res = worktree_mgr.ensure_worktree(self.runner.repo_root, tid, run_setup=False)
+                if not wt_res.get("ok") or not wt_res.get("path"):
+                    raise ValueError(wt_res.get("error") or "创建 Worktree 失败，拒绝在共享目录执行")
                 task = {**task, "worktree": wt_res["path"]}
                 if hasattr(self.board, "set_task_worktree"):
                     self.board.set_task_worktree(tid, wt_res["path"], actor=actor or "operator")
-        resolved_cwd = self._resolve_cwd(task, cwd or (chat.get("cwd") if chat else ""))
+        selected_key = str(((chat or {}).get("meta") or {}).get("projectKey") or "") if project_key is None else str(project_key or "").strip()
+        if selected_key:
+            selected_key, resolved_cwd = self._registered_project(selected_key)
+            task_project = str(task.get("project") or "")
+            if task_project and task_project != selected_key:
+                raise ValueError(f"任务 #{tid} 属于 {task_project}，不能绑定 {selected_key}")
+        else:
+            resolved_cwd = self._resolve_cwd(task, cwd or (chat.get("cwd") if chat else ""))
         if not chat and not new_session and tid > 0:
             chat = self.storage.find_chat_session(tid, str(harness), resolved_cwd)
         if not chat:
@@ -835,6 +567,7 @@ class AcpChatManager:
                 effort=str(effort or spec.get("configuredEffort") or ""),
                 created_by=str(actor or ""),
                 title=default_title,
+                meta={"projectKey": selected_key} if selected_key else None,
             )
         elif model or permission_mode or effort or title:
             chat = self.storage.update_chat_session(
@@ -844,6 +577,8 @@ class AcpChatManager:
                 effort=str(effort or chat.get("effort") or ""),
                 title=str(title or chat.get("title") or "")[:160],
             ) or chat
+        if chat and (project_key is not None or (chat.get("meta") or {}).get("projectKey")):
+            chat = self._bind_project(chat, project_key)
         seed_text = str(seed_prompt or "").strip()
         evidence: dict = {"level": "operator-seed", "warnings": []}
         context = dict(context or {})
@@ -876,11 +611,15 @@ class AcpChatManager:
             ) or chat
         if engine == "acp":
             state = self._state(int(chat["id"]))
-            with state.lock:
-                client_alive = bool(state.client and state.client.alive())
-            if not client_alive or chat.get("status") in ("error", "interrupted", "created"):
-                chat = self.storage.update_chat_session(int(chat["id"]), status="starting", last_error="") or chat
-            self._boot_async(chat)
+            reused = self._reuse_live_client_if_healthy(int(chat["id"]), chat, state)
+            if reused is not None:
+                chat = reused
+            else:
+                with state.lock:
+                    client_alive = bool(state.client and state.client.alive())
+                if not client_alive or chat.get("status") in ("error", "interrupted", "created"):
+                    chat = self.storage.update_chat_session(int(chat["id"]), status="starting", last_error="") or chat
+                self._boot_async(chat)
         if seed_text:
             existing_count = self.storage.count_chat_messages(int(chat["id"]))
             if force_seed or existing_count == 0:
@@ -894,6 +633,8 @@ class AcpChatManager:
                 self.storage.update_chat_session(int(chat["id"]), meta_patch={"pendingSeed": pending})
             if pending.get("status") in ("pending", "sending"):
                 self._ensure_seed_worker(int(chat["id"]))
+        if tid > 0:
+            self._notify(chat, event_type="task_handoff_exec", force=True)
         return self.detail(int(chat["id"]))
 
     def _boot_async(self, chat: dict) -> None:
@@ -901,21 +642,45 @@ class AcpChatManager:
         with state.lock:
             if state.client and state.client.alive() and chat.get("status") in ("ready", "running"):
                 return
-            if state.booting:
+            if state.booting and state.boot_thread is not None and state.boot_thread.is_alive():
                 return
             state.booting = True
-        threading.Thread(target=self._boot_worker, args=(int(chat["id"]),), name=f"acp-chat-boot-{chat['id']}", daemon=True).start()
+            state.boot_started_at = time.time()
+            t = threading.Thread(target=self._boot_worker, args=(int(chat["id"]),), name=f"acp-chat-boot-{chat['id']}", daemon=True)
+            state.boot_thread = t
+        t.start()
 
     def _boot_worker(self, chat_id: int) -> None:
         state = self._state(chat_id)
+        with state.lock:
+            if state.boot_started_at <= 0:
+                state.boot_started_at = time.time()
+            if state.boot_thread is None:
+                state.boot_thread = threading.current_thread()
         chat = self.storage.get_chat_session(chat_id)
         if not chat:
             with state.lock:
                 state.booting = False
+                state.boot_thread = None
+                state.boot_started_at = 0.0
             return
         client: AcpClient | None = None
         client_holder: list[AcpClient | None] = [None]
         try:
+            # 先彻底关闭旧 ACP 子进程再拉起新进程，避免自锁 ("already open in another process")。
+            with state.lock:
+                prev_client = state.client
+                state.client = None
+            prev_pid = prev_client.pid() if (prev_client and callable(getattr(prev_client, "pid", None))) else None
+            if prev_client is not None:
+                try:
+                    prev_client.close()
+                except Exception:
+                    pass
+            orphan_pid = chat.get("process_pid")
+            if orphan_pid and orphan_pid != prev_pid:
+                acp_engine.terminate_owned_acp_pid(orphan_pid, str(chat.get("harness") or ""))
+
             self._set_activity(chat_id, "booting", "正在拉起客户端 ACP 进程…")
             self.storage.update_chat_session(chat_id, status="starting", last_error="")
             self._notify(chat, force=True)
@@ -931,11 +696,16 @@ class AcpChatManager:
                 on_inbound_cancel=lambda req_id, cid=chat_id: self._on_inbound_cancel(cid, req_id),
                 on_log=lambda line, cid=chat_id: self._on_process_log(cid, line),
                 on_exit=lambda code, cid=chat_id, holder=client_holder: self._on_process_exit(cid, code, holder[0]),
+                env_overlay={str(k): str(v) for k, v in (spec.get("acpEnv") or {}).items()},
             )
             client_holder[0] = client
             with state.lock:
                 state.client = client
             init = client.initialize()
+            caps = init.get("agentCapabilities") if isinstance(init.get("agentCapabilities"), dict) else {}
+            sess_caps = caps.get("sessionCapabilities") if isinstance(caps.get("sessionCapabilities"), dict) else {}
+            can_load = bool(caps.get("loadSession"))
+            can_resume = isinstance(sess_caps.get("resume"), dict) or bool(sess_caps.get("resume"))
             existing_count = self.storage.count_chat_messages(chat_id)
             acp_sid = str(chat.get("acp_session_id") or "")
             if acp_sid:
@@ -943,16 +713,52 @@ class AcpChatManager:
                 existing_count = self.storage.count_chat_messages(chat_id)
 
             def _is_auth_error(exc: Exception) -> bool:
-                msg = str(exc).lower()
-                return "auth" in msg or "authenticated" in msg
+                return acp_engine.classify_runtime_error(exc)["kind"] == "auth"
 
-            def _is_missing_session_error(exc: Exception) -> bool:
-                if _is_auth_error(exc):
-                    return False
-                msg = str(exc).lower()
-                if "session not found" in msg or "not found" in msg:
-                    return True
-                return isinstance(exc, RpcError) and exc.code in (-32016, -32002)
+            def _is_unimplemented_error(exc: Exception) -> bool:
+                return isinstance(exc, RpcError) and exc.code == -32601
+
+            def _open_existing_session(sid: str) -> dict[str, Any]:
+                if can_load or not can_resume:
+                    try:
+                        return client.load_session(sid, timeout=150)
+                    except Exception as load_exc:
+                        if _is_unimplemented_error(load_exc) and can_resume:
+                            return client.resume_session(sid, timeout=150)
+                        raise
+                return client.resume_session(sid, timeout=150)
+
+            def _recover_new_session(old_sid: str, reason: str) -> dict[str, Any]:
+                nonlocal acp_sid
+                acp_sid = ""
+                self._record_runtime_error(
+                    chat_id, "acp-session-recover", reason, recovered=True, detail=f"old_sid={old_sid}",
+                    harness=str(chat.get("harness") or ""), engine="acp",
+                )
+                carryover = context_enricher.build_continuity_carryover(
+                    self.storage.list_chat_messages(chat_id, limit=200),
+                    reason=reason,
+                )
+                self.storage.update_chat_session(
+                    chat_id,
+                    acp_session_id="",
+                    meta_patch={
+                        "recoveredFromMissingSession": old_sid,
+                        "projectPromptedKey": "",
+                        **({"pendingCarryover": carryover} if carryover else {}),
+                    },
+                )
+                if existing_count > 0:
+                    self.storage.add_chat_message(
+                        chat_id,
+                        role="system",
+                        kind="notice",
+                        message_key=f"recovered:{old_sid}",
+                        content=f"{reason}，已自动新建底层会话并携带上下文继续。",
+                        status="complete",
+                        meta={"recoveredFrom": old_sid},
+                    )
+                return client.new_session(timeout=90)
 
             def _setup_session() -> dict[str, Any]:
                 nonlocal acp_sid
@@ -960,35 +766,43 @@ class AcpChatManager:
                     with state.lock:
                         state.skip_replay = existing_count > 0
                     try:
-                        return client.load_session(acp_sid, timeout=150)
-                    except Exception as load_exc:
-                        if not _is_missing_session_error(load_exc):
-                            raise
-                        old_sid = acp_sid
-                        acp_sid = ""
-                        carryover = context_enricher.build_continuity_carryover(
-                            self.storage.list_chat_messages(chat_id, limit=200),
-                            reason=f"原原生会话 {old_sid} 已过期或未落盘",
-                        )
-                        self.storage.update_chat_session(
-                            chat_id,
-                            acp_session_id="",
-                            meta_patch={
-                                "recoveredFromMissingSession": old_sid,
-                                **({"pendingCarryover": carryover} if carryover else {}),
-                            },
-                        )
-                        if existing_count > 0:
-                            self.storage.add_chat_message(
-                                chat_id,
-                                role="system",
-                                kind="notice",
-                                message_key=f"recovered:{old_sid}",
-                                content=f"原原生会话（{old_sid}）已过期或未落盘，已自动新建底层会话继续。",
-                                status="complete",
-                                meta={"recoveredFrom": old_sid},
-                            )
-                        return client.new_session(timeout=90)
+                        try:
+                            return _open_existing_session(acp_sid)
+                        except Exception as load_exc:
+                            err_info = acp_engine.classify_runtime_error(load_exc)
+                            kind = err_info["kind"]
+                            if kind in ("auth", "rate_limit"):
+                                raise
+                            if kind == "session_locked":
+                                # Tier 1: polite jittered backoff retries for transient lock release
+                                for attempt in range(len(acp_engine.SESSION_LOCK_RETRY_DELAYS)):
+                                    self._set_activity(chat_id, "booting", "检测到原会话锁正在释放，自动等待重连…")
+                                    time.sleep(acp_engine.backoff_delay(attempt))
+                                    try:
+                                        return _open_existing_session(acp_sid)
+                                    except Exception as retry_exc:
+                                        if acp_engine.classify_runtime_error(retry_exc)["kind"] != "session_locked":
+                                            load_exc = retry_exc
+                                            break
+                                        load_exc = retry_exc
+                                # Tier 2: official force-close capability if advertised by agent
+                                close_cap = (sess_caps.get("close") or {}) if isinstance(sess_caps.get("close"), dict) else {}
+                                close_meta = close_cap.get("_meta") if isinstance(close_cap.get("_meta"), dict) else {}
+                                if close_meta.get("cognition.ai/force") and acp_engine.classify_runtime_error(load_exc)["kind"] == "session_locked":
+                                    self._set_activity(chat_id, "booting", "正在按官方协议接管已锁定会话…")
+                                    client.close_session(acp_sid, timeout=6.0, force=True)
+                                    time.sleep(0.4)
+                                    try:
+                                        return _open_existing_session(acp_sid)
+                                    except Exception as force_exc:
+                                        load_exc = force_exc
+                                # Tier 3: external instance owns lock; seamless new session with carryover
+                                if acp_engine.classify_runtime_error(load_exc)["kind"] == "session_locked":
+                                    return _recover_new_session(acp_sid, f"原原生会话 {acp_sid} 正被另一进程占用")
+                                kind = acp_engine.classify_runtime_error(load_exc)["kind"]
+                            if kind == "session_missing" or _is_unimplemented_error(load_exc):
+                                return _recover_new_session(acp_sid, f"原原生会话 {acp_sid} 已过期或未落盘")
+                            raise load_exc
                     finally:
                         with state.lock:
                             state.skip_replay = False
@@ -1011,13 +825,19 @@ class AcpChatManager:
                     role="system",
                     kind="notice",
                     message_key="auth:" + method_id,
-                    content="Devin ACP 需要浏览器授权。若浏览器未自动打开，请关闭本对话后重试；授权完成后网关会自动继续连接。",
+                    content="Devin ACP 需要浏览器授权。若浏览器未自动打开，请关闭本对话后重试；授权完成后网关会自动继续连接（5 分钟内有效）。",
                     status="complete",
                     meta={"authMethod": methods[0]},
                 )
                 self.storage.update_chat_session(chat_id, meta_patch={"authRequired": True, "authMethod": methods[0]})
                 self._notify(self.storage.get_chat_session(chat_id) or chat, event_type="chat_permission", force=True)
-                client.authenticate(method_id, timeout=None)
+                with state.lock:
+                    state.waiting_auth = True
+                try:
+                    client.authenticate(method_id, timeout=300)
+                finally:
+                    with state.lock:
+                        state.waiting_auth = False
                 self.storage.update_chat_session(chat_id, meta_patch={"authRequired": False, "authenticatedAt": time.time()})
                 setup = _setup_session()
             if not acp_sid:
@@ -1028,13 +848,13 @@ class AcpChatManager:
             meta_patch = {
                 "chatEngine": "acp",
                 "agentInfo": init.get("agentInfo") or {},
-                "agentCapabilities": init.get("agentCapabilities") or {},
+                "agentCapabilities": caps,
                 "configOptions": setup.get("configOptions") or [],
                 "modes": setup.get("modes") or {},
                 "argvPreview": " ".join(argv[:3]),
             }
-            self.storage.update_chat_session(chat_id, meta_patch=meta_patch)
-            self._apply_permission_mode(chat_id, str(chat.get("permission_mode") or "default"))
+            chat = self.storage.update_chat_session(chat_id, meta_patch=meta_patch) or chat
+            self._apply_acp_config(chat_id, chat=chat, spec=spec)
             chat = self.storage.update_chat_session(
                 chat_id,
                 status="ready",
@@ -1044,7 +864,9 @@ class AcpChatManager:
             self._clear_activity(chat_id)
             self._notify(chat, force=True)
         except Exception as exc:
-            err = str(exc)
+            err = self._record_runtime_error(
+                chat_id, "acp-boot", exc, harness=str(chat.get("harness") or ""), engine="acp",
+            )
             with state.lock:
                 if state.client is client:
                     state.client = None
@@ -1058,54 +880,40 @@ class AcpChatManager:
         finally:
             with state.lock:
                 state.booting = False
+                state.waiting_auth = False
+                state.boot_started_at = 0.0
+                if state.boot_thread is threading.current_thread():
+                    state.boot_thread = None
 
-    def _apply_permission_mode(self, chat_id: int, permission_mode: str) -> None:
-        if not permission_mode or permission_mode == "default":
-            return
+    def _apply_acp_config(self, chat_id: int, chat: dict | None = None, spec: dict[str, Any] | None = None) -> None:
+        """把面板选定的模式、强模型与高推理档位统一同步到活跃 ACP 会话。"""
         state = self._state(chat_id)
-        chat = self.storage.get_chat_session(chat_id) or {}
+        chat = chat or self.storage.get_chat_session(chat_id) or {}
         client = state.client
         sid = str(chat.get("acp_session_id") or "")
-        if not client or not sid:
+        if not client or not client.alive() or not sid:
             return
-        options = ((chat.get("meta") or {}).get("configOptions") or [])
-        for opt in options:
-            if not isinstance(opt, dict):
-                continue
-            if str(opt.get("category") or "") != "mode" and str(opt.get("id") or "") not in ("mode", "permission_mode"):
-                continue
-            values: list[str] = []
-            for item in opt.get("options") or []:
-                if isinstance(item, dict) and item.get("value"):
-                    values.append(str(item["value"]))
-                elif isinstance(item, dict) and isinstance(item.get("options"), list):
-                    values.extend(str(x.get("value")) for x in item.get("options") or [] if isinstance(x, dict) and x.get("value"))
-            value = str(permission_mode or "default").strip().lower()
-            aliases = {
-                "default": "accept-edits",
-                "auto": "smart",
-                "accept-edits": "accept-edits",
-                "acceptedits": "accept-edits",
-                "smart": "smart",
-                "ask": "ask",
-                "plan": "plan",
-                "dangerous": "bypass",
-                "bypass": "bypass",
-                "bypasspermissions": "bypass",
-                "danger-full-access": "bypass",
-                "yolo": "bypass",
-                "full-auto": "bypass",
-            }
-            if value not in values:
-                value = aliases.get(value, value)
-            if values and value not in values:
-                return
-            try:
-                client.set_config_option(sid, str(opt.get("id") or "mode"), value)
-                self.storage.update_chat_session(chat_id, meta_patch={"appliedPermissionMode": value})
-            except Exception:
-                pass
-            return
+        meta = chat.get("meta") or {}
+        default_effort = str((spec or {}).get("configuredEffort") or "").strip()
+        applied = acp_config.apply_session_config(
+            client,
+            sid,
+            meta.get("configOptions") or [],
+            meta.get("modes") or {},
+            model=str(chat.get("model") or ""),
+            effort=str(chat.get("effort") or ""),
+            permission_mode=str(chat.get("permission_mode") or "default"),
+            default_effort=default_effort,
+        )
+        patch = {k: v for k, v in applied.items() if k != "configOptions" or v}
+        if patch:
+            self.storage.update_chat_session(chat_id, meta_patch=patch)
+
+    def _apply_permission_mode(self, chat_id: int, permission_mode: str) -> None:
+        chat = self.storage.get_chat_session(chat_id) or {}
+        if permission_mode:
+            chat = {**chat, "permission_mode": permission_mode}
+        self._apply_acp_config(chat_id, chat=chat)
 
     # --------------------------------------------------------------- detail
     def detail(self, chat_id: int) -> dict:
@@ -1116,6 +924,7 @@ class AcpChatManager:
         meta = chat.get("meta") or {}
         engine = str(meta.get("chatEngine") or ("acp" if chat.get("harness") == "devin" else "cli-turn"))
         chat = self._heal_stale_status(chat, state, engine)
+        self._flush_stream_chunks(int(chat_id))
         meta = chat.get("meta") or {}
         messages = [_message_public(x) for x in self.storage.list_chat_messages(int(chat_id), limit=300)]
         permissions = [_permission_public(x) for x in self.storage.list_chat_permissions(int(chat_id), status="pending", limit=20)]
@@ -1125,7 +934,12 @@ class AcpChatManager:
             prompt_active = state.prompt_active
             act = dict(state.live_activity or {}) if (booting or prompt_active or state.seed_sending or (chat.get("status") == "starting" and booting)) else None
         if act is not None:
-            act["elapsedSec"] = max(0, int(time.time() - float(act.get("startedAt") or time.time())))
+            now = time.time()
+            act["elapsedSec"] = max(0, int(now - float(act.get("startedAt") or now)))
+            # 距上一次真实协议事件的间隔（仅 stderr 心跳不刷新 lastProgressAt，确保卡死可被识别）。
+            progress_at = float(act.get("lastProgressAt") or act.get("startedAt") or now)
+            act["idleSec"] = max(0, int(now - progress_at))
+            act["stalled"] = act["idleSec"] >= _STALL_HINT_SEC
         tid = int(chat.get("task_id") or 0)
         task_title = ""
         if tid > 0 and hasattr(self.storage, "get_task"):
@@ -1160,14 +974,19 @@ class AcpChatManager:
         permission_mode: str = "",
         effort: str = "",
         handoff_sources: list[dict] | None = None,
+        file_attachments: list[dict] | None = None,
         prompt_prefix: str = "",
         harness: str = "",
         task_id: int = 0,
         cwd: str = "",
+        project_key: str | None = None,
     ) -> dict:
         text = str(text or "").strip()
         sources_list = [s for s in (handoff_sources or []) if isinstance(s, dict)]
-        if not text and not sources_list:
+        file_atts = [a for a in (file_attachments or []) if isinstance(a, dict) and a.get("id")]
+        resolved_atts = [self.get_attachment(str(a["id"])) for a in file_atts]
+        resolved_atts = [a for a in resolved_atts if a]
+        if not text and not sources_list and not resolved_atts:
             raise ValueError("消息不能为空")
         cid = int(chat_id or 0)
         chat = self.storage.get_chat_session(cid) if cid > 0 else None
@@ -1181,11 +1000,13 @@ class AcpChatManager:
                 effort=effort,
                 actor=actor,
                 new_session=True,
+                project_key=project_key,
             )
             cid = int(opened.get("id") or 0)
             chat = self.storage.get_chat_session(cid) if cid > 0 else None
         if not chat:
             raise ValueError(f"聊天会话 #{chat_id} 不存在")
+        chat = self._bind_project(chat, project_key)
         chat_id = cid
         spec = self._harness_spec(str(chat.get("harness") or ""))
         engine = self._chat_engine(spec)
@@ -1200,8 +1021,28 @@ class AcpChatManager:
             )
             if not text:
                 text = "请接手以上跨客户端上下文，总结当前进展、遗留问题与下一步计划。"
+        att_blocks: list[dict[str, Any]] = []
+        att_manifest = ""
+        if resolved_atts:
+            att_blocks, att_manifest = self._attachment_prompt_blocks(resolved_atts)
+            if not text:
+                text = "请查看随消息附带的文件/图片并按意图处理。"
         if prompt_prefix:
             actual_prompt = f"{prompt_prefix.strip()}\n\n{actual_prompt}".strip()
+        project_prompt, prompted_key = self._project_prompt(chat, text)
+        if project_prompt:
+            actual_prompt = f"{project_prompt}\n\n{actual_prompt}"
+        try:
+            from . import notices_store
+            active_notices = notices_store.list_active_notices(
+                self.storage,
+                project=prompted_key or str(chat.get("project_key") or ""),
+            )
+            notice_block = notices_store.format_notices_prompt(active_notices)
+            if notice_block:
+                actual_prompt = f"{notice_block}\n\n{actual_prompt}"
+        except Exception:
+            pass
         updates: dict[str, Any] = {}
         if model:
             updates["model"] = str(model).strip()
@@ -1214,13 +1055,17 @@ class AcpChatManager:
             updates["title"] = (first_line[:48] + "…") if len(first_line) > 48 else first_line
         if updates:
             chat = self.storage.update_chat_session(int(chat_id), **updates) or chat
-            if permission_mode and engine == "acp":
-                self._apply_permission_mode(int(chat_id), permission_mode)
+            if engine == "acp" and (model or permission_mode or effort):
+                self._apply_acp_config(int(chat_id), chat=chat, spec=spec)
 
         state = self._state(int(chat_id))
         with state.lock:
             if state.prompt_active:
-                raise ValueError("上一轮仍在执行；可等待完成或先取消")
+                if state.worker_thread is not None and not state.worker_thread.is_alive():
+                    state.prompt_active = False
+                    state.worker_thread = None
+                else:
+                    raise ValueError("上一轮仍在执行；可等待完成或先取消")
             client_alive = bool(state.client and state.client.alive())
 
         if engine == "cli-turn":
@@ -1229,16 +1074,22 @@ class AcpChatManager:
                 state.prompt_active = True
                 state.prompt_turn_id = turn_id
                 state.prompt_had_output = False
+                state.prompt_started_at = time.time()
                 state.active_text_key = ""
                 state.active_thought_key = ""
                 state.stream_segment = 0
                 state.cancel_event = threading.Event()
                 state.turn_runner = CliTurnRunner()
             self._set_activity(int(chat_id), "waiting", f"正在调用 {spec.get('label') or chat.get('harness')} 处理请求…")
+            carryover = str(((chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
             user_meta = {"actor": actor, "turnId": turn_id, "source": "cockpit"}
             if handoff_attachments:
                 user_meta["handoffAttachments"] = handoff_attachments
                 user_meta["handoffPayload"] = actual_prompt
+            if carryover:
+                user_meta["carryoverContext"] = self._build_carryover_meta(carryover, reason="会话过期或中断自动补全")
+            if resolved_atts:
+                user_meta["fileAttachments"] = [{k: a[k] for k in ("id", "name", "mime", "kind", "size", "sha256")} for a in resolved_atts]
             if message_meta:
                 user_meta.update(message_meta)
             self.storage.add_chat_message(
@@ -1249,57 +1100,55 @@ class AcpChatManager:
                 status="complete",
                 meta=user_meta,
             )
-            self.storage.update_chat_session(int(chat_id), status="running", last_error="")
+            meta_patch: dict[str, Any] = {}
+            if carryover:
+                actual_prompt = f"{carryover}\n\n{actual_prompt}".strip()
+                meta_patch["pendingCarryover"] = ""
+            if prompted_key:
+                meta_patch["projectPromptedKey"] = prompted_key
+            self.storage.update_chat_session(int(chat_id), status="running", last_error="", meta_patch=meta_patch or None)
             self._notify(chat, force=True)
-            threading.Thread(
+            cli_prompt = actual_prompt + (f"\n\n用户附带文件：\n{att_manifest}" if att_manifest else "")
+            t = threading.Thread(
                 target=self._cli_turn_worker,
-                args=(int(chat_id), actual_prompt, turn_id),
+                args=(int(chat_id), cli_prompt, turn_id),
                 name=f"cli-turn-{chat_id}",
                 daemon=True,
-            ).start()
+            )
+            with state.lock:
+                state.worker_thread = t
+            t.start()
             return self.detail(int(chat_id))
 
-        wait_deadline = time.time() + 30.0
-        while time.time() < wait_deadline:
-            with state.lock:
-                still_booting = state.booting
-                client_alive = bool(state.client and state.client.alive())
-            if not still_booting:
-                break
-            time.sleep(0.15)
         chat = self.storage.get_chat_session(int(chat_id)) or chat
         chat = self._heal_stale_status(chat, state, engine)
-        need_boot = False
-        with state.lock:
-            client_alive = bool(state.client and state.client.alive())
-            if (not client_alive or chat.get("status") in ("error", "interrupted", "created", "running")) and not state.booting:
-                state.booting = True
-                need_boot = True
-        if need_boot:
-            self._boot_worker(int(chat_id))
-        chat = self.storage.get_chat_session(int(chat_id)) or chat
-        carryover = str(((chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
-        if carryover:
-            actual_prompt = f"{carryover}\n\n{actual_prompt}".strip()
-            self.storage.update_chat_session(int(chat_id), meta_patch={"pendingCarryover": ""})
+        healed_live = self._reuse_live_client_if_healthy(int(chat_id), chat, state)
+        if healed_live is not None:
+            chat = healed_live
         with state.lock:
             client = state.client
-            if not client or not client.alive() or state.booting or chat.get("status") != "ready":
-                err_hint = str(chat.get("last_error") or "").strip()
-                detail_msg = f"：{err_hint}" if err_hint else ""
-                raise ValueError(f"会话尚未就绪（{chat.get('status') or 'starting'}）{detail_msg}")
+            client_alive = bool(client and client.alive())
+            already_ready = client_alive and (not state.booting) and (chat.get("status") == "ready")
             turn_id = uuid.uuid4().hex[:12]
+            cancel_evt = threading.Event()
             state.prompt_active = True
             state.prompt_turn_id = turn_id
             state.prompt_had_output = False
+            state.prompt_started_at = time.time()
             state.active_text_key = ""
             state.active_thought_key = ""
             state.stream_segment = 0
-        self._set_activity(int(chat_id), "waiting", f"已发送给 {spec.get('label') or chat.get('harness')}，等待客户端响应…")
+            state.cancel_event = cancel_evt
+
+        carryover = str(((chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
         user_meta = {"actor": actor, "turnId": turn_id, "source": "cockpit"}
         if handoff_attachments:
             user_meta["handoffAttachments"] = handoff_attachments
             user_meta["handoffPayload"] = actual_prompt
+        if already_ready and carryover:
+            user_meta["carryoverContext"] = self._build_carryover_meta(carryover, reason="会话过期或中断自动补全")
+        if resolved_atts:
+            user_meta["fileAttachments"] = [{k: a[k] for k in ("id", "name", "mime", "kind", "size", "sha256")} for a in resolved_atts]
         if message_meta:
             user_meta.update(message_meta)
         self.storage.add_chat_message(
@@ -1310,15 +1159,155 @@ class AcpChatManager:
             status="complete",
             meta=user_meta,
         )
-        self.storage.update_chat_session(int(chat_id), status="running")
-        self._notify(chat, force=True)
-        threading.Thread(target=self._prompt_worker, args=(int(chat_id), actual_prompt, turn_id), name=f"acp-prompt-{chat_id}", daemon=True).start()
+        label = spec.get("label") or chat.get("harness") or "ACP"
+        if already_ready:
+            carryover = str(((chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
+            acp_meta_patch: dict[str, Any] = {}
+            if carryover:
+                actual_prompt = f"{carryover}\n\n{actual_prompt}".strip()
+                acp_meta_patch["pendingCarryover"] = ""
+            if prompted_key:
+                acp_meta_patch["projectPromptedKey"] = prompted_key
+            if att_manifest:
+                actual_prompt = f"{actual_prompt}\n\n用户附带文件：\n{att_manifest}"
+            self._set_activity(int(chat_id), "waiting", f"已发送给 {label}，等待客户端响应…")
+            self.storage.update_chat_session(int(chat_id), status="running", last_error="", meta_patch=acp_meta_patch or None)
+            self._notify(chat, force=True)
+            t = threading.Thread(
+                target=self._prompt_worker,
+                args=(int(chat_id), actual_prompt, turn_id, att_blocks),
+                name=f"acp-prompt-{chat_id}",
+                daemon=True,
+            )
+            with state.lock:
+                state.worker_thread = t
+            t.start()
+        else:
+            if prompted_key:
+                self.storage.update_chat_session(int(chat_id), meta_patch={"projectPromptedKey": prompted_key})
+            self._set_activity(int(chat_id), "booting", f"正在启动 {label} 会话并准备发送…")
+            self.storage.update_chat_session(int(chat_id), status="running", last_error="")
+            self._notify(chat, force=True)
+            t = threading.Thread(
+                target=self._boot_and_prompt_worker,
+                args=(int(chat_id), actual_prompt, turn_id, att_blocks, att_manifest, label, cancel_evt),
+                name=f"acp-boot-prompt-{chat_id}",
+                daemon=True,
+            )
+            with state.lock:
+                state.worker_thread = t
+            t.start()
         return self.detail(int(chat_id))
+
+    def _boot_and_prompt_worker(
+        self,
+        chat_id: int,
+        actual_prompt: str,
+        turn_id: str,
+        att_blocks: list[dict[str, Any]] | None,
+        att_manifest: str,
+        label: str,
+        cancel_evt: threading.Event,
+    ) -> None:
+        """异步拉起或等待 ACP 会话就绪后再发送，避免 HTTP 发送/重发请求阻塞超时。"""
+        state = self._state(chat_id)
+        try:
+            wait_deadline = time.time() + 120.0
+            while time.time() < wait_deadline and not cancel_evt.is_set():
+                with state.lock:
+                    still_booting = state.booting
+                if not still_booting:
+                    break
+                time.sleep(0.12)
+            if cancel_evt.is_set():
+                self.storage.update_chat_session(chat_id, status="ready" if (state.client and state.client.alive()) else "interrupted")
+                with state.lock:
+                    if state.prompt_turn_id == turn_id:
+                        state.prompt_active = False
+                        state.prompt_turn_id = ""
+                        state.cancel_event = None
+                        state.live_activity = {}
+                        state.worker_thread = None
+                row = self.storage.get_chat_session(chat_id)
+                if row:
+                    self._notify(row, force=True)
+                return
+            chat = self.storage.get_chat_session(chat_id) or {}
+            healed_live = self._reuse_live_client_if_healthy(chat_id, chat, state)
+            if healed_live is not None:
+                chat = healed_live
+            need_boot = False
+            with state.lock:
+                client_alive = bool(state.client and state.client.alive())
+                if (not client_alive or chat.get("status") != "ready") and not state.booting:
+                    state.booting = True
+                    state.boot_started_at = time.time()
+                    need_boot = True
+            if need_boot:
+                self._boot_worker(chat_id)
+            chat = self.storage.get_chat_session(chat_id) or {}
+            with state.lock:
+                client = state.client
+                ready = bool(client and client.alive() and not state.booting and chat.get("status") == "ready")
+            if not ready or cancel_evt.is_set():
+                err_hint = str(chat.get("last_error") or "").strip()
+                msg = "已取消发送。" if cancel_evt.is_set() else f"ACP 会话启动失败（{chat.get('status') or 'error'}）" + (f"：{err_hint}" if err_hint else "")
+                self.storage.add_chat_message(
+                    chat_id,
+                    role="system",
+                    kind="error" if not cancel_evt.is_set() else "notice",
+                    content=msg[:1800],
+                    status="error" if not cancel_evt.is_set() else "complete",
+                    meta={"turnId": turn_id},
+                )
+                with state.lock:
+                    if state.prompt_turn_id == turn_id:
+                        state.prompt_active = False
+                        state.prompt_turn_id = ""
+                        state.cancel_event = None
+                        state.live_activity = {}
+                        state.worker_thread = None
+                row = self.storage.get_chat_session(chat_id) or chat
+                self._notify(row, event_type="chat_error" if not cancel_evt.is_set() else "chat_update", force=True)
+                return
+            carryover = str(((chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
+            if carryover:
+                actual_prompt = f"{carryover}\n\n{actual_prompt}".strip()
+                self.storage.update_chat_session(chat_id, meta_patch={"pendingCarryover": ""})
+                self._attach_carryover_to_turn_user_msg(chat_id, turn_id, carryover, reason="会话过期/重建自动续接")
+            if att_manifest:
+                actual_prompt = f"{actual_prompt}\n\n用户附带文件：\n{att_manifest}"
+            self._set_activity(chat_id, "waiting", f"已发送给 {label}，等待客户端响应…")
+            self.storage.update_chat_session(chat_id, status="running", last_error="")
+            self._notify(chat, force=True)
+            self._prompt_worker(chat_id, actual_prompt, turn_id, att_blocks)
+        except Exception as exc:
+            err = self._record_runtime_error(chat_id, "acp-boot-prompt", exc, engine="acp")
+            with state.lock:
+                if state.prompt_turn_id == turn_id:
+                    state.prompt_active = False
+                    state.prompt_turn_id = ""
+                    state.cancel_event = None
+                    state.live_activity = {}
+                    state.worker_thread = None
+            self.storage.add_chat_message(
+                chat_id,
+                role="system",
+                kind="error",
+                content="ACP 异步发送失败: " + err[:1800],
+                status="error",
+                meta={"turnId": turn_id},
+            )
+            self.storage.update_chat_session(chat_id, status="error", last_error=err[:1200])
+            row = self.storage.get_chat_session(chat_id)
+            if row:
+                self._notify(row, event_type="chat_error", force=True)
 
     def _cli_turn_worker(self, chat_id: int, text: str, turn_id: str) -> None:
         state = self._state(chat_id)
         stop_reason = "error"
         error_text = ""
+        watchdog_stop = threading.Event()
         try:
             chat = self.storage.get_chat_session(chat_id) or {}
             spec = self._harness_spec(str(chat.get("harness") or ""))
@@ -1328,26 +1317,39 @@ class AcpChatManager:
             with state.lock:
                 runner = state.turn_runner or CliTurnRunner()
                 cancel_event = state.cancel_event
+            self._arm_idle_watchdog(chat_id, state, runner.cancel, watchdog_stop, _CLI_IDLE_CANCEL_SEC, "cli")
 
             def on_session_id(new_sid: str) -> None:
                 if new_sid:
                     self.storage.update_chat_session(chat_id, acp_session_id=new_sid)
 
             def on_text_delta(msg_key: str, delta: str) -> None:
+                now = time.time()
                 with state.lock:
                     state.prompt_had_output = True
+                    if state.live_activity:
+                        state.live_activity["updatedAt"] = now
+                        state.live_activity["lastProgressAt"] = now
                 self._upsert_chunk(chat_id, "assistant", "text", f"{turn_id}:{msg_key}", delta, True, turn_id)
-                row = self.storage.get_chat_session(chat_id)
-                if row:
-                    self._notify(row)
+                self._notify_cached(chat_id)
 
             def on_thought_delta(msg_key: str, delta: str) -> None:
+                now = time.time()
+                with state.lock:
+                    state.prompt_had_output = True
+                    if state.live_activity:
+                        state.live_activity["updatedAt"] = now
+                        state.live_activity["lastProgressAt"] = now
                 self._upsert_chunk(chat_id, "assistant", "thought", f"{turn_id}:{msg_key}", delta, True, turn_id)
-                row = self.storage.get_chat_session(chat_id)
-                if row:
-                    self._notify(row)
+                self._notify_cached(chat_id)
 
             def on_tool_update(tool_key: str, title: str, kind: str, status: str, detail: str) -> None:
+                now = time.time()
+                with state.lock:
+                    if state.live_activity:
+                        state.live_activity["updatedAt"] = now
+                        state.live_activity["lastProgressAt"] = now
+                self._flush_stream_chunks(chat_id)
                 content = title
                 if kind or status:
                     content += f"\n{kind} / {status}".strip(" /")
@@ -1362,12 +1364,16 @@ class AcpChatManager:
                     "streaming" if status in ("pending", "in_progress", "running") else "complete",
                     {"turnId": turn_id, "toolStatus": status},
                 )
-                row = self.storage.get_chat_session(chat_id)
-                if row:
-                    self._notify(row)
+                self._notify_cached(chat_id)
 
             def on_usage(usage: dict[str, Any]) -> None:
                 self.storage.update_chat_session(chat_id, meta_patch={"usage": usage})
+
+            def on_init(init_meta: dict[str, Any]) -> None:
+                patch = {k: v for k, v in init_meta.items() if v not in (None, "")}
+                if patch:
+                    self.storage.update_chat_session(chat_id, meta_patch=patch)
+                    self._notify_cached(chat_id)
 
             res = runner.run_turn(
                 str(chat.get("harness") or ""),
@@ -1383,6 +1389,7 @@ class AcpChatManager:
                 on_thought_delta=on_thought_delta,
                 on_tool_update=on_tool_update,
                 on_usage=on_usage,
+                on_init=on_init,
                 on_stderr=lambda line, cid=chat_id: self._on_process_log(cid, line),
                 cancel_event=cancel_event,
             )
@@ -1390,6 +1397,59 @@ class AcpChatManager:
                 self.storage.update_chat_session(chat_id, acp_session_id=str(res["sessionId"]))
             stop_reason = str(res.get("stopReason") or "end_turn")
             error_text = str(res.get("error") or "")
+            with state.lock:
+                had_output_first = state.prompt_had_output
+            # 原生 CLI 会话过期/损坏且尚未产出输出时自动清理 session_id 并带上下文摘要重试一次。
+            if (
+                error_text
+                and sid
+                and stop_reason != "cancelled"
+                and not (cancel_event and cancel_event.is_set())
+                and not had_output_first
+                and _is_recoverable_session_error(error_text)
+            ):
+                self._record_runtime_error(
+                    chat_id, "cli-session-recover", error_text, recovered=True, detail=f"old_sid={sid}",
+                    harness=str(chat.get("harness") or ""), engine="cli-turn",
+                )
+                history = self.storage.list_chat_messages(chat_id, limit=80)
+                carry = context_enricher.build_continuity_carryover(history[:-1], max_chars=2400, reason=f"原 CLI 会话 {sid} 失效") if len(history) > 1 else ""
+                if carry:
+                    self._attach_carryover_to_turn_user_msg(chat_id, turn_id, carry, reason=f"原 CLI 会话 {sid} 失效自动续接")
+                self.storage.update_chat_session(chat_id, acp_session_id="", meta_patch={"recoveredFromMissingSession": sid, "projectPromptedKey": ""})
+                self.storage.add_chat_message(
+                    chat_id,
+                    role="system",
+                    kind="notice",
+                    message_key=f"cli-recovered:{turn_id}",
+                    content=f"原原生会话（{sid}）已失效，已自动重建底层会话并重试。",
+                    status="complete",
+                    meta={"turnId": turn_id, "recoveredFrom": sid},
+                )
+                retry_prompt = f"{carry}\n\n{text}".strip() if carry else text
+                self._set_activity(chat_id, "waiting", f"原会话失效，正在为 {spec.get('label') or chat.get('harness')} 重建会话重试…")
+                res = runner.run_turn(
+                    str(chat.get("harness") or ""),
+                    binary,
+                    cwd,
+                    retry_prompt,
+                    session_id="",
+                    model=str(chat.get("model") or ""),
+                    permission_mode=str(chat.get("permission_mode") or "default"),
+                    effort=str(chat.get("effort") or ""),
+                    on_session_id=on_session_id,
+                    on_text_delta=on_text_delta,
+                    on_thought_delta=on_thought_delta,
+                    on_tool_update=on_tool_update,
+                    on_usage=on_usage,
+                    on_init=on_init,
+                    on_stderr=lambda line, cid=chat_id: self._on_process_log(cid, line),
+                    cancel_event=cancel_event,
+                )
+                if res.get("sessionId"):
+                    self.storage.update_chat_session(chat_id, acp_session_id=str(res["sessionId"]))
+                stop_reason = str(res.get("stopReason") or "end_turn")
+                error_text = str(res.get("error") or "")
         except Exception as exc:
             error_text = str(exc)
         finally:
@@ -1398,15 +1458,16 @@ class AcpChatManager:
             final_status = "cancelled" if stop_reason == "cancelled" else ("error" if error_text else "complete")
             self._finalize_streaming_messages(chat_id, turn_id, final_status)
             if error_text:
+                summary = self._record_runtime_error(chat_id, "cli-turn", error_text, engine="cli-turn")
                 self.storage.add_chat_message(
                     chat_id,
                     role="system",
                     kind="error",
-                    content="CLI 执行失败: " + error_text[:1800],
+                    content="CLI 执行失败: " + summary[:1800],
                     status="error",
                     meta={"turnId": turn_id},
                 )
-                self.storage.update_chat_session(chat_id, status="error", last_error=error_text[:1200])
+                self.storage.update_chat_session(chat_id, status="error", last_error=summary[:1200])
             elif stop_reason != "cancelled" and not had_output:
                 self.storage.add_chat_message(
                     chat_id,
@@ -1420,46 +1481,163 @@ class AcpChatManager:
             else:
                 self.storage.update_chat_session(chat_id, status="ready", last_error="")
             with state.lock:
-                state.prompt_active = False
-                state.prompt_turn_id = ""
-                state.prompt_had_output = False
-                state.active_text_key = ""
-                state.active_thought_key = ""
-                state.live_activity = {}
-                state.turn_runner = None
-                state.cancel_event = None
+                if state.prompt_turn_id == turn_id:
+                    state.prompt_active = False
+                    state.prompt_turn_id = ""
+                    state.prompt_had_output = False
+                    state.active_text_key = ""
+                    state.active_thought_key = ""
+                    state.live_activity = {}
+                    state.turn_runner = None
+                    state.cancel_event = None
+                    state.worker_thread = None
+            watchdog_stop.set()
+            self._flush_stderr_tail(chat_id)
             row = self.storage.get_chat_session(chat_id) or {"id": chat_id, "task_id": 0, "harness": "chat", "status": final_status}
             self._notify(row, force=True)
 
-    def _prompt_worker(self, chat_id: int, text: str, turn_id: str) -> None:
+    def _arm_idle_watchdog(
+        self,
+        chat_id: int,
+        state: _ChatState,
+        cancel_fn: Callable[[], None] | None,
+        stop_evt: threading.Event,
+        idle_sec: float,
+        tag: str,
+        *,
+        force_kill_fn: Callable[[], None] | None = None,
+        first_event_sec: float = _FIRST_EVENT_TIMEOUT_SEC,
+        grace_sec: float = 15.0,
+    ) -> None:
+        """分级空闲看门狗：先发 cancel，若假死不退再升级强杀进程树，杜绝永久死线程。"""
+        if idle_sec <= 0 or cancel_fn is None:
+            return
+        poll_sec = min(15.0, max(0.2, min(idle_sec, first_event_sec if first_event_sec > 0 else idle_sec) / 3.0))
+
+        def _watch() -> None:
+            while not stop_evt.wait(poll_sec):
+                now = time.time()
+                with state.lock:
+                    act = state.live_activity or {}
+                    last = float(act.get("lastProgressAt") or act.get("startedAt") or 0)
+                    had_progress = bool(state.prompt_had_output or act.get("phase") in ("tool", "streaming", "thinking", "permission"))
+                limit = idle_sec if had_progress or first_event_sec <= 0 else min(idle_sec, first_event_sec)
+                if last and (now - last) > limit:
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        pass
+                    if force_kill_fn is not None and not stop_evt.wait(grace_sec):
+                        try:
+                            force_kill_fn()
+                        except Exception:
+                            pass
+                    return
+
+        threading.Thread(target=_watch, name=f"{tag}-idle-watch-{chat_id}", daemon=True).start()
+
+    def _prompt_worker(self, chat_id: int, text: str, turn_id: str, prompt_blocks: list[dict[str, Any]] | None = None) -> None:
         state = self._state(chat_id)
         stop_reason = "error"
         error_text = ""
+        watchdog_stop = threading.Event()
+        client: AcpClient | None = None
         try:
             chat = self.storage.get_chat_session(chat_id) or {}
             sid = str(chat.get("acp_session_id") or "")
             client = state.client
             if not client or not sid:
                 raise AcpProcessError("ACP session is not available")
-            result = client.prompt(sid, text)
+            caps = ((chat.get("meta") or {}).get("agentCapabilities") or {})
+            prompt_caps = caps.get("promptCapabilities") if isinstance(caps.get("promptCapabilities"), dict) else {}
+            filtered_blocks = list(prompt_blocks or [])
+            if filtered_blocks and prompt_caps.get("image") is False:
+                filtered_blocks = [b for b in filtered_blocks if b.get("type") != "image"]
+
+            def _force_kill_acp() -> None:
+                if client is not None:
+                    client.force_abort_pending("ACP 回合空闲超时无响应，已强制终止")
+                    client.close()
+
+            self._arm_idle_watchdog(
+                chat_id,
+                state,
+                lambda: client.cancel(sid),
+                watchdog_stop,
+                _ACP_IDLE_CANCEL_SEC,
+                "acp",
+                force_kill_fn=_force_kill_acp,
+            )
+            result = client.prompt(sid, text, filtered_blocks or None)
             stop_reason = str(result.get("stopReason") or "end_turn")
         except Exception as exc:
             error_text = str(exc)
+            with state.lock:
+                had_output_so_far = state.prompt_had_output
+                cancelled_now = bool(state.cancel_event and state.cancel_event.is_set())
+            # 首包前 ACP 管道断开/会话丢失时自动原地重启自愈并重发一次，避免用户手动重连再重发。
+            if not had_output_so_far and not cancelled_now and _is_recoverable_acp_error(error_text):
+                self._record_runtime_error(chat_id, "acp-prompt-recover", error_text, recovered=True, engine="acp")
+                with state.lock:
+                    old_client = state.client
+                    state.client = None
+                    state.booting = True
+                    state.boot_started_at = time.time()
+                if old_client is not None:
+                    try:
+                        old_client.close()
+                    except Exception:
+                        pass
+                self._set_activity(chat_id, "booting", "检测到 ACP 连接断开，正在自动自愈重连并重试…")
+                self._boot_worker(chat_id)
+                re_chat = self.storage.get_chat_session(chat_id) or {}
+                with state.lock:
+                    client = state.client
+                    re_ready = bool(client and client.alive() and re_chat.get("status") == "ready")
+                re_sid = str(re_chat.get("acp_session_id") or "")
+                if re_ready and re_sid:
+                    try:
+                        retry_text = text
+                        carry = str(((re_chat.get("meta") or {}).get("pendingCarryover")) or "").strip()
+                        if carry:
+                            retry_text = f"{carry}\n\n{retry_text}".strip()
+                            self.storage.update_chat_session(chat_id, meta_patch={"pendingCarryover": ""})
+                            self._attach_carryover_to_turn_user_msg(chat_id, turn_id, carry, reason="连接断开重连自动续接")
+                        self._set_activity(chat_id, "waiting", "已自动恢复连接，正在重试本轮请求…")
+                        self.storage.update_chat_session(chat_id, status="running", last_error="")
+                        result = client.prompt(re_sid, retry_text, filtered_blocks or None)
+                        stop_reason = str(result.get("stopReason") or "end_turn")
+                        error_text = ""
+                    except Exception as retry_exc:
+                        error_text = str(retry_exc)
         finally:
             with state.lock:
                 had_output = state.prompt_had_output
+                is_owner = (state.prompt_turn_id == turn_id)
             final_status = "cancelled" if stop_reason == "cancelled" else ("error" if error_text else "complete")
             self._finalize_streaming_messages(chat_id, turn_id, final_status)
             if error_text:
+                summary = self._record_runtime_error(chat_id, "acp-prompt", error_text, engine="acp")
                 self.storage.add_chat_message(
                     chat_id,
                     role="system",
                     kind="error",
-                    content="ACP 执行失败: " + error_text[:1800],
+                    content="ACP 执行失败: " + summary[:1800],
                     status="error",
                     meta={"turnId": turn_id},
                 )
-                self.storage.update_chat_session(chat_id, status="error", last_error=error_text[:1200])
+                if is_owner:
+                    self.storage.update_chat_session(chat_id, status="error", last_error=summary[:1200])
+                # 进程已死：立刻自愈拉起新 ACP 进程并 resume 原会话，下一轮发送不用先手动重连。
+                with state.lock:
+                    dead_client = not (state.client and state.client.alive())
+                if dead_client and is_owner:
+                    try:
+                        row2 = self.storage.get_chat_session(chat_id)
+                        if row2:
+                            self._boot_async(row2)
+                    except Exception:
+                        _LOG.exception("chat #%s background acp self-heal boot failed", chat_id)
             elif stop_reason != "cancelled" and not had_output:
                 self.storage.add_chat_message(
                     chat_id,
@@ -1469,19 +1647,25 @@ class AcpChatManager:
                     status="error",
                     meta={"turnId": turn_id},
                 )
-                self.storage.update_chat_session(chat_id, status="ready", last_error="")
-            else:
+                if is_owner:
+                    self.storage.update_chat_session(chat_id, status="ready", last_error="")
+            elif is_owner:
                 self.storage.update_chat_session(chat_id, status="ready", last_error="")
             self._cancel_pending_permissions(chat_id, "turn-ended")
             with state.lock:
-                state.prompt_active = False
-                state.prompt_turn_id = ""
-                state.prompt_had_output = False
-                state.active_text_key = ""
-                state.active_thought_key = ""
-                state.live_activity = {}
+                if state.prompt_turn_id == turn_id:
+                    state.prompt_active = False
+                    state.prompt_turn_id = ""
+                    state.prompt_had_output = False
+                    state.active_text_key = ""
+                    state.active_thought_key = ""
+                    state.live_activity = {}
+                    state.worker_thread = None
+                    state.cancel_event = None
             row = self.storage.get_chat_session(chat_id) or {"id": chat_id, "task_id": 0, "harness": "chat", "status": final_status}
             self._notify(row, force=True)
+            watchdog_stop.set()
+            self._flush_stderr_tail(chat_id)
 
     def cancel(self, chat_id: int, actor: str = "") -> dict:
         chat = self.storage.get_chat_session(int(chat_id))
@@ -1494,14 +1678,43 @@ class AcpChatManager:
                 state.cancel_event.set()
             runner = state.turn_runner
             client = state.client
+            turn_id = state.prompt_turn_id
+            was_booting = state.booting
+            if was_booting and client is not None:
+                state.client = None
         if runner is not None:
             runner.cancel()
         sid = str(chat.get("acp_session_id") or "")
+        if was_booting and client is not None:
+            try:
+                client.force_abort_pending("用户已取消连接")
+                client.close()
+            except Exception:
+                _LOG.debug("chat #%s cancel-during-boot close ignored", chat_id)
+            self.storage.update_chat_session(int(chat_id), status="interrupted", process_pid=None, last_error="")
+            self._clear_activity(int(chat_id))
+            row = self.storage.get_chat_session(int(chat_id))
+            if row:
+                self._notify(row, force=True)
+            return self.detail(int(chat_id))
         if client and sid:
             try:
                 client.cancel(sid)
             except Exception:
-                pass
+                _LOG.debug("chat #%s client.cancel failed", chat_id)
+            if turn_id:
+                def _escalate_cancel() -> None:
+                    with state.lock:
+                        still_stuck = state.prompt_active and state.prompt_turn_id == turn_id and state.client is client
+                    if still_stuck:
+                        try:
+                            client.force_abort_pending("用户取消后客户端未响应，已强制断开")
+                            client.close()
+                        except Exception:
+                            pass
+                t = threading.Timer(12.0, _escalate_cancel)
+                t.daemon = True
+                t.start()
         return self.detail(int(chat_id))
 
     def rollback_and_resend(
@@ -1545,8 +1758,13 @@ class AcpChatManager:
             for a in (msg_meta.get("handoffAttachments") or [])
             if isinstance(a, dict) and a.get("key")
         ]
+        orig_file_atts = [
+            {"id": a.get("id")}
+            for a in (msg_meta.get("fileAttachments") or [])
+            if isinstance(a, dict) and a.get("id")
+        ]
         new_text = str(text if text is not None else (msg.get("content") or "")).strip()
-        if not new_text and not orig_sources:
+        if not new_text and not orig_sources and not orig_file_atts:
             raise ValueError("消息不能为空")
 
         # 回退此消息及其后的所有轮次，并重置底层 CLI/ACP 会话句柄，避免保留已回退的未来上下文
@@ -1597,6 +1815,7 @@ class AcpChatManager:
             permission_mode=permission_mode,
             effort=effort,
             handoff_sources=orig_sources or None,
+            file_attachments=orig_file_atts or None,
             prompt_prefix=prior_prefix,
         )
 
@@ -1609,69 +1828,41 @@ class AcpChatManager:
         effort: str | None = None,
         cwd: str | None = None,
         title: str | None = None,
+        project_key: str | None = None,
     ) -> dict:
         chat = self.storage.get_chat_session(int(chat_id))
         if not chat:
             raise ValueError(f"聊天会话 #{chat_id} 不存在")
+        chat = self._bind_project(chat, project_key)
         fields: dict[str, Any] = {}
         if model is not None:
             fields["model"] = str(model).strip()[:160]
         if permission_mode is not None:
-            fields["permission_mode"] = str(permission_mode or "default").strip()[:64]
+            next_pm = str(permission_mode or "default").strip()[:64]
+            fields["permission_mode"] = next_pm
+            if next_pm != str(chat.get("permission_mode") or "default") and str((chat.get("meta") or {}).get("chatEngine") or "") != "acp":
+                fields["meta_patch"] = {"appliedPermissionMode": ""}
         if effort is not None:
             fields["effort"] = str(effort).strip()[:40]
         if title is not None:
             fields["title"] = str(title).strip()[:160]
-        if cwd is not None and str(cwd).strip():
-            fields["cwd"] = self._resolve_cwd({}, str(cwd))
+        if cwd is not None and str(cwd).strip() and not (chat.get("meta") or {}).get("projectKey"):
+            chat = self._retarget_chat(chat, self._resolve_cwd({}, str(cwd)), "")
         if fields:
-            self.storage.update_chat_session(int(chat_id), **fields)
+            chat = self.storage.update_chat_session(int(chat_id), **fields) or chat
         engine = str((chat.get("meta") or {}).get("chatEngine") or ("acp" if chat.get("harness") == "devin" else "cli-turn"))
-        if permission_mode is not None and engine == "acp":
-            self._apply_permission_mode(int(chat_id), str(permission_mode or "default"))
+        if engine == "acp" and (model is not None or permission_mode is not None or effort is not None):
+            try:
+                spec = self._harness_spec(str(chat.get("harness") or ""))
+            except Exception:
+                spec = {}
+            self._apply_acp_config(int(chat_id), chat=chat, spec=spec)
         if permission_mode is not None and _is_bypass_mode(permission_mode):
             for prow in self.storage.list_chat_permissions(int(chat_id), status="pending", limit=20):
                 opt_id = _pick_auto_allow_option(prow.get("options") or [])
                 if opt_id:
                     self.resolve_permission(int(prow["id"]), option_id=opt_id, actor="auto-bypass")
         return self.detail(int(chat_id))
-
-    def workspace_diff(self, chat_id: int, max_chars: int = 24000) -> dict:
-        chat = self.storage.get_chat_session(int(chat_id))
-        if not chat:
-            raise ValueError(f"聊天会话 #{chat_id} 不存在")
-        cwd = str(chat.get("cwd") or self.repo_root)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-        try:
-            st = subprocess.run(
-                ["git", "-C", cwd, "status", "--short"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6, creationflags=flags,
-            )
-            if st.returncode != 0:
-                return {"ok": True, "cwd": cwd, "isGit": False, "files": [], "diff": "", "truncated": False}
-            files = [line for line in st.stdout.splitlines() if line.strip()][:120]
-            df = subprocess.run(
-                ["git", "-C", cwd, "diff", "--no-color", "HEAD"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=flags,
-            )
-            raw_diff = df.stdout or ""
-            if not raw_diff.strip():
-                df2 = subprocess.run(
-                    ["git", "-C", cwd, "diff", "--no-color"],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=flags,
-                )
-                raw_diff = df2.stdout or ""
-            truncated = len(raw_diff) > max_chars
-            return {
-                "ok": True,
-                "cwd": cwd,
-                "isGit": True,
-                "files": files,
-                "diff": raw_diff[:max_chars],
-                "truncated": truncated,
-            }
-        except Exception as exc:
-            return {"ok": False, "cwd": cwd, "error": str(exc)}
 
     def fork_chat(
         self,
@@ -1684,6 +1875,7 @@ class AcpChatManager:
         effort: str = "",
         actor: str = "",
         instruction: str = "",
+        project_key: str | None = None,
     ) -> dict:
         src = self.storage.get_chat_session(int(source_chat_id))
         if not src:
@@ -1691,6 +1883,7 @@ class AcpChatManager:
         harness = str(target_harness or src.get("harness") or "codex")
         tid = int(src.get("task_id") or 0)
         resolved_cwd = str(cwd or src.get("cwd") or self.repo_root)
+        inherited_project = str((src.get("meta") or {}).get("projectKey") or "") if project_key is None else str(project_key or "").strip()
         title = f"Fork · {src.get('title') or ('#' + str(source_chat_id))}"[:160]
         if tid > 0:
             return self.open_chat(
@@ -1705,6 +1898,7 @@ class AcpChatManager:
                 force_seed=True,
                 new_session=True,
                 title=title,
+                project_key=inherited_project or None,
             )
         seed, _ = session_discovery.format_handoff_bundle(
             self.storage, [{"key": f"board_chat:{source_chat_id}"}],
@@ -1722,27 +1916,7 @@ class AcpChatManager:
             force_seed=True,
             new_session=True,
             title=title,
-        )
-
-    def open_in_terminal(self, chat_id: int) -> dict:
-        chat = self.storage.get_chat_session(int(chat_id))
-        if not chat:
-            raise ValueError(f"聊天会话 #{chat_id} 不存在")
-        spec = self._harness_spec(str(chat.get("harness") or ""))
-        binary = str(spec.get("resolvedPath") or spec.get("binary") or "")
-        cwd = str(chat.get("cwd") or self.repo_root)
-        sid = str(chat.get("acp_session_id") or "")
-        model = str(chat.get("model") or "")
-        argv = build_terminal_resume_argv(str(chat.get("harness") or ""), binary, session_id=sid, model=model)
-        runs_dir = Path(self.runner.runs_dir) if hasattr(self.runner, "runs_dir") else Path(self.repo_root) / "var" / "board" / "runs"
-        return client_launcher.open_cli_terminal(
-            spec,
-            cwd,
-            runs_dir,
-            prompt="",
-            model=model,
-            run_id=int(chat_id),
-            argv_override=argv,
+            project_key=inherited_project or None,
         )
 
     def close(self, chat_id: int, actor: str = "") -> dict:
@@ -1779,33 +1953,60 @@ class AcpChatManager:
             self.storage.update_chat_session(int(chat_id), meta_patch={"configOptions": result.get("configOptions")})
         return self.detail(int(chat_id))
 
-    # --------------------------------------------------------- ACP callbacks
-    def _on_process_log(self, chat_id: int, line: str) -> None:
-        line = str(line or "").strip()
-        if not line:
-            return
-        state = self._state(chat_id)
-        with state.lock:
-            if state.live_activity:
-                state.live_activity["lastLog"] = line[:240]
-                state.live_activity["updatedAt"] = time.time()
-        # Keep the last few stderr lines in session metadata for diagnosis without
-        # turning every line into a chat message.
-        chat = self.storage.get_chat_session(chat_id) or {}
-        meta = chat.get("meta") or {}
-        rows = list(meta.get("stderrTail") or [])
-        rows.append(line[:500])
-        self.storage.update_chat_session(chat_id, meta_patch={"stderrTail": rows[-8:]})
+    def shutdown_all(self, timeout: float = 3.0) -> None:
+        """网关退出时统一关闭所有活跃 ACP/CLI 子进程，防止孤儿进程死占会话锁。"""
+        self._stop.set()
+        with self._states_lock:
+            items = list(self._states.items())
+        threads: list[threading.Thread] = []
+        for cid, st in items:
+            with st.lock:
+                client = st.client
+                runner = st.turn_runner
+                cancel_evt = st.cancel_event
+                st.client = None
+                st.prompt_active = False
+            if cancel_evt is not None:
+                cancel_evt.set()
+            if runner is not None:
+                try:
+                    runner.cancel()
+                except Exception:
+                    pass
+            if client is not None:
+                def _close_one(cl=client, chat_id=cid) -> None:
+                    try:
+                        cl.close()
+                    except Exception:
+                        pass
+                    try:
+                        self.storage.update_chat_session(chat_id, status="interrupted", process_pid=None)
+                    except Exception:
+                        pass
+                t = threading.Thread(target=_close_one, daemon=True)
+                t.start()
+                threads.append(t)
+        deadline = time.time() + max(0.2, float(timeout))
+        for t in threads:
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            t.join(timeout=rem)
 
+    # --------------------------------------------------------- ACP callbacks
     def _on_process_exit(self, chat_id: int, code: int | None, exited_client: AcpClient | None = None) -> None:
         state = self._state(chat_id)
         with state.lock:
-            if exited_client is not None and state.client is not None and state.client is not exited_client:
+            # 切换项目/关闭会话时会先清空 state.client 再 close 旧进程，此时不得把新状态误覆盖为 error。
+            if exited_client is not None and state.client is not exited_client:
                 return
             was_prompt = state.prompt_active
             turn_id = state.prompt_turn_id
             state.client = None
             state.prompt_active = False
+            state.prompt_turn_id = ""
+            state.live_activity = {}
+            state.worker_thread = None
         self._cancel_pending_permissions(chat_id, "process-exited")
         if was_prompt:
             self._finalize_streaming_messages(chat_id, turn_id, "error")
@@ -1813,11 +2014,12 @@ class AcpChatManager:
         if chat and chat.get("status") not in ("closed",):
             existing_err = str(chat.get("last_error") or "").strip()
             msg = existing_err if (chat.get("status") == "error" and existing_err) else f"ACP process exited unexpectedly (code={code})"
+            summary = self._record_runtime_error(chat_id, "acp-exit", msg, engine="acp")
             self.storage.update_chat_session(
                 chat_id,
                 status="error",
                 process_pid=None,
-                last_error=msg,
+                last_error=summary[:1200],
             )
             row = self.storage.get_chat_session(chat_id) or chat
             self._notify(row, event_type="chat_error", force=True)
@@ -1838,7 +2040,30 @@ class AcpChatManager:
             # there is no active turn, so preserve the native user message.
             if prompt_active:
                 return
-            self._upsert_chunk(chat_id, "user", "text", "user:" + str(update.get("messageId") or uuid.uuid4().hex), _content_text(update.get("content")), False, turn_id)
+            chunk_text = _content_text(update.get("content"))
+            msg_key = "user:" + str(update.get("messageId") or uuid.uuid4().hex)
+            detected = context_enricher.detect_auto_context_payload(chunk_text)
+            if detected:
+                self._upsert_replace(
+                    chat_id,
+                    "user",
+                    "text",
+                    msg_key,
+                    detected["userText"],
+                    "complete",
+                    {
+                        "carryoverContext": {
+                            "content": detected["context"],
+                            "kind": detected["kind"],
+                            "title": detected["title"],
+                            "reason": detected["reason"],
+                            "charCount": detected["charCount"],
+                            "source": "acp-replay",
+                        }
+                    },
+                )
+            else:
+                self._upsert_chunk(chat_id, "user", "text", msg_key, chunk_text, False, turn_id)
         elif kind == "agent_message_chunk":
             text = _content_text(update.get("content"))
             if text:
@@ -1869,9 +2094,10 @@ class AcpChatManager:
                 self._set_activity(chat_id, "thinking", "客户端正在思考推理…")
                 self._upsert_chunk(chat_id, "assistant", "thought", t_key, text, prompt_active, turn_id)
         elif kind in ("tool_call", "tool_call_update"):
-            tool_id = str(update.get("toolCallId") or "")
+            tool_id = str(update.get("toolCallId") or update.get("tool_call_id") or "")
             if not tool_id:
                 return
+            self._flush_stream_chunks(chat_id)
             with state.lock:
                 if kind == "tool_call" and (state.active_text_key or state.active_thought_key):
                     state.stream_segment += 1
@@ -1895,6 +2121,7 @@ class AcpChatManager:
                 {"tool": merged, "turnId": turn_id},
             )
         elif kind in ("plan", "plan_update"):
+            self._flush_stream_chunks(chat_id)
             plan_id = str(update.get("planId") or update.get("id") or "current")
             self._upsert_replace(chat_id, "assistant", "plan", "plan:" + plan_id, _plan_summary(update), "complete", {"plan": update, "turnId": turn_id})
         elif kind == "notice":
@@ -1906,15 +2133,17 @@ class AcpChatManager:
         elif kind == "config_options_update":
             if update.get("configOptions"):
                 self.storage.update_chat_session(chat_id, meta_patch={"configOptions": update.get("configOptions")})
+        elif kind == "current_mode_update":
+            mode_id = str(update.get("currentModeId") or update.get("modeId") or "")
+            if mode_id:
+                self.storage.update_chat_session(chat_id, meta_patch={"appliedPermissionMode": mode_id})
         elif kind == "session_info_update":
             title = str(update.get("title") or "")
             if title:
                 self.storage.update_chat_session(chat_id, title=title[:160])
-        chat = self.storage.get_chat_session(chat_id)
-        if chat:
-            self._notify(chat)
+        self._notify_cached(chat_id)
 
-    def _upsert_chunk(self, chat_id: int, role: str, kind: str, key: str, chunk: str, streaming: bool, turn_id: str) -> None:
+    def _write_chunk_to_db(self, chat_id: int, role: str, kind: str, key: str, chunk: str, streaming: bool, turn_id: str) -> None:
         if not chunk:
             return
         existing = self.storage.get_chat_message_by_key(chat_id, key)
@@ -1937,6 +2166,19 @@ class AcpChatManager:
                 meta={"turnId": turn_id} if turn_id else {},
             )
 
+    def _flush_stream_chunks(self, chat_id: int) -> None:
+        self._chunk_buf.flush_chat(int(chat_id), self._write_chunk_to_db)
+
+    def _upsert_chunk(self, chat_id: int, role: str, kind: str, key: str, chunk: str, streaming: bool, turn_id: str) -> None:
+        if not chunk:
+            return
+        if not streaming:
+            self._flush_stream_chunks(chat_id)
+            self._write_chunk_to_db(chat_id, role, kind, key, chunk, False, turn_id)
+            return
+        if self._chunk_buf.append(chat_id, role, kind, key, chunk, True, turn_id):
+            self._flush_stream_chunks(chat_id)
+
     def _upsert_replace(self, chat_id: int, role: str, kind: str, key: str, content: str, status: str, meta: dict) -> None:
         existing = self.storage.get_chat_message_by_key(chat_id, key)
         if existing:
@@ -1947,6 +2189,7 @@ class AcpChatManager:
             self.storage.add_chat_message(chat_id, role=role, kind=kind, message_key=key, content=content, status=status, meta=meta or {})
 
     def _finalize_streaming_messages(self, chat_id: int, turn_id: str, status: str) -> None:
+        self._flush_stream_chunks(chat_id)
         for row in self.storage.list_chat_messages(chat_id, limit=1000):
             if row.get("status") != "streaming":
                 continue
@@ -1954,152 +2197,35 @@ class AcpChatManager:
                 continue
             self.storage.update_chat_message(row["id"], status=status)
 
-    # ----------------------------------------------------------- elicitation
-    def _on_elicitation(self, chat_id: int, params: dict[str, Any]) -> dict[str, Any]:
-        mode = str(params.get("mode") or "")
-        url = str(params.get("url") or "")
-        message = str(params.get("message") or "CLI 需要用户在浏览器中完成授权")
-        json_id = str(params.get("_requestId") or "")
-        if mode == "url" and url:
-            options = [
-                {"optionId": "accept", "name": "打开浏览器授权", "kind": "allow_once"},
-                {"optionId": "decline", "name": "拒绝", "kind": "reject_once"},
-            ]
-            title = "浏览器授权请求"
-            description = message + "\n\n" + url
-        else:
-            options = [
-                {"optionId": "decline", "name": "关闭", "kind": "reject_once"},
-            ]
-            title = "CLI 信息请求"
-            description = message + "\n\n网关暂未实现该表单；请选择关闭。"
-        perm = self.storage.create_chat_permission(
-            chat_id,
-            json_request_id=json_id,
-            acp_session_id=str(params.get("sessionId") or ""),
-            title=title,
-            description=description,
-            subject={"elicitation": {k: v for k, v in params.items() if k != "_requestId"}},
-            options=options,
-        )
-        state = self._state(chat_id)
-        event = threading.Event()
-        with state.lock:
-            state.permission_events[int(perm["id"])] = event
-            if json_id:
-                state.permission_by_json_id[json_id] = int(perm["id"])
-        chat = self.storage.get_chat_session(chat_id) or {"id": chat_id, "task_id": 0, "harness": "chat"}
-        self._notify(chat, event_type="chat_permission", force=True)
-        event.wait()
-        row = self.storage.get_chat_permission(int(perm["id"])) or {}
-        with state.lock:
-            state.permission_events.pop(int(perm["id"]), None)
-            if json_id:
-                state.permission_by_json_id.pop(json_id, None)
-        if row.get("status") == "selected" and row.get("selected_option_id") == "accept" and mode == "url" and url:
-            try:
-                webbrowser.open(url, new=2)
-            except Exception:
-                pass
-            return {"action": "accept"}
-        if row.get("status") == "selected" and row.get("selected_option_id") == "decline":
-            return {"action": "decline"}
-        return {"action": "cancel"}
+    @staticmethod
+    def _build_carryover_meta(carryover: str, *, reason: str = "", source: str = "session-recovery") -> dict[str, Any]:
+        return {
+            "content": carryover,
+            "kind": "recovery",
+            "title": "会话续接上下文",
+            "reason": reason or "会话过期或中断自动补全",
+            "charCount": len(carryover),
+            "source": source,
+        }
 
-    # ----------------------------------------------------------- permissions
-    def _on_permission(self, chat_id: int, params: dict[str, Any]) -> dict[str, Any]:
-        tool_call = params.get("toolCall") or {}
-        title = str(tool_call.get("title") or params.get("title") or "权限请求")
-        description = str(tool_call.get("description") or params.get("description") or "")
-        options = params.get("options") or []
-        json_id = str(params.get("_requestId") or "")
-        chat_row = self.storage.get_chat_session(chat_id) or {}
-        if _is_bypass_mode(str(chat_row.get("permission_mode") or "")):
-            auto_opt = _pick_auto_allow_option(options if isinstance(options, list) else [])
-            if auto_opt:
-                perm = self.storage.create_chat_permission(
-                    chat_id,
-                    json_request_id=json_id,
-                    acp_session_id=str(params.get("sessionId") or ""),
-                    title=title,
-                    description=description,
-                    subject=tool_call if isinstance(tool_call, dict) else {},
-                    options=options if isinstance(options, list) else [],
-                )
-                self.storage.resolve_chat_permission(int(perm["id"]), status="selected", option_id=auto_opt, resolver="auto-bypass")
-                return {"outcome": {"outcome": "selected", "optionId": auto_opt}}
-        perm = self.storage.create_chat_permission(
-            chat_id,
-            json_request_id=json_id,
-            acp_session_id=str(params.get("sessionId") or ""),
-            title=title,
-            description=description,
-            subject=tool_call if isinstance(tool_call, dict) else {},
-            options=options if isinstance(options, list) else [],
-        )
-        state = self._state(chat_id)
-        event = threading.Event()
-        with state.lock:
-            state.permission_events[int(perm["id"])] = event
-            if json_id:
-                state.permission_by_json_id[json_id] = int(perm["id"])
-        chat = self.storage.get_chat_session(chat_id) or {"id": chat_id, "task_id": 0, "harness": "chat"}
-        self._notify(chat, event_type="chat_permission", force=True)
-        event.wait()
-        row = self.storage.get_chat_permission(int(perm["id"])) or {}
-        with state.lock:
-            state.permission_events.pop(int(perm["id"]), None)
-            if json_id:
-                state.permission_by_json_id.pop(json_id, None)
-        if row.get("status") == "selected" and row.get("selected_option_id"):
-            return {"outcome": {"outcome": "selected", "optionId": str(row.get("selected_option_id"))}}
-        return {"outcome": {"outcome": "cancelled"}}
-
-    def resolve_permission(self, permission_id: int, option_id: str = "", actor: str = "") -> dict:
-        row = self.storage.get_chat_permission(int(permission_id))
-        if not row:
-            raise ValueError(f"权限请求 #{permission_id} 不存在")
-        option_id = str(option_id or "")
-        if row.get("status") == "pending":
-            if option_id:
-                row = self.storage.resolve_chat_permission(int(permission_id), status="selected", option_id=option_id, resolver=actor) or row
-            else:
-                row = self.storage.resolve_chat_permission(int(permission_id), status="cancelled", resolver=actor) or row
-        if option_id == "switch_bypass":
-            cid = int(row.get("chat_id") or 0)
-            if cid:
-                c_row = self.storage.get_chat_session(cid) or {}
-                next_mode = "dangerous" if str(c_row.get("harness") or "") == "devin" else "bypass"
-                self.storage.update_chat_session(cid, permission_mode=next_mode, meta_patch={"appliedPermissionMode": "bypass"})
-        state = self._state(int(row.get("chat_id") or 0))
-        with state.lock:
-            event = state.permission_events.get(int(permission_id))
-        if event:
-            event.set()
-        chat = self.storage.get_chat_session(int(row.get("chat_id") or 0)) or {"id": row.get("chat_id"), "task_id": 0, "harness": "chat"}
-        self._notify(chat, event_type="chat_permission", force=True)
-        return {"permission": _permission_public(row), "chat": self.detail(int(row.get("chat_id") or 0))}
-
-    def _on_inbound_cancel(self, chat_id: int, request_id: Any) -> None:
-        key = str(request_id or "")
-        if not key:
+    def _attach_carryover_to_turn_user_msg(self, chat_id: int, turn_id: str, carryover: str, *, reason: str = "") -> None:
+        if not carryover:
             return
-        state = self._state(chat_id)
-        with state.lock:
-            perm_id = state.permission_by_json_id.get(key)
-        if perm_id:
-            self.storage.resolve_chat_permission(perm_id, status="cancelled", resolver="agent-cancelled")
-            with state.lock:
-                event = state.permission_events.get(int(perm_id))
-            if event:
-                event.set()
-
-    def _cancel_pending_permissions(self, chat_id: int, resolver: str) -> None:
-        state = self._state(chat_id)
-        pending = self.storage.list_chat_permissions(chat_id, status="pending", limit=100)
-        for row in pending:
-            self.storage.resolve_chat_permission(int(row["id"]), status="cancelled", resolver=resolver)
-        with state.lock:
-            events = list(state.permission_events.values())
-        for event in events:
-            event.set()
+        rows = self.storage.list_chat_messages(chat_id, limit=80)
+        target = None
+        for row in reversed(rows):
+            if row.get("role") != "user":
+                continue
+            meta = row.get("meta") or {}
+            if turn_id and str(meta.get("turnId") or "") == str(turn_id):
+                target = row
+                break
+            if target is None:
+                target = row
+        if target is None:
+            return
+        self.storage.update_chat_message(
+            int(target["id"]),
+            meta_patch={"carryoverContext": self._build_carryover_meta(carryover, reason=reason)},
+        )
+        self._notify_cached(chat_id)

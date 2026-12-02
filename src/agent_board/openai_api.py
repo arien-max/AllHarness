@@ -15,6 +15,30 @@ from urllib.parse import urlsplit
 
 from .security import write_private_text
 
+# 2026 主流 agent 模型已进入 1M 上下文时代；这里保存的是“单次输出预算”
+# 与“模型上下文窗口”两个不同概念，避免继续把二者混成一个 4096 上限。
+MIN_OUTPUT_TOKENS = 128
+DEFAULT_OUTPUT_TOKENS = 25_000
+MAX_OUTPUT_TOKENS = 1_048_576
+MIN_CONTEXT_TOKENS = 4_096
+DEFAULT_CONTEXT_TOKENS = 1_048_576
+MAX_CONTEXT_TOKENS = 4_194_304
+
+
+def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        number = default
+    return max(minimum, min(maximum, number))
+
+
+def _key_state(entry: dict[str, Any], now: int | None = None) -> tuple[str, int, bool, int]:
+    """Return (active_key, expires_at, expired, expired_at) for a stored provider."""
+    key = str((entry or {}).get("apiKey") or "").strip()
+    expired_at = int((entry or {}).get("apiKeyExpiredAt") or 0)
+    return key, 0, False, expired_at
+
 
 def _mask_key(secret: str) -> str:
     raw = str(secret or "").strip()
@@ -43,9 +67,19 @@ def normalize_chat_completions_url(base_url: str) -> str:
     return raw + "/chat/completions"
 
 
+def _slug_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9-]+", "-", str(text or "").strip().lower()).strip("-")
+
+
 def _slug_id(text: str) -> str:
-    slug = re.sub(r"[^a-z0-9-]+", "-", str(text or "").strip().lower()).strip("-")
+    slug = _slug_text(text)
     return slug[:48] or f"api-{int(time.time())}"
+
+
+def _suffixed_slug(text: str, suffix: str) -> str:
+    base = _slug_text(text) or "api"
+    keep = max(1, 48 - len(suffix))
+    return (base[:keep].rstrip("-") or "api") + suffix
 
 
 class OpenAiProviderStore:
@@ -79,9 +113,12 @@ class OpenAiProviderStore:
     def _write_raw(self, data: dict[str, Any]) -> None:
         write_private_text(self.config_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
+
     @staticmethod
     def _sanitize(entry: dict[str, Any], *, include_secret: bool = False) -> dict[str, Any]:
-        key = str(entry.get("apiKey") or "").strip()
+        stored_key, expires_at, expired, expired_at = _key_state(entry)
+        key = stored_key
+        expires_in = 0
         out = {
             "id": str(entry.get("id") or ""),
             "name": str(entry.get("name") or entry.get("model") or entry.get("id") or ""),
@@ -90,8 +127,12 @@ class OpenAiProviderStore:
             "model": str(entry.get("model") or ""),
             "apiKeyMasked": _mask_key(key),
             "hasApiKey": bool(key),
+            "apiKeyExpired": bool(expired or (not key and expired_at)),
+            "apiKeyExpiresAt": expires_at if key else 0,
+            "apiKeyExpiresInSec": expires_in,
             "temperature": float(entry.get("temperature") if entry.get("temperature") is not None else 0.2),
-            "maxTokens": int(entry.get("maxTokens") or 4096),
+            "maxTokens": _bounded_int(entry.get("maxTokens"), DEFAULT_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+            "contextTokens": _bounded_int(entry.get("contextTokens"), DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS),
             "timeoutSec": int(entry.get("timeoutSec") or 120),
             "stream": entry.get("stream", True) is not False,
             "useForChat": entry.get("useForChat", True) is not False,
@@ -106,9 +147,11 @@ class OpenAiProviderStore:
 
     def list_providers(self, *, include_secrets: bool = False) -> list[dict[str, Any]]:
         with self._lock:
+            data = self._read_raw()
+
             rows = [
                 self._sanitize(x, include_secret=include_secrets)
-                for x in (self._read_raw().get("providers") or [])
+                for x in (data.get("providers") or [])
                 if isinstance(x, dict) and str(x.get("id") or "").strip()
             ]
         return rows
@@ -156,19 +199,15 @@ class OpenAiProviderStore:
             name = model
 
         raw_id = str(payload.get("id") or "").strip().lower()
-        pid = _slug_id(raw_id or f"{name}-{model}")
+        # 自动 ID 以模型为基准；名称只是展示名。旧逻辑用 name-model 拼接，
+        # 名称缺省等于模型时会出现 deepseek-v4.1-flash-deepseek-v4.1-flash 这种重复 ID。
+        pid = _slug_id(raw_id or model)
 
         try:
             temp = float(payload.get("temperature") if payload.get("temperature") not in (None, "") else 0.2)
         except (TypeError, ValueError):
             temp = 0.2
         temp = max(0.0, min(2.0, temp))
-
-        try:
-            max_tokens = int(payload.get("maxTokens") or 4096)
-        except (TypeError, ValueError):
-            max_tokens = 4096
-        max_tokens = max(128, min(65536, max_tokens))
 
         try:
             timeout_sec = int(payload.get("timeoutSec") or 120)
@@ -181,13 +220,53 @@ class OpenAiProviderStore:
 
         with self._lock:
             data = self._read_raw()
+
             entries = [x for x in (data.get("providers") or []) if isinstance(x, dict)]
+            if not raw_id:
+                # 同一个 endpoint+model 视为同一条连接配置（避免重复卡片）；
+                # 同模型但不同 endpoint 自动追加宿主后缀，避免静默互相覆盖。
+                wanted_cfg = (base_url.rstrip("/").lower(), model)
+                endpoint_existing = next(
+                    (
+                        x for x in entries
+                        if (str(x.get("baseUrl") or "").rstrip("/").lower(), str(x.get("model") or "")) == wanted_cfg
+                    ),
+                    None,
+                )
+                if endpoint_existing:
+                    pid = str(endpoint_existing.get("id") or pid)
+                else:
+                    taken = {str(x.get("id") or "").lower() for x in entries}
+                    if pid.lower() in taken:
+                        host_slug = _slug_id(urlsplit(base_url).netloc or base_url)
+                        stem = f"{model}-{host_slug}" if host_slug != pid else model
+                        seq = 2
+                        candidate = _slug_id(stem)
+                        while candidate.lower() in taken:
+                            suffix = f"-{seq}"
+                            candidate = _suffixed_slug(stem, suffix)
+                            seq += 1
+                        pid = candidate
             existing = next((x for x in entries if str(x.get("id") or "").lower() == pid.lower()), None)
-            api_key = str(existing.get("apiKey") or "") if existing else ""
+            max_input = payload.get("maxTokens")
+            if max_input in (None, "") and existing:
+                max_input = existing.get("maxTokens")
+            max_tokens = _bounded_int(max_input, DEFAULT_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS)
+            context_input = payload.get("contextTokens")
+            if context_input in (None, "") and existing:
+                context_input = existing.get("contextTokens")
+            context_tokens = _bounded_int(context_input, DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+            existing_key, _existing_expires_at, _existing_expired, existing_expired_at = _key_state(existing or {})
+            api_key = existing_key
+            api_key_expired_at = existing_expired_at if not api_key else 0
             if raw_key and not _is_masked_key(raw_key):
+                # 密钥是用户显式登记的本机连接凭据：保存后永久有效；
+                # 编辑其它字段但密钥留空时继续复用，只有替换/显式清除才改变。
                 api_key = raw_key
+                api_key_expired_at = 0
             if payload.get("clearApiKey") is True:
                 api_key = ""
+                api_key_expired_at = 0
 
             if not entries and payload.get("isDefaultCompressor") is None:
                 is_default_comp = True
@@ -202,8 +281,11 @@ class OpenAiProviderStore:
                 "baseUrl": base_url.rstrip("/"),
                 "model": model,
                 "apiKey": api_key,
+                "apiKeyExpiresAt": 0,
+                "apiKeyExpiredAt": api_key_expired_at if not api_key else 0,
                 "temperature": temp,
                 "maxTokens": max_tokens,
+                "contextTokens": context_tokens,
                 "timeoutSec": timeout_sec,
                 "stream": payload.get("stream", True) is not False,
                 "useForChat": payload.get("useForChat", True) is not False,
@@ -279,6 +361,82 @@ def _extract_error_message(exc: urllib.error.HTTPError) -> str:
         return f"HTTP {exc.code}: {exc.reason}"
 
 
+def _token_numbers(text: str) -> list[int]:
+    numbers: list[int] = []
+    body = re.sub(r"^HTTP\s+\d+\s*:\s*", "", str(text or ""), flags=re.IGNORECASE)
+    for token in re.findall(r"\d[\d,]*(?:\.\d+)?\s*[kKmM]?\b", body):
+        match = re.match(r"^([\d,]+(?:\.\d+)?)\s*([kKmM])?$", token)
+        if not match:
+            continue
+        try:
+            value = float(match.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        unit = (match.group(2) or "").lower()
+        if unit == "k":
+            value *= 1024
+        elif unit == "m":
+            value *= 1024 * 1024
+        numbers.append(int(value))
+    return numbers
+
+
+def _estimate_messages_tokens(messages: list[dict[str, str]]) -> int:
+    total = 0
+    for message in messages or []:
+        content = str((message or {}).get("content") or "")
+        total += 4 + max(1, int(round(len(content) / 3.2)))
+    return total
+
+
+def _compatibility_retry_payload(payload: dict[str, Any], error_message: str) -> tuple[dict[str, Any] | None, str]:
+    """Return a conservative one-step retry payload for common OpenAI-compatible 400s."""
+    lower = str(error_message or "").lower()
+    current_key = "max_tokens" if "max_tokens" in payload else ("max_completion_tokens" if "max_completion_tokens" in payload else "")
+    mentions_output_limit = any(term in lower for term in (
+        "max_tokens", "max_completion_tokens", "maximum output", "max output", "output tokens", "output length",
+    ))
+    unsupported_param = any(term in lower for term in (
+        "unsupported parameter", "unknown parameter", "unrecognized parameter", "unexpected field",
+        "unknown field", "unsupported field",
+    ))
+    output_param_unsupported = unsupported_param or (
+        "max_tokens" in lower and "not supported" in lower
+        and not any(term in lower for term in ("value", "range", "maximum", "at most", "between"))
+    )
+
+    if current_key and mentions_output_limit:
+        requested = int(payload.get(current_key) or 0)
+        next_payload = dict(payload)
+        if current_key == "max_tokens" and output_param_unsupported:
+            next_payload.pop("max_tokens", None)
+            next_payload["max_completion_tokens"] = requested
+            return next_payload, "max_tokens→max_completion_tokens"
+        if output_param_unsupported and current_key == "max_completion_tokens":
+            next_payload.pop("max_completion_tokens", None)
+            return next_payload, "omit output token parameter"
+        candidates = [n for n in _token_numbers(error_message) if MIN_OUTPUT_TOKENS <= n < requested]
+        negotiated = max(candidates) if candidates else int(requested // 2)
+        if MIN_OUTPUT_TOKENS <= negotiated < requested:
+            next_payload[current_key] = negotiated
+            return next_payload, f"output tokens {requested}→{negotiated}"
+
+    if "temperature" in payload and "temperature" in lower:
+        next_payload = dict(payload)
+        fixed = re.search(r"(?:fixed at|must be|only supports?)\s*(\d+(?:\.\d+)?)", lower)
+        if fixed:
+            next_payload["temperature"] = float(fixed.group(1))
+            return next_payload, f"temperature→{fixed.group(1)}"
+        next_payload.pop("temperature", None)
+        return next_payload, "omit temperature"
+
+    if "stream_options" in payload and ("stream_options" in lower or not mentions_output_limit):
+        next_payload = dict(payload)
+        next_payload.pop("stream_options", None)
+        return next_payload, "omit stream_options"
+    return None, ""
+
+
 def stream_chat_completion(
     provider: dict[str, Any],
     messages: list[dict[str, str]],
@@ -301,14 +459,29 @@ def stream_chat_completion(
         raise ValueError("OpenAI API 配置缺少模型名")
 
     use_stream = provider.get("stream", True) is not False if stream is None else bool(stream)
-    temp = float(provider.get("temperature") if temperature is None else temperature)
-    max_tok = int(provider.get("maxTokens") or 4096) if max_tokens is None else int(max_tokens)
+    raw_temp = provider.get("temperature") if temperature is None else temperature
+    temp = float(0.2 if raw_temp in (None, "") else raw_temp)
+    requested_max_tok = _bounded_int(
+        provider.get("maxTokens") if max_tokens is None else max_tokens,
+        DEFAULT_OUTPUT_TOKENS,
+        MIN_OUTPUT_TOKENS,
+        MAX_OUTPUT_TOKENS,
+    )
+    max_tok = requested_max_tok
+    context_tokens = _bounded_int(provider.get("contextTokens"), DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+    estimated_input_tokens = _estimate_messages_tokens(messages)
+    available_output = context_tokens - estimated_input_tokens - 256
+    if available_output < MIN_OUTPUT_TOKENS:
+        raise ValueError(
+            f"输入约 {estimated_input_tokens:,} tokens，已超过 {context_tokens:,} 上下文窗口的安全预算；请先压缩或拆分上下文"
+        )
+    max_tok = min(max_tok, available_output)
     timeout = int(provider.get("timeoutSec") or 120) if timeout_sec is None else int(timeout_sec)
 
     headers = {
         "Content-Type": "application/json",
         "Accept": "text/event-stream" if use_stream else "application/json",
-        "User-Agent": "FlowOps-AgentBoard/1.0",
+        "User-Agent": "AllHarness/0.2",
     }
     api_key = str(provider.get("apiKey") or "").strip()
     if api_key:
@@ -333,24 +506,32 @@ def stream_chat_completion(
         )
         return urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context())
 
-    try:
-        resp = _open_request(body_obj)
-    except urllib.error.HTTPError as exc:
-        if use_stream and exc.code == 400 and "stream_options" in body_obj:
-            body_obj.pop("stream_options", None)
-            try:
-                resp = _open_request(body_obj)
-            except urllib.error.HTTPError as exc2:
-                raise RuntimeError(_extract_error_message(exc2)) from exc2
-        else:
-            raise RuntimeError(_extract_error_message(exc)) from exc
-    except Exception as exc:
-        raise RuntimeError(f"请求 OpenAI API 失败: {exc}") from exc
+    compatibility_retries: list[str] = []
+    resp = None
+    for _attempt in range(4):
+        try:
+            resp = _open_request(body_obj)
+            break
+        except urllib.error.HTTPError as exc:
+            message = _extract_error_message(exc)
+            if exc.code not in (400, 422):
+                raise RuntimeError(message) from exc
+            retry_payload, note = _compatibility_retry_payload(body_obj, message)
+            if retry_payload is None or not note or note in compatibility_retries:
+                raise RuntimeError(message) from exc
+            compatibility_retries.append(note)
+            body_obj = retry_payload
+        except Exception as exc:
+            raise RuntimeError(f"请求 OpenAI API 失败: {exc}") from exc
+    if resp is None:
+        raise RuntimeError("请求 OpenAI API 失败：兼容性重试后仍无响应")
 
     text_parts: list[str] = []
     thought_parts: list[str] = []
     usage_data: dict[str, Any] = {}
     stop_reason = "end_turn"
+    output_key = "max_tokens" if "max_tokens" in body_obj else ("max_completion_tokens" if "max_completion_tokens" in body_obj else "")
+    max_tokens_used = int(body_obj.get(output_key) or 0) if output_key else 0
 
     with resp:
         ctype = str(resp.headers.get("Content-Type") or "").lower()
@@ -382,6 +563,11 @@ def stream_chat_completion(
                 "usage": usage_data,
                 "stopReason": stop_reason,
                 "model": str(parsed.get("model") or model),
+                "maxTokensRequested": requested_max_tok,
+                "maxTokensUsed": max_tokens_used,
+                "estimatedInputTokens": estimated_input_tokens,
+                "contextTokens": context_tokens,
+                "compatibilityRetries": compatibility_retries,
             }
 
         for raw_line in resp:
@@ -432,6 +618,11 @@ def stream_chat_completion(
         "usage": usage_data,
         "stopReason": stop_reason,
         "model": model,
+        "maxTokensRequested": requested_max_tok,
+        "maxTokensUsed": max_tokens_used,
+        "estimatedInputTokens": estimated_input_tokens,
+        "contextTokens": context_tokens,
+        "compatibilityRetries": compatibility_retries,
     }
 
 

@@ -13,7 +13,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
+import threading
+import time
 from typing import Any
 
 from .session_discovery import _redact_secrets
@@ -21,6 +22,19 @@ from .session_discovery import _redact_secrets
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _SAFE_WT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _MAX_PATCH_CHARS = 24_000
+_REPO_LOCKS_GUARD = threading.Lock()
+_REPO_LOCKS: dict[str, threading.RLock] = {}
+
+
+def git_repo_lock(repo_root: str | Path) -> threading.RLock:
+    """Per-repository reentrant lock to serialize Git index/worktree mutations."""
+    key = _norm_path(repo_root)
+    with _REPO_LOCKS_GUARD:
+        lk = _REPO_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _REPO_LOCKS[key] = lk
+        return lk
 
 
 def _norm_path(p: str | Path) -> str:
@@ -44,18 +58,31 @@ def _git(
     if read_only:
         env["GIT_OPTIONAL_LOCKS"] = "0"
     cmd = ["git", "-c", "core.quotepath=false", "-C", str(cwd or repo_root), *args]
-    try:
-        proc = subprocess.run(
-            cmd,
-            input=input_bytes,
-            capture_output=True,
-            timeout=timeout,
-            env=env,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        return proc.returncode, proc.stdout or b"", proc.stderr or b""
-    except (OSError, subprocess.SubprocessError) as exc:
-        return 1, b"", str(exc).encode("utf-8", errors="replace")
+    if read_only:
+        try:
+            proc = subprocess.run(
+                cmd, input=input_bytes, capture_output=True, timeout=timeout,
+                env=env, creationflags=_CREATE_NO_WINDOW,
+            )
+            return proc.returncode, proc.stdout or b"", proc.stderr or b""
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 1, b"", str(exc).encode("utf-8", errors="replace")
+
+    with git_repo_lock(repo_root):
+        for attempt in range(3):
+            try:
+                proc = subprocess.run(
+                    cmd, input=input_bytes, capture_output=True, timeout=timeout,
+                    env=env, creationflags=_CREATE_NO_WINDOW,
+                )
+                err = proc.stderr or b""
+                if proc.returncode != 0 and attempt < 2 and (b"index.lock" in err or b"Unable to create" in err):
+                    time.sleep(0.08 * (attempt + 1))
+                    continue
+                return proc.returncode, proc.stdout or b"", err
+            except (OSError, subprocess.SubprocessError) as exc:
+                return 1, b"", str(exc).encode("utf-8", errors="replace")
+        return 1, b"", b"git command failed after retries"
 
 
 def _git_text(
@@ -282,6 +309,22 @@ def _run_setup_hook(repo_root: Path, wt_path: Path, setup_hook: str = "") -> lis
     return log
 
 
+def _normalize_sparse_paths(root: Path, sparse_paths: list[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (sparse_paths or []):
+        p = str(raw or "").replace("\\", "/").strip().strip("/")
+        if p.startswith("@") and "::" in p:
+            p = p.split("::", 1)[1].strip().strip("/")
+        if not p or p in (".", "*") or ".." in p.split("/"):
+            continue
+        pat = f"/{p}/" if (root / p).is_dir() else f"/{p}"
+        if pat not in seen:
+            seen.add(pat)
+            out.append(pat)
+    return out
+
+
 def ensure_worktree(
     repo_root: str | Path,
     task_id: int | str,
@@ -290,43 +333,78 @@ def ensure_worktree(
     branch: str = "",
     base_ref: str = "HEAD",
     setup_hook: str = "",
+    run_setup: bool = True,
+    sparse_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     root = Path(repo_root).resolve()
     raw_name = str(name or f"task-{task_id}").strip()
-    if not _SAFE_WT_NAME.fullmatch(raw_name):
+    if raw_name in (".", "..") or not _SAFE_WT_NAME.fullmatch(raw_name):
         return {"ok": False, "error": f"非法 worktree 名称: {raw_name}"}
-    target = (root / ".agents" / "worktrees" / raw_name).resolve()
+    target = _safe_rel(root, f".agents/worktrees/{raw_name}")
+    if not target:
+        return {"ok": False, "error": "Worktree 路径越出仓库"}
     target_branch = str(branch or f"board/{raw_name}").strip()
     base = str(base_ref or "HEAD").strip()
+    if target_branch.startswith("-") or base.startswith("-"):
+        return {"ok": False, "error": "非法 Git 引用"}
 
-    existing = { _norm_path(w["path"]): w for w in _parse_porcelain(root) }
-    t_norm = _norm_path(target)
-    if t_norm in existing and target.is_dir():
-        return {
-            "ok": True,
-            "reused": True,
-            "path": str(target),
-            "branch": str(existing[t_norm].get("branch") or target_branch),
-            "name": f"worktree:{raw_name}",
-            "setupLog": [],
-        }
+    with git_repo_lock(root):
+        existing = { _norm_path(w["path"]): w for w in _parse_porcelain(root) }
+        t_norm = _norm_path(target)
+        if t_norm in existing and target.is_dir():
+            return {
+                "ok": True,
+                "reused": True,
+                "path": str(target),
+                "branch": str(existing[t_norm].get("branch") or target_branch),
+                "name": f"worktree:{raw_name}",
+                "setupLog": [],
+            }
+        if target.exists() and t_norm not in existing:
+            shutil.rmtree(target, ignore_errors=True)
+            _git_text(root, ["worktree", "prune"], timeout=10, read_only=False)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    code, _, err = _git_text(
-        root, ["worktree", "add", "-b", target_branch, str(target), base], timeout=30, read_only=False,
-    )
-    if code != 0:
-        # Branch may already exist from a prior run; attach directly if possible.
-        code2, _, err2 = _git_text(
-            root, ["worktree", "add", str(target), target_branch], timeout=30, read_only=False,
-        )
-        if code2 != 0:
-            return {"ok": False, "error": (err2 or err or "git worktree add 失败").strip()[:400]}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        sparse_list = _normalize_sparse_paths(root, sparse_paths)
+        if sparse_list:
+            code, _, err = _git_text(
+                root, ["worktree", "add", "--no-checkout", "-b", target_branch, str(target), base],
+                timeout=30, read_only=False,
+            )
+            if code != 0 and "already exists" in (err or ""):
+                code, _, err = _git_text(
+                    root, ["worktree", "add", "--no-checkout", str(target), target_branch],
+                    timeout=30, read_only=False,
+                )
+            if code != 0:
+                return {"ok": False, "error": (err or "git worktree add 失败").strip()[:400]}
+            c_sp, _, err_sp = _git_text(
+                root, ["sparse-checkout", "set", "--no-cone", *sparse_list],
+                cwd=target, timeout=20, read_only=False,
+            )
+            if c_sp != 0:
+                remove_worktree(root, target, force=True, delete_branch=False)
+                return {"ok": False, "error": (err_sp or "git sparse-checkout 失败").strip()[:400]}
+            c_co, _, err_co = _git_text(root, ["checkout"], cwd=target, timeout=30, read_only=False)
+            if c_co != 0:
+                remove_worktree(root, target, force=True, delete_branch=False)
+                return {"ok": False, "error": (err_co or "git sparse checkout 失败").strip()[:400]}
+        else:
+            code, _, err = _git_text(
+                root, ["worktree", "add", "-b", target_branch, str(target), base], timeout=90, read_only=False,
+            )
+            if code != 0 and "already exists" in (err or ""):
+                code, _, err = _git_text(
+                    root, ["worktree", "add", str(target), target_branch], timeout=90, read_only=False,
+                )
+            if code != 0:
+                return {"ok": False, "error": (err or "git worktree add 失败").strip()[:400]}
 
-    setup_log = _run_setup_hook(root, target, setup_hook=setup_hook)
+    setup_log = _run_setup_hook(root, target, setup_hook=setup_hook) if run_setup else []
     return {
         "ok": True,
         "reused": False,
+        "sparse": bool(sparse_list),
         "path": str(target),
         "branch": target_branch,
         "baseRef": base,
@@ -418,162 +496,187 @@ def diff_worktree(repo_root: str | Path, worktree_path: str | Path, *, base_ref:
     }
 
 
-def _main_repo_in_progress_git_op(root: Path) -> str:
-    """Return active Git operation name if main repo is mid-merge/rebase/cherry-pick."""
-    code, out, _ = _git_text(root, ["rev-parse", "--git-dir"], cwd=root, timeout=5)
-    if code != 0 or not out.strip():
-        return ""
-    git_dir = Path(out.strip())
-    if not git_dir.is_absolute():
-        git_dir = (root / git_dir).resolve()
-    for marker, label in (
-        ("MERGE_HEAD", "merge"),
-        ("REBASE_HEAD", "rebase"),
-        ("rebase-merge", "rebase"),
-        ("rebase-apply", "rebase"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ):
-        if (git_dir / marker).exists():
-            return label
-    return ""
-
-
 def integrate_worktree(
     repo_root: str | Path,
     worktree_path: str | Path,
     *,
-    mode: str = "patch",
+    mode: str = "auto",
     base_ref: str = "",
     cleanup: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     root = Path(repo_root).resolve()
-    entry, kind = _find_registered(root, worktree_path)
-    if kind == "missing" or not entry:
-        return {"ok": False, "error": f"Worktree 未注册或不存在: {worktree_path}"}
-    if kind == "main":
-        return {"ok": False, "error": "不能将主工作区集成到自身"}
-    wt = Path(entry["path"])
-    if not wt.is_dir():
-        return {"ok": False, "error": f"Worktree 目录不存在: {wt}"}
+    with git_repo_lock(root):
+        entry, kind = _find_registered(root, worktree_path)
+        if kind == "missing" or not entry:
+            return {"ok": False, "error": f"Worktree 未注册或不存在: {worktree_path}"}
+        if kind == "main":
+            return {"ok": False, "error": "不能将主工作区集成到自身"}
+        wt = Path(entry["path"])
+        if not wt.is_dir():
+            return {"ok": False, "error": f"Worktree 目录不存在: {wt}"}
 
-    mode_norm = str(mode or "patch").strip().lower()
-    if mode_norm not in ("patch", "merge"):
-        return {"ok": False, "error": f"不支持的集成模式: {mode}"}
+        mode_norm = str(mode or "auto").strip().lower()
+        if mode_norm not in ("auto", "patch", "merge"):
+            return {"ok": False, "error": f"不支持的集成模式: {mode}"}
 
-    resolved_base = _resolve_base_ref(root, wt, base_ref)
+        resolved_base = _resolve_base_ref(root, wt, base_ref)
 
-    if mode_norm == "merge":
-        c_dirty, out_dirty, _ = _git_text(root, ["status", "--porcelain=v1"], cwd=wt, timeout=8)
-        if c_dirty == 0 and out_dirty.strip():
-            return {"ok": False, "error": "merge 模式要求 Worktree 内没有未提交改动；请先提交或使用 patch 模式"}
-        branch = str(entry.get("branch") or "")
-        if not branch:
-            return {"ok": False, "error": "Worktree 处于 detached HEAD，无法 merge，请使用 patch 模式"}
-        if dry_run:
-            # Prefer Git 2.38+ `merge-tree --write-tree` (zero working-tree mutation).
-            c_mt, out_mt, err_mt = _git_text(root, ["merge-tree", "--write-tree", "HEAD", branch], cwd=root, timeout=20)
-            if c_mt == 0:
+        if mode_norm == "merge":
+            c_dirty, out_dirty, _ = _git_text(root, ["status", "--porcelain=v1"], cwd=wt, timeout=8)
+            if c_dirty == 0 and out_dirty.strip():
+                return {"ok": False, "error": "merge 模式要求 Worktree 内没有未提交改动；请先提交或使用 auto/patch 模式"}
+            branch = str(entry.get("branch") or "")
+            if not branch:
+                return {"ok": False, "error": "Worktree 处于 detached HEAD，无法 merge，请使用 auto/patch 模式"}
+            if dry_run:
+                c_m, out_m, err_m = _git_text(root, ["merge-tree", "--write-tree", "--messages", "HEAD", branch], cwd=root, timeout=20)
+                if c_m != 0:
+                    return {"ok": False, "conflict": c_m == 1, "error": "合并预检未通过，主工作区未修改", "conflictDetails": (err_m or out_m)[:1500]}
                 return {"ok": True, "dryRun": True, "conflict": False, "mode": "merge", "branch": branch}
-            combined_mt = (err_mt or out_mt or "").lower()
-            if "unknown" not in combined_mt and "usage:" not in combined_mt and c_mt == 1:
-                return {"ok": False, "conflict": True, "error": "存在合并冲突，未修改主工作区", "conflictDetails": (err_mt or out_mt)[:1500]}
-            # Fallback for Git < 2.38: isolated temporary detached worktree (never touch main workspace).
-            with tempfile.TemporaryDirectory(prefix="meshbaton-merge-check-") as tmp_dir:
-                tmp_wt = Path(tmp_dir) / "wt"
-                c_add, _, err_add = _git_text(root, ["worktree", "add", "--detach", str(tmp_wt), "HEAD"], cwd=root, timeout=15, read_only=False)
-                if c_add != 0:
-                    return {"ok": False, "error": f"创建隔离预检工作区失败: {err_add[:400]}"}
-                try:
-                    c_m, out_m, err_m = _git_text(root, ["merge", "--no-commit", "--no-ff", branch], cwd=tmp_wt, timeout=20, read_only=False)
-                    if c_m != 0:
-                        return {"ok": False, "conflict": True, "error": "存在合并冲突，未修改主工作区", "conflictDetails": (err_m or out_m)[:1500]}
-                    return {"ok": True, "dryRun": True, "conflict": False, "mode": "merge", "branch": branch}
-                finally:
-                    _git_text(root, ["worktree", "remove", "--force", str(tmp_wt)], cwd=root, timeout=10, read_only=False)
-        in_prog = _main_repo_in_progress_git_op(root)
-        if in_prog:
-            return {"ok": False, "error": f"主工作区当前处于 {in_prog} 进行中，请先完成或中止后再集成"}
-        c_m, out_m, err_m = _git_text(root, ["merge", "--no-ff", branch], cwd=root, timeout=20, read_only=False)
-        if c_m != 0:
-            _git_text(root, ["merge", "--abort"], cwd=root, timeout=10, read_only=False)
-            return {"ok": False, "conflict": True, "error": "存在合并冲突，已自动回滚", "conflictDetails": (err_m or out_m)[:1500]}
-        cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
-        return {"ok": True, "mode": "merge", "branch": branch, "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
+            c_root, root_dirty, _ = _git_text(root, ["status", "--porcelain=v1"], timeout=8)
+            c_merge, _, _ = _git_text(root, ["rev-parse", "--verify", "MERGE_HEAD"], timeout=8)
+            if c_root != 0 or root_dirty.strip() or c_merge == 0:
+                return {"ok": False, "error": "主工作区必须干净且没有进行中的合并，拒绝覆盖用户改动"}
+            c_m, out_m, err_m = _git_text(root, ["merge", "--no-ff", branch], cwd=root, timeout=20, read_only=False)
+            if c_m != 0:
+                _git_text(root, ["merge", "--abort"], cwd=root, timeout=10, read_only=False)
+                return {"ok": False, "conflict": True, "error": "存在合并冲突，已自动回滚", "conflictDetails": (err_m or out_m)[:1500]}
+            cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
+            return {"ok": True, "mode": "merge", "branch": branch, "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
 
-    # Default lightweight "patch" mode: applies tracked diff + untracked files without requiring commits
-    c_p, patch_bytes, err_p = _git(root, ["diff", "--binary", resolved_base], cwd=wt, timeout=20)
-    if c_p != 0:
-        return {"ok": False, "error": err_p.decode("utf-8", errors="replace")[:400]}
-    untracked = _untracked_files(root, wt)
-    if not patch_bytes and not untracked:
-        return {"ok": True, "noop": True, "message": "Worktree 无待集成改动"}
+        c_p, patch_bytes, err_p = _git(root, ["diff", "--binary", resolved_base], cwd=wt, timeout=20)
+        if c_p != 0:
+            return {"ok": False, "error": err_p.decode("utf-8", errors="replace")[:400]}
+        untracked = _untracked_files(root, wt)
+        if not patch_bytes and not untracked:
+            cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if (cleanup and not dry_run) else None
+            return {"ok": True, "noop": True, "mode": mode_norm, "message": "Worktree 无待集成改动", "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
 
-    collisions: list[str] = []
-    for rel in untracked:
-        src = wt / rel
-        dst = root / rel
-        if dst.exists():
-            try:
-                if dst.is_dir() or src.read_bytes() != dst.read_bytes():
-                    collisions.append(rel)
-            except OSError:
+        collisions: list[str] = []
+        for rel in untracked:
+            src = _safe_rel(wt, rel)
+            dst = _safe_rel(root, rel)
+            if not src or not dst or (wt / rel).is_symlink():
                 collisions.append(rel)
-    if collisions:
-        return {
-            "ok": False,
-            "conflict": True,
-            "error": f"主工作区已存在同名新文件: {', '.join(collisions[:5])}",
-            "conflictFiles": collisions,
-        }
-
-    if patch_bytes:
-        c_chk, _, err_chk = _git(
-            root, ["apply", "--check", "--3way"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False,
-        )
-        if c_chk != 0:
+                continue
+            if dst.exists():
+                try:
+                    if dst.is_dir() or src.read_bytes() != dst.read_bytes():
+                        collisions.append(rel)
+                except OSError:
+                    collisions.append(rel)
+        if collisions:
             return {
                 "ok": False,
                 "conflict": True,
-                "error": "存在补丁冲突，未修改主工作区",
-                "conflictDetails": err_chk.decode("utf-8", errors="replace")[:1500],
+                "mode": mode_norm,
+                "error": f"主工作区已存在同名新文件: {', '.join(collisions[:5])}",
+                "conflictFiles": collisions,
             }
 
-    if dry_run:
+        def _copy_untracked() -> list[str]:
+            copied_list: list[str] = []
+            for rel in untracked:
+                src = wt / rel
+                dst = root / rel
+                if src.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    copied_list.append(rel)
+            return copied_list
+
+        # Tier 1: Exact binary patch
+        chk_err_bytes = b""
+        if patch_bytes:
+            c_chk, _, chk_err_bytes = _git(
+                root, ["apply", "--check"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False,
+            )
+        else:
+            c_chk = 0
+
+        if c_chk == 0:
+            if dry_run:
+                return {
+                    "ok": True, "dryRun": True, "conflict": False, "mode": mode_norm, "strategy": "patch",
+                    "patchBytes": len(patch_bytes), "untrackedCount": len(untracked),
+                }
+            if patch_bytes:
+                c_app, _, err_app = _git(
+                    root, ["apply"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False,
+                )
+                if c_app != 0:
+                    return {"ok": False, "conflict": True, "mode": mode_norm, "error": err_app.decode("utf-8", errors="replace")[:1500]}
+            copied = _copy_untracked()
+            cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
+            return {
+                "ok": True, "mode": mode_norm, "strategy": "patch",
+                "patchBytes": len(patch_bytes), "copiedUntracked": copied,
+                "cleanedUp": bool(cleanup_res and cleanup_res.get("ok")),
+            }
+
+        if mode_norm == "patch":
+            return {
+                "ok": False, "conflict": True, "mode": "patch",
+                "error": "存在补丁冲突，未修改主工作区",
+                "conflictDetails": chk_err_bytes.decode("utf-8", errors="replace")[:1500],
+            }
+
+        # Tier 2 (mode == "auto"): In-memory 3-way merge via git merge-tree --write-tree
+        branch = str(entry.get("branch") or "")
+        c_wt_dirty, out_wt_dirty, _ = _git_text(root, ["status", "--porcelain=v1", "--untracked-files=no"], cwd=wt, timeout=8)
+        if branch and c_wt_dirty == 0 and not out_wt_dirty.strip():
+            c_mt, out_mt, _err_mt = _git_text(root, ["merge-tree", "--write-tree", "--messages", "HEAD", branch], cwd=root, timeout=20)
+            if c_mt == 0 and out_mt.strip():
+                merged_tree_oid = out_mt.splitlines()[0].strip()
+                c_ch, out_ch, _ = _git_text(root, ["diff", "--name-only", resolved_base, branch], cwd=root, timeout=10)
+                changed_files = [ln.strip() for ln in out_ch.splitlines() if ln.strip()] if c_ch == 0 else []
+                c_rd, out_rd, _ = _git_text(root, ["status", "--porcelain=v1"], cwd=root, timeout=8)
+                dirty_paths = {ln[3:].strip().split(" -> ")[-1].replace("\\", "/") for ln in out_rd.splitlines() if len(ln) > 3} if c_rd == 0 else set()
+                c_mh, _, _ = _git_text(root, ["rev-parse", "--verify", "MERGE_HEAD"], cwd=root, timeout=8)
+                if c_rd == 0 and not out_rd.strip() and c_mh != 0:
+                    if dry_run:
+                        return {"ok": True, "dryRun": True, "conflict": False, "mode": "auto", "strategy": "3way-merge", "branch": branch}
+                    c_m, out_m, err_m = _git_text(root, ["merge", "--no-ff", "-m", f"merge: integrate {branch}", branch], cwd=root, timeout=20, read_only=False)
+                    if c_m == 0:
+                        copied = _copy_untracked()
+                        cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
+                        return {"ok": True, "mode": "auto", "strategy": "3way-merge", "branch": branch, "copiedUntracked": copied, "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
+                    _git_text(root, ["merge", "--abort"], cwd=root, timeout=10, read_only=False)
+                elif changed_files and not (dirty_paths & set(changed_files)):
+                    c_3p, threeway_patch, _ = _git(root, ["diff", "--binary", "HEAD", merged_tree_oid, "--", *changed_files], cwd=root, timeout=20)
+                    if c_3p == 0 and threeway_patch:
+                        c_3chk, _, _ = _git(root, ["apply", "--check"], cwd=root, timeout=20, input_bytes=threeway_patch, read_only=False)
+                        if c_3chk == 0:
+                            if dry_run:
+                                return {"ok": True, "dryRun": True, "conflict": False, "mode": "auto", "strategy": "3way-patch", "branch": branch, "patchBytes": len(threeway_patch)}
+                            c_3app, _, _ = _git(root, ["apply"], cwd=root, timeout=20, input_bytes=threeway_patch, read_only=False)
+                            if c_3app == 0:
+                                copied = _copy_untracked()
+                                cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
+                                return {"ok": True, "mode": "auto", "strategy": "3way-patch", "branch": branch, "patchBytes": len(threeway_patch), "copiedUntracked": copied, "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
+
+        # Tier 3: Whitespace/recount tolerant patch fallback
+        c_rec, _, _ = _git(root, ["apply", "--recount", "--ignore-whitespace", "--check"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False)
+        if c_rec == 0:
+            if dry_run:
+                return {"ok": True, "dryRun": True, "conflict": False, "mode": "auto", "strategy": "patch-recount", "patchBytes": len(patch_bytes), "untrackedCount": len(untracked)}
+            c_rapp, _, _ = _git(root, ["apply", "--recount", "--ignore-whitespace"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False)
+            if c_rapp == 0:
+                copied = _copy_untracked()
+                cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
+                return {"ok": True, "mode": "auto", "strategy": "patch-recount", "patchBytes": len(patch_bytes), "copiedUntracked": copied, "cleanedUp": bool(cleanup_res and cleanup_res.get("ok"))}
+
+        c_files, out_files, _ = _git_text(root, ["diff", "--name-only", resolved_base], cwd=wt, timeout=10)
+        touched = [ln.strip() for ln in out_files.splitlines() if ln.strip()] if c_files == 0 else []
         return {
-            "ok": True,
-            "dryRun": True,
-            "conflict": False,
-            "mode": "patch",
-            "patchBytes": len(patch_bytes),
-            "untrackedCount": len(untracked),
+            "ok": False,
+            "conflict": True,
+            "mode": "auto",
+            "conflictFiles": touched[:20],
+            "conflictDetails": chk_err_bytes.decode("utf-8", errors="replace")[:1500],
+            "error": "存在无法自动消解的合并冲突，主工作区未被修改；请重新读取主仓最新内容后再修改",
         }
-
-    if patch_bytes:
-        c_app, _, err_app = _git(
-            root, ["apply", "--3way"], cwd=root, timeout=20, input_bytes=patch_bytes, read_only=False,
-        )
-        if c_app != 0:
-            return {"ok": False, "conflict": True, "error": err_app.decode("utf-8", errors="replace")[:1500]}
-
-    copied: list[str] = []
-    for rel in untracked:
-        src = wt / rel
-        dst = root / rel
-        if src.is_file():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            copied.append(rel)
-
-    cleanup_res = remove_worktree(root, wt, force=True, delete_branch=True) if cleanup else None
-    return {
-        "ok": True,
-        "mode": "patch",
-        "patchBytes": len(patch_bytes),
-        "copiedUntracked": copied,
-        "cleanedUp": bool(cleanup_res and cleanup_res.get("ok")),
-    }
 
 
 def remove_worktree(
@@ -601,8 +704,9 @@ def remove_worktree(
         return {"ok": False, "error": (err or "git worktree remove 失败").strip()[:400]}
 
     branch_deleted = False
-    if delete_branch and branch and (branch.startswith("board/") or branch.startswith("mas/")):
+    if delete_branch and branch and (branch.startswith("board/") or branch.startswith("mas/") or branch.startswith("mcp/")):
         c_b, _, _ = _git_text(root, ["branch", "-D", branch], timeout=10, read_only=False)
         branch_deleted = c_b == 0
+    _git_text(root, ["worktree", "prune"], timeout=10, read_only=False)
 
     return {"ok": True, "removed": str(wt), "branch": branch, "branchDeleted": branch_deleted}

@@ -4,39 +4,83 @@
   <img src="brand/allharness-logo.svg" alt="AllHarness Logo" width="88" height="88" />
 </a>
 
-<h1>All-Harness (AllHarness)</h1>
+<h1>AllHarness (All-Harness)</h1>
 
 <p>
-  <strong>The zero-dependency universal control plane for 36+ AI coding CLIs &amp; IDEs — Claude Code, Codex CLI, Gemini CLI, Devin, OpenCode, Cursor, Cline, Roo Code &amp; Aider.</strong><br />
-  Prevent multi-agent file collisions with file-scope locks, pass evidence-backed handoffs across any AI coding harness, and run 3-stage reviews over MCP — 100% local-first.
+  <strong>The zero-dependency universal control plane for 36+ AI coding CLIs &amp; IDEs — MCP Remote Dev, Multi-Agent Collaboration Rooms, File-Scope Locks &amp; Knowledge Wiki.</strong><br />
+  Connect Claude Code, Codex CLI, Gemini CLI, Devin, OpenCode, Cursor, Cline &amp; Web MCP clients to the same codebase with sandboxed remote file/git tools, multi-agent rooms, tamper-evident reviews, and token-budgeted context packing — 100% local-first.
 </p>
 
 <p>
   <a href="https://github.com/arien-max/AllHarness/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/arien-max/AllHarness/ci.yml?style=flat-square&label=CI&logo=github" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Version-0.3.0-818CF8?style=flat-square" alt="Version 0.3.0" />
   <img src="https://img.shields.io/badge/Harnesses-36%2B%20CLIs%20%26%20IDEs-818CF8?style=flat-square" alt="36+ CLIs & IDEs" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-38BDF8?style=flat-square" alt="Windows | macOS | Linux" />
-  <img src="https://img.shields.io/badge/Python-3.11%2B-38BDF8?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/MCP-Remote%20Dev%20%2B%20OAuth%202.1-C084FC?style=flat-square" alt="MCP Remote Dev + OAuth 2.1" />
   <img src="https://img.shields.io/badge/Dependencies-0%20Runtime-34D399?style=flat-square" alt="Zero Dependencies" />
-  <img src="https://img.shields.io/badge/Protocol-MCP%20%2B%20HTTP%2FSSE-C084FC?style=flat-square" alt="MCP + HTTP/SSE" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-38BDF8?style=flat-square" alt="Windows | macOS | Linux" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-818CF8?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
+  <a href="#-core-advantages">Core Advantages</a> ·
+  <a href="#-mcp-remote-development--oauth-21">MCP Remote Dev</a> ·
+  <a href="#-multi-agent-collaboration-rooms">Multi-Agent Rooms</a> ·
+  <a href="#-real-ai-chat-handoff--cockpit-demo">Live Demo</a> ·
   <a href="#-3-minute-quickstart">Quickstart</a> ·
-  <a href="#-real-ai-chat-handoff--cockpit-demo">Live Video &amp; Screenshots</a> ·
-  <a href="#-why-multi-cli--multi-harness">Multi-CLI Advantages</a> ·
-  <a href="#-36-supported-ai-coding-clis-ides--harnesses">36+ Harnesses</a> ·
-  <a href="#-mcp-integration">MCP Setup</a> ·
+  <a href="docs/MCP.md">MCP Docs</a> ·
   <a href=".github/SECURITY.md">Security</a>
 </p>
 
 <br />
 
 <a href="https://github.com/arien-max/AllHarness">
-  <img src="brand/allharness-hero.svg" alt="All-Harness — Universal Control Plane for 36+ AI Coding CLIs &amp; IDEs" width="100%" />
+  <img src="brand/allharness-hero.svg" alt="AllHarness — Universal Control Plane for 36+ AI Coding CLIs &amp; IDEs" width="100%" />
 </a>
 
 </div>
+
+---
+
+## ✨ Core Advantages
+
+Most AI coding tools trap you inside a single vendor's CLI, or let parallel agents silently overwrite each other's files. **AllHarness** turns your machine into a unified, **zero-dependency local-first control plane** (`Python 3.11+` stdlib only):
+
+| Pillar | What It Solves | How AllHarness Does It |
+|---|---|---|
+| **🌐 MCP Remote Development** | Coding from web/mobile AI clients or remote harnesses without exposing raw shell | **Streamable HTTP/SSE + Stdio Proxy + OAuth 2.1 Discovery** with sandboxed `fs_list/read/search/edit`, safe `git_*`, `project_check`, per-project ACLs & secret redaction |
+| **🤝 Multi-Agent Collaboration Rooms** | One agent can't do architecture, coding, and independent review well alone | **Role-Matched Expert Rooms** with smart avatar orchestration, tiered long-term room memory, peer `@` inquiries, context compression & Git worktree isolation |
+| **🔒 File-Scope Arbitration** | Two agents editing `src/auth.py` at once and clobbering changes | **Advisory Scope Claims & Exclusive Locks** normalize path aliases and block/queue collisions before a byte is written |
+| **⚡ Token-Budgeted Context Pack** | Agents burning 50k+ tokens grepping docs & repos on every turn | **`allharness context` (`context_pack` MCP)** delivers a `.gitignore`-aware `<= 2k`-token task pack with code entrypoints + live lock conflicts |
+| **✅ 3-Stage Independent Review** | Agents marking their own unverified edits as "done" | **Hash-Chained + HMAC-Signed Evidence Ledger** enforcing `implement → independent_review (distinct actor) → accepted` with `gateway_verified` test receipts |
+| **🧠 Project Knowledge Base & Wiki** | Repeated pitfalls and undocumented architecture drift | **L0/L1/L2 Knowledge Briefs (`<= 300` tokens)**, Git hotspot & drift detection, plus **zero-CDN interactive HTML5 Architecture Diagrams** |
+
+---
+
+## 🌐 MCP Remote Development & OAuth 2.1
+
+Turn any local workspace into a **secure, remote-accessible MCP development server** — usable from **Claude Code**, **Codex**, **Gemini CLI**, **Cursor**, **OpenCode**, AND **Web MCP clients** (such as Gemini Web Custom Connections or Claude Web):
+
+- **Dual Transport**:
+  - **Streamable HTTP / SSE**: `http://127.0.0.1:8790/_board/mcp` (supports toolset filtering, read-only mode, and session termination from the Cockpit).
+  - **Stdio Auto-Discovery Proxy**: `allharness mcp-proxy --workspace .` automatically discovers running standalone ports via `runtime.json`.
+- **OAuth 2.1 Authorization Server + Dynamic Client Registration (`mcp_oauth.py`)**:
+  Built-in `/.well-known/oauth-authorization-server` discovery and PKCE/token exchange so web-based AI clients can connect securely without pasting static admin keys.
+- **Sandboxed Remote File & Git Toolset (`mcp_fs.py` + `mcp_dev.py`)**:
+  - `fs_list`, `fs_find`, `fs_read`, `fs_search`, `fs_edit`, `fs_multi_edit` — path-jailed to registered project roots, with write-impact assessment and automatic worktree cache invalidation.
+  - `project_info`, `git_log`, `git_show`, `git_branch`, `git_restore`, `git_commit`, `project_check` — safe remote dev intelligence with automatic **API key / token redaction** (`sk-*`, `ghp_*`, etc.).
+- **MCP Hub Governance (`mcp_settings.py`)**:
+  5-tab Web Cockpit (**Catalog · Inspector · Security · Monitor · Diagnostics**) with per-project read/write policies, scoped tokens, and full audit logs.
+
+---
+
+## 🤝 Multi-Agent Collaboration Rooms
+
+Orchestrate heterogeneous AI agents (**Claude Code, Codex, Gemini CLI, Devin, OpenCode, DeepSeek, etc.**) inside structured **Collaboration Rooms** instead of ad-hoc copy-pasting:
+
+- **Role-Matched Expert Avatars**: Built-in specialist personas (Architect, Backend Engineer, Frontend Reviewer, Security Auditor, etc.) matched automatically to your prompt and role.
+- **Tiered Long-Term Room Memory & Context Compression**: Automatically distills `coreFacts`, `decisions`, `constraints`, `openQuestions`, and `risks` across rounds — bridging directly into the configured context compressor.
+- **Peer `@` Inquiry & Immutable Run Snapshots**: Agents can `@mention` peers for cross-checks; every run captures an immutable context snapshot (`collaboration_context.py`) and writes back structured review findings.
+- **Git Worktree Isolation & Agent Trace**: Run parallel lanes in isolated Git worktrees (`worktree_mgr.py`) with dry-run merge checks and a multi-project **Agent Trace Inspector** (`trace_api.py`).
 
 ---
 
@@ -75,49 +119,23 @@ Watch **AllHarness Cockpit** in action: unlocking the local control plane, inspe
 ### 3. Multi-Harness CLI Relay (Animated)
 
 <div align="center">
-  <img src="brand/allharness-demo.svg" alt="All-Harness 3-Harness Collaboration Relay Demo" width="92%" />
+  <img src="brand/allharness-demo.svg" alt="AllHarness 3-Harness Collaboration Relay Demo" width="92%" />
 </div>
-
----
-
-## 🚀 Why Multi-CLI & Multi-Harness?
-
-Most AI coding tools trap you inside a single vendor's CLI or IDE. **AllHarness** turns your local machine into a unified **multi-agent control plane** across **36+ CLIs and IDEs**:
-
-1. **🔓 Zero Vendor Lock-In — Mix & Match Any CLI on One Repo**
-   Run **Claude Code** for architecture, **Codex CLI** for test generation, **Gemini CLI** or **Devin CLI** for independent review, and **Cursor / Windsurf / Zed** for manual edits — all on the exact same repository without overwriting each other's files.
-2. **🎛️ One-Click CLI Auto-Discovery, Model & Reasoning Effort Control**
-   Automatically probes installed CLIs on your machine, pins default models, toggles reasoning effort (`low` / `medium` / `high` / `xhigh`), and checks for updates across all 36+ harnesses from one dashboard — plus **`+ Manual CLI`** to register any custom internal tool in seconds.
-3. **↻ Cross-Harness Context Handoff (No Copy-Paste)**
-   Start a task in Claude Code, compress the conversation into a structured handoff brief, attach `git diff` + test exit receipts, and pass the baton directly to Codex CLI or OpenCode.
-4. **🧠 Unified MCP + Rules + Shared Skills**
-   Inject consistent collaboration rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`) and share local skills & MCP troubleshooting fixes across every connected harness.
 
 ---
 
 ## 🧩 36+ Supported AI Coding CLIs, IDEs & Harnesses
 
-AllHarness ships with built-in discovery, icon badges, and handoff adapters for **36 mainstream harnesses** (plus custom CLI import):
+AllHarness ships with built-in discovery, icon badges, ACP registry integration (`acp_registry.py`), and handoff adapters for **36 mainstream harnesses** (plus **`+ Manual CLI`** for any custom tool):
 
 - **AI Coding CLIs (26)**:
   `Codex / ChatGPT` · `Claude Code` · `Gemini CLI` · `Devin CLI` · `OpenCode` · `Antigravity CLI (agy)` · `Aider` · `DeepSeek Harness (dsh)` · `GitHub Copilot CLI` · `Kilo Code CLI` · `Cline CLI` · `Roo Code` · `Goose CLI` · `Qwen Code CLI` · `Amp CLI` · `Factory Droid` · `Kiro` · `Amazon Q CLI` · `Continue CLI` · `Augment Auggie` · `OpenHands` · `ZCode / GLM` · `MiniMax Code (mcode)` · `MiniMax CLI (mmx)` · `CodeBuddy CLI` · `Grok Build`
 - **AI IDEs & Editors (8)**:
   `Cursor` · `Windsurf` · `Antigravity` · `Trae` · `VS Code` · `Zed` · `IntelliJ IDEA` · `WorkBuddy`
 - **Streaming APIs & Custom (2 + Extensible)**:
-  `OpenAI-Compatible Streaming API` · `Mimo Harness` · **`+ Manual CLI`** (register any custom binary)
+  `OpenAI-Compatible Streaming API` · `Mimo Harness` · **`+ Manual CLI`**
 
 See [docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) for Tier-1 `first-class` capabilities (`claude-code`, `codex`, `opencode`) and per-harness protocol support.
-
----
-
-## 🔥 The Problem vs. AllHarness
-
-| Without AllHarness | With AllHarness |
-|---|---|
-| Two agents edit `src/auth.py` at the same time and overwrite each other | 🔒 **File-Scope Claims & Exclusive Locks** block or queue collisions before a single byte is written |
-| Switching from Claude Code to Codex means manually copy-pasting diffs & prompts | ↻ **Evidence-Backed Handoffs** pass `git diff`, test exit codes, and compressed chat context in one click |
-| Heavy orchestrators force you into Docker, Redis, or proprietary cloud wrappers | 🪶 **Zero-Dependency Local Daemon** built on Python 3.11+ stdlib (`sqlite3` WAL + `ThreadingHTTPServer`) |
-| Agents silently lose track of verification or skip independent review | ✅ **3-Stage Review Pipeline** (`claim → verify → independent_review → done`) with gateway-verified receipts |
 
 ---
 
@@ -131,41 +149,44 @@ cd AllHarness
 pip install -e .
 ```
 
-1. **Start AllHarness for your workspace** (defaults to `127.0.0.1:8790`, stores private state in `~/.scopebaton/state/<workspace-hash>`, never pollutes your git repo):
+1. **Start AllHarness for your workspace** (defaults to `127.0.0.1:8790`, stores private state outside your repo under `~/.allharness/state/<workspace-hash>`):
    ```sh
-   all-harness serve --workspace .
+   allharness serve --workspace .
    ```
    - **Web Cockpit**: `http://127.0.0.1:8790/_board`
-   - **Default Console Password**: `abc123` (change anytime in **Settings → Security**, or override via `ALLHARNESS_CONSOLE_PASSWORD`)
+   - **First-Run Security**: Guides you through setting a local console password on first launch (no hardcoded default password).
    - **CLI / MCP Auto-Pairing**: Automatically pairs via `runtime.json` + `admin-token` — zero manual token copy-paste.
 
-2. **Coordinate agents from any terminal inside the workspace**:
+2. **Coordinate agents & pack context from any terminal**:
    ```sh
-   all-harness status
-   all-harness claim --title "Fix auth refresh" --scope src/auth.py
-   all-harness verify 1 --cmd "python -m pytest tests/test_auth.py"
-   all-harness handoff 1 --to codex-reviewer --stage independent_review --note "Ready for review"
-   all-harness done 1 --note "Accepted"
+   allharness status
+   allharness context "auth refresh" --budget 1800
+   allharness claim --title "Fix auth refresh" --scope src/auth.py
+   allharness review 1 --to codex-reviewer --verify-cmd "python -m pytest tests/test_auth.py" --note "Ready for review"
+   allharness review 1 --accept --agent codex-reviewer --note "Verified diff and tests"
+   allharness done 1 --note "Accepted"
    ```
 
-3. **Run the built-in 3-Harness Collaboration Relay Demo & Environment Doctor** (`claude-code → codex → opencode` with lock conflict, execution fencing, restart recovery, and SSE `Last-Event-ID` replay):
+3. **Run the built-in 3-Harness Collaboration Relay Demo**:
    ```sh
-   all-harness demo
-   all-harness doctor
+   allharness demo
    ```
 
 ---
 
-## 🔌 MCP Integration
+## 🔌 MCP Quick Setup
 
-Expose AllHarness's scope locks, handoffs, and verification ledger directly to your AI coding agents over **Model Context Protocol (MCP)**:
+Connect any MCP-compatible client in one command:
 
 ```sh
-# Claude Code (stdio)
-claude mcp add all-harness -- allharness-mcp --workspace .
+# Claude Code (stdio auto-discovery proxy)
+claude mcp add allharness -- allharness mcp-proxy --workspace .
+
+# Or Streamable HTTP / SSE (supports remote dev & OAuth 2.1)
+claude mcp add --transport http allharness "http://127.0.0.1:8790/_board/mcp" --header "Authorization: Bearer <TOKEN>"
 ```
 
-See [docs/MCP.md](docs/MCP.md) for HTTP/SSE endpoints, Codex/Gemini/Cursor snippets, and the full tool catalog.
+See [docs/MCP.md](docs/MCP.md) for Codex/Gemini/Cursor snippets, OAuth 2.1 Web Client pairing, and the full remote-dev & collaboration tool catalog.
 
 ---
 
@@ -173,16 +194,21 @@ See [docs/MCP.md](docs/MCP.md) for HTTP/SSE endpoints, Codex/Gemini/Cursor snipp
 
 ```text
 AllHarness/
-├── src/agent_board/     # Zero-dependency Python 3.11+ core & vanilla Cockpit UI
+├── src/agent_board/     # Zero-dependency Python 3.11+ core, MCP remote dev, Multi-Agent Rooms, KB/Wiki & Cockpit UI
 ├── brand/               # AllHarness logos, social preview, live recordings & screenshots
-├── docs/                # MCP reference, Capability Matrix & Changelog
-├── tests/               # Standalone unit tests & cockpit selftest
+├── docs/                # MCP reference, Capability Matrix, Comparison & Changelog
+├── tests/               # Standalone unit tests, v0.3 feature tests & cockpit selftest
 ├── .github/             # CI workflow, Security policy & Contributing guide
 └── pyproject.toml       # PEP 621 package metadata & CLI entrypoints
 ```
 
+- [docs/MCP.md](docs/MCP.md) — MCP stdio, Streamable HTTP/SSE, OAuth 2.1 & Remote Dev tools
+- [docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) — Per-harness capability matrix
+- [docs/COMPARISON.md](docs/COMPARISON.md) — Honest positioning against adjacent tools
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) — Release history
+
 ---
 
 <div align="center">
-  Built by <a href="https://github.com/arien-max">@arien-max</a> (arienluckly) · Released under the <a href="LICENSE">MIT License</a>
+  Built by <a href="https://github.com/arien-max">@arien-max</a> · Released under the <a href="LICENSE">MIT License</a>
 </div>

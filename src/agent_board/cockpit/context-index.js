@@ -169,6 +169,8 @@
       displayRaw = rawText.split(/\n{2,}/).filter(function (b) { return b.toLowerCase().indexOf(q) >= 0; }).join('\n\n---\n\n') || ciText('未命中搜索关键词', 'No matches');
     }
     var st = ciState.compressStats;
+    var validation = st && st.validation;
+    var validationText = validation ? ' · ' + esc(ciText('保真校验', 'Fidelity')) + ' ' + esc(validation.status || 'unknown') + ' ' + num(validation.score).toFixed(1) : '';
     var hasCmp = !!String(ciState.compressedText || '').trim();
     root.innerHTML =
       '<div class="modal ci-modal" role="dialog" aria-modal="true">' +
@@ -191,7 +193,7 @@
           '</div>' +
           (d ? '<div class="ci-split">' +
             '<div class="ci-pane"><span class="dim" style="font-size:11.5px">' + esc(ciText('真实全量上下文（Raw Full Transcript）', 'Raw Full Transcript')) + '</span><pre class="ci-pre">' + esc(displayRaw || ciText('(该会话暂无文本记录)', '(No text messages)')) + '</pre></div>' +
-            '<div class="ci-pane"><span class="dim" style="font-size:11.5px">' + esc(ciText('压缩交接精华', 'Compressed Essence')) + (st ? ' · -' + st.reductionPct + '% (' + num(st.rawChars) + '→' + num(st.compressedChars) + ')' : '') + '</span><pre class="ci-pre" id="ci-cmp-preview">' + esc(ciState.compressedText || ciText('点击上方「极速压缩 (<0.1s)」或「AI 精压」生成高信噪比交接包…', 'Click Instant Compress or AI Compress above…')) + '</pre></div>' +
+            '<div class="ci-pane"><span class="dim" style="font-size:11.5px">' + esc(ciText('压缩交接精华', 'Compressed Essence')) + (st ? ' · -' + st.reductionPct + '% (' + num(st.rawChars) + '→' + num(st.compressedChars) + ')' : '') + validationText + '</span><pre class="ci-pre" id="ci-cmp-preview">' + esc(ciState.compressedText || ciText('点击上方「极速压缩 (<0.1s)」或「AI 精压」生成高信噪比交接包…', 'Click Instant Compress or AI Compress above…')) + '</pre></div>' +
           '</div>' : '<div class="empty">' + esc(ciText('正在直读客户端全量上下文…', 'Reading full client context…')) + '</div>') +
         '</div>' +
       '</div>';
@@ -210,6 +212,10 @@
         ciState.fullData = res.body;
         if (res.body.compressed && res.body.compressed.compressedText) {
           ciState.compressedText = res.body.compressed.compressedText;
+          ciState.compressStats = res.body.compressed;
+          if (!ciState.compressStats.reductionPct && num(ciState.compressStats.rawChars) > 0) {
+            ciState.compressStats.reductionPct = Math.max(0, (1 - num(ciState.compressStats.compressedChars) / Math.max(1, num(ciState.compressStats.rawChars))) * 100).toFixed(1);
+          }
         }
         ciRenderModal();
       } else {

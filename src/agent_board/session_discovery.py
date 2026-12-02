@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import shutil
 import sqlite3
-import sys
+import subprocess
 import threading
 import time
 import unicodedata
@@ -17,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 from .client_family import client_family
+from . import codex_session_parser
 from . import git_evidence
 
+_LOG = logging.getLogger(__name__)
 _CACHE_LOCK = threading.RLock()
 _SOURCES_CACHE: dict[tuple[int, str], tuple[float, list[dict[str, Any]]]] = {}
 _SOURCES_REFRESHING: set[tuple[int, str]] = set()
@@ -137,26 +141,9 @@ def _open_ro_sqlite(path: Path) -> sqlite3.Connection:
     return con
 
 
-def _platform_data_home(
-    home: Path | None = None,
-    *,
-    is_nt: bool | None = None,
-    platform_name: str | None = None,
-) -> Path:
-    """Return per-OS application data directory for desktop/CLI state."""
-    base_home = home or Path.home()
-    nt_mode = (os.name == "nt") if is_nt is None else is_nt
-    plat = sys.platform if platform_name is None else platform_name
-    if nt_mode:
-        return Path(os.environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
-    if plat == "darwin":
-        return base_home / "Library" / "Application Support"
-    return Path(os.environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
-
-
 def _default_roots() -> dict[str, Path]:
     home = Path.home()
-    appdata = _platform_data_home(home)
+    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
     return {
         "codex": Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions",
         "claude": Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects",
@@ -283,9 +270,9 @@ def _message(role: str, content: str, timestamp: Any, kind: str = "text", **fiel
 
 
 def _file_meta(adapter: str, row: dict) -> tuple[str, str]:
-    if adapter == "codex" and row.get("type") == "session_meta":
-        payload = _object(row.get("payload"))
-        return str(payload.get("session_id") or payload.get("id") or ""), str(payload.get("cwd") or "")
+    if adapter == "codex":
+        sid, cwd, _ = codex_session_parser.codex_meta_fields(row)
+        return sid, cwd
     if adapter == "claude":
         return str(row.get("sessionId") or ""), str(row.get("cwd") or "")
     return "", str(row.get("cwd") or row.get("working_directory") or row.get("workingDirectory") or "")
@@ -341,14 +328,15 @@ def _file_name_matches(path: Path, session_id: str, adapter: str) -> bool:
 
 
 def _read_native_jsonl(path: Path, adapter: str, *, limit: int, sampled: bool) -> dict:
-    session_id, cwd, first_user = "", "", None
+    session_id, cwd, model, first_user = "", "", "", None
     meta_matches_filename = False
     paths: set[str] = set()
-    user_samples: deque[str] = deque(maxlen=4)
+    user_samples: deque[str] = deque(maxlen=6)
     recent: deque = deque(maxlen=limit)
     count = 0
     truncated = False
     subagent = False
+    last_ts = 0.0
     truncated_lines: dict[int, int] = {}
 
     if not sampled and adapter in ("antigravity", "agy"):
@@ -366,20 +354,43 @@ def _read_native_jsonl(path: Path, adapter: str, *, limit: int, sampled: bool) -
     for line_no, row in enumerate(_records(path, sampled=sampled), 1):
         if line_no in full_map:
             row = full_map[line_no]
-        explicit_id, explicit_cwd = _file_meta(adapter, row)
+        row_ts = _parse_ts(row.get("timestamp") or row.get("created_at"))
+        if row_ts > last_ts:
+            last_ts = row_ts
+        if adapter == "codex":
+            explicit_id, explicit_cwd, is_sub = codex_session_parser.codex_meta_fields(row)
+            if is_sub and (not meta_matches_filename or _file_name_matches(path, explicit_id, adapter)):
+                subagent = True
+            tc_model, tc_cwd = codex_session_parser.codex_turn_context(row)
+            if tc_model:
+                model = tc_model
+            if tc_cwd and not cwd:
+                cwd = tc_cwd
+        else:
+            explicit_id, explicit_cwd = _file_meta(adapter, row)
         id_matches_filename = bool(explicit_id and _file_name_matches(path, explicit_id, adapter))
         if explicit_id and (not meta_matches_filename or id_matches_filename):
             session_id = explicit_id
             cwd = explicit_cwd or cwd
             meta_matches_filename = id_matches_filename
-            if adapter == "codex":
-                meta = _object(row.get("payload"))
-                subagent = bool(meta.get("parent_thread_id") and meta.get("agent_nickname"))
         elif explicit_cwd and not cwd:
             cwd = explicit_cwd
         if sampled and adapter in ("antigravity", "agy") and len(paths) < 100:
             paths.update(_agy_paths(row))
-        msg = _jsonl_message(adapter, row)
+        elif adapter == "codex" and (len(paths) < 100 or sampled):
+            c_paths, c_refs = codex_session_parser.extract_codex_paths(row)
+            if c_paths and len(paths) < 100:
+                paths.update(c_paths)
+            if c_refs:
+                ref_line = " ".join(c_refs)
+                if ref_line not in user_samples:
+                    user_samples.append(ref_line)
+        if adapter == "codex" and not sampled:
+            msg = codex_session_parser.codex_rich_message(
+                row, iso_ts_fn=_iso_ts, extract_text_fn=_extract_text_content, codex_user_text_fn=_codex_user_text
+            )
+        else:
+            msg = _jsonl_message(adapter, row)
         if msg is None and not sampled and adapter in ("antigravity", "agy"):
             tools = row.get("tool_calls")
             if isinstance(tools, list) and tools:
@@ -400,6 +411,8 @@ def _read_native_jsonl(path: Path, adapter: str, *, limit: int, sampled: bool) -
     return {
         "sessionId": session_id or _file_id(adapter, path),
         "cwd": cwd,
+        "model": model,
+        "lastTs": last_ts,
         "title": _clip(_redact_secrets((first_user or {}).get("content") or ""), 120),
         "messages": messages,
         "messageCount": count,
@@ -703,12 +716,13 @@ def _scan_jsonl(root: Path, adapter: str) -> list[dict]:
             if profile["subagent"] or not profile["messageCount"]:
                 return ((adapter, str(path)), (mtime_ns, size, None)), None
             sid = profile["sessionId"]
+            effective_mtime = max(mtime, float(profile.get("lastTs") or 0.0))
             item = _source_item(
                 f"local_{adapter}", sid, harness, title=profile["title"] or f"{_HARNESS_LABELS[harness]} {sid[:8]}",
-                cwd=profile["cwd"], path=str(path), model="", status="native", taskId=0,
+                cwd=profile["cwd"], path=str(path), model=profile.get("model") or "", status="native", taskId=0,
                 messageCount=profile["messageCount"], messageCountExact=size <= _SAMPLE_BYTES * 2,
                 preview=_clip(_redact_secrets(profile["messages"][-1]["content"]), 180),
-                updatedAt=_iso_ts(mtime), updatedTs=mtime,
+                updatedAt=_iso_ts(effective_mtime), updatedTs=effective_mtime,
                 _userSamples=profile["userSamples"], _paths=profile["paths"],
             )
             return ((adapter, str(path)), (mtime_ns, size, item)), item
@@ -835,40 +849,41 @@ def _sqlite_fingerprint(path: Path) -> tuple[int, int, int, int]:
 def _batch_devin_samples(con: sqlite3.Connection, sids: list[str]) -> dict[str, list[dict]]:
     if not sids:
         return {}
-    placeholders = ",".join("?" for _ in sids)
-    sql = (
-        "SELECT session_id, chat_message, created_at FROM ("
-        "  SELECT session_id, chat_message, created_at, "
-        "    ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY row_id DESC) AS rn "
-        f"  FROM message_nodes WHERE session_id IN ({placeholders}) "
-        "    AND CASE WHEN json_valid(chat_message) THEN json_extract(chat_message, '$.role') END IN ('user','assistant')"
-        ") WHERE rn <= 32 ORDER BY session_id, rn DESC"
-    )
+    # 按 (session_id, node_id) 索引逐会话取尾部 24 行，避免全表扫描 + json_extract 窗口排序（13 万行下 5.3s → 0.15s）。
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(message_nodes)")}
+    order_col = "node_id" if "node_id" in cols else "row_id"
+    sql = f"SELECT chat_message, created_at FROM message_nodes WHERE session_id = ? ORDER BY {order_col} DESC LIMIT 24"
     by_sid: dict[str, list[dict]] = {}
-    for row in con.execute(sql, sids):
-        body = _object(row["chat_message"])
-        role = body.get("role")
-        content = _extract_text_content(body.get("content")).strip()
-        if role in ("user", "assistant") and content:
-            by_sid.setdefault(str(row["session_id"]), []).append(_message(role, content, row["created_at"]))
+    for sid in sids:
+        items: list[dict] = []
+        for row in con.execute(sql, (sid,)):
+            body = _object(row["chat_message"])
+            role = body.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            content = _extract_text_content(body.get("content")).strip()
+            if content:
+                items.append(_message(role, content, row["created_at"]))
+        if items:
+            items.reverse()
+            by_sid[str(sid)] = items
     return by_sid
 
 
 def _batch_opencode_samples(con: sqlite3.Connection, sids: list[str]) -> dict[str, list[dict]]:
     if not sids:
         return {}
-    placeholders = ",".join("?" for _ in sids)
-    msg_sql = (
-        "SELECT session_id, id, data, time_created FROM ("
-        "  SELECT session_id, id, data, time_created, "
-        "    ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY time_created DESC, id DESC) AS rn "
-        f"  FROM message WHERE session_id IN ({placeholders})"
-        ") WHERE rn <= 24 ORDER BY session_id, rn DESC"
-    )
-    msg_rows = list(con.execute(msg_sql, sids))
+    # 走 message_session_time_created_id_idx 索引按会话取最近 16 条，避免全表窗口排序。
+    msg_sql = "SELECT id, data, time_created FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT 16"
+    msg_rows: list[tuple[str, Any]] = []
+    for sid in sids:
+        rows_for_sid = list(con.execute(msg_sql, (sid,)))
+        rows_for_sid.reverse()
+        for r in rows_for_sid:
+            msg_rows.append((str(sid), r))
     if not msg_rows:
         return {}
-    msg_ids = [r["id"] for r in msg_rows]
+    msg_ids = [r["id"] for _, r in msg_rows]
     parts_by_message: dict[str, list[str]] = {}
     # Chunk IN clause under SQLite's default 999 host parameter limit.
     for start in range(0, len(msg_ids), 800):
@@ -882,11 +897,11 @@ def _batch_opencode_samples(con: sqlite3.Connection, sids: list[str]) -> dict[st
             if part.get("type") == "text" and isinstance(part.get("text"), str):
                 parts_by_message.setdefault(part_row["message_id"], []).append(part["text"])
     by_sid: dict[str, list[dict]] = {}
-    for row in msg_rows:
+    for sid, row in msg_rows:
         role = _object(row["data"]).get("role")
         content = "\n".join(parts_by_message.get(row["id"], [])).strip()
         if role in ("user", "assistant") and content:
-            by_sid.setdefault(str(row["session_id"]), []).append(_message(role, content, row["time_created"]))
+            by_sid.setdefault(sid, []).append(_message(role, content, row["time_created"]))
     return by_sid
 
 
@@ -1007,11 +1022,22 @@ def _prepare_task_match_ctx(task: dict, repo_root: str) -> dict | None:
             continue
         scope_pats.append(re.compile(rf"(?<![\w.-]){re.escape(_normalized_text(relative))}(?![\w.-])"))
     worktree = str(task.get("worktree") or "")
+    owner_family = client_family(
+        task.get("active_harness") or task.get("activeHarness"),
+        (task.get("client") or {}).get("harness"),
+        actor=task.get("agent"),
+    )
+    created_ts = _parse_ts(task.get("created_at") or task.get("createdAt"))
+    closed_ts = _parse_ts(task.get("closed_at") or task.get("closedAt"))
     return {
         "tid": tid,
         "compact": compact,
         "terms": terms,
         "min_terms": max(4, len(terms) * 0.67) if len(terms) >= 4 else 0,
+        "soft_terms": max(3, len(terms) * 0.35) if len(terms) >= 4 else 0,
+        "owner_family": owner_family,
+        "created_ts": created_ts,
+        "closed_ts": closed_ts,
         "id_head_re": re.compile(rf"^\s*#{tid}(?!\d)"),
         "ref_re": re.compile(rf"(?:\btask\s*|任务\s*)#?\s*{tid}(?!\d)|\bboardq(?:\.py)?\s+show\s+{tid}(?!\d)", re.IGNORECASE),
         "scope_pats": scope_pats,
@@ -1069,13 +1095,29 @@ def _task_match(task: dict, source: dict, repo_root: str, ctx: dict | None = Non
     scope = any(pat.search(prep["scope_corpus"]) for pat in ctx["scope_pats"])
     cwd = str(source.get("cwd") or "")
     same_worktree = bool(ctx["has_distinct_worktree"] and _contains_path(cwd, ctx["worktree"]))
+    src_ts = float(source.get("updatedTs") or _parse_ts(source.get("updatedAt")) or 0.0)
+    win_start = (ctx["created_ts"] - 900.0) if ctx.get("created_ts") else 0.0
+    win_end = (ctx["closed_ts"] + 900.0) if ctx.get("closed_ts") else (time.time() + 900.0)
+    same_harness_window = bool(
+        source.get("matchesProject")
+        and ctx.get("owner_family")
+        and ctx["owner_family"] != "other"
+        and source.get("clientFamily") == ctx["owner_family"]
+        and int(source.get("messageCount") or 0) > 0
+        and src_ts > 0.0
+        and (win_start <= src_ts <= win_end)
+    )
+    soft_title = bool(
+        same_harness_window and ctx.get("soft_terms")
+        and any(len(ctx["terms"] & tc) >= ctx["soft_terms"] for tc in prep["term_cands"])
+    )
     reasons = [name for name, hit in (
-        ("task-reference", exact_id), ("title", exact_title), ("scope", scope),
-        ("worktree", same_worktree), ("project", source["matchesProject"]),
+        ("task-reference", exact_id), ("title", exact_title or soft_title), ("scope", scope),
+        ("worktree", same_worktree), ("same-harness-window", same_harness_window), ("project", source["matchesProject"]),
     ) if hit]
-    if exact_id or exact_title or (scope and same_worktree):
+    if exact_id or exact_title or (scope and same_worktree) or (same_harness_window and (soft_title or scope)):
         return {"level": "likely", "reasons": reasons}
-    if scope or same_worktree:
+    if scope or same_worktree or same_harness_window:
         return {"level": "possible", "reasons": reasons}
     return None
 
@@ -1105,7 +1147,7 @@ def _decode_dsh_cwd(dirname: str) -> str:
         rest = parts[1:]
         cur = Path(drive + "/")
         # Reconstruct segments greedily against real directories so hyphenated names like
-        # "springboot-operations" stay intact when present on disk.
+        # "my-project-repo" stay intact when present on disk.
         idx = 0
         while idx < len(rest):
             matched = ""
@@ -1122,6 +1164,60 @@ def _decode_dsh_cwd(dirname: str) -> str:
                 break
         return str(cur).replace("\\", "/")
     return "/" + "/".join(parts)
+
+
+_NODE_BATCH_DSH_SCRIPT = (
+    "const fs=require('fs'),z=require('zlib');"
+    "if(typeof z.zstdDecompressSync!=='function')process.exit(2);"
+    "const paths=JSON.parse(fs.readFileSync(0,'utf8'));"
+    "const m=Buffer.from([0x28,0xb5,0x2f,0xfd]);"
+    "const wrap=/^<(?:system-reminder|environment_context|user_instructions)/i;"
+    "const txt=v=>{if(typeof v==='string')return v;if(Array.isArray(v))return v.map(txt).filter(Boolean).join('\\n');"
+    "if(v&&typeof v==='object'){if(typeof v.text==='string')return v.text;if(v.content)return txt(v.content);}return '';};"
+    "const out={};"
+    "for(const p of paths){try{"
+    "const b=fs.readFileSync(p);let o=0,chunks=[],tot=0;"
+    "while(o<b.length&&tot<2000000){const n=b.indexOf(m,o+4);const f=n===-1?b.subarray(o):b.subarray(o,n);"
+    "try{const d=z.zstdDecompressSync(f);chunks.push(d);tot+=d.length;}catch(e){}if(n===-1)break;o=n;}"
+    "const s=Buffer.concat(chunks).toString('utf8',0,Math.min(tot,2000000));"
+    "let cwd='',title='',firstU='',lastPreview='',count=0;"
+    "for(const ln of s.split(/\\r?\\n/)){if(!ln||ln[0]!=='{')continue;let r;try{r=JSON.parse(ln);}catch(e){continue;}"
+    "const t=r.type||'';if(t==='session'){if(r.cwd)cwd=String(r.cwd);continue;}"
+    "if(t==='session/title'){const tt=(r.data&&r.data.title)||r.title||'';if(tt)title=String(tt).trim();continue;}"
+    "const d=(r.data&&typeof r.data==='object')?r.data:{};"
+    "if(t==='user/message'){const k=((d.source&&d.source.kind)||'user').toLowerCase();if(k&&k!=='user')continue;"
+    "const u=txt(d.content).trim();if(!u||wrap.test(u))continue;count++;if(!firstU)firstU=u.slice(0,180);lastPreview=u.slice(0,160);}"
+    "else if(t==='assistant/message'){const inner=(d.message&&typeof d.message==='object')?d.message:d;"
+    "const c=txt(inner.content).trim();if(c){count++;lastPreview=c.slice(0,160);}}}"
+    "out[p]={cwd:cwd.replace(/\\\\/g,'/'),title:title||firstU.slice(0,120),preview:lastPreview,messageCount:count};"
+    "}catch(e){}}"
+    "process.stdout.write(JSON.stringify(out));"
+)
+
+
+def _batch_extract_dsh_zstd(paths: list[Path]) -> dict[str, dict[str, Any]]:
+    """一次性在单个 Node 进程里批量解压全部缺失的 .zstd 会话，避免逐文件起子进程耗时 10s+。"""
+    if not paths:
+        return {}
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        proc = subprocess.run(
+            [node_bin, "-e", _NODE_BATCH_DSH_SCRIPT],
+            input=json.dumps([str(p) for p in paths], ensure_ascii=False).encode("utf-8"),
+            capture_output=True,
+            timeout=15,
+            creationflags=flags,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, subprocess.SubprocessError, ValueError):
+        _LOG.debug("Batch dsh zstd scan fell back to per-file extraction")
+    return {}
 
 
 def _scan_dsh(root: Path, adapter: str = "dsh") -> list[dict]:
@@ -1174,14 +1270,24 @@ def _scan_dsh(root: Path, adapter: str = "dsh") -> list[dict]:
             else:
                 misses.append(item)
 
+    zstd_misses = [item[0] for item in misses if item[0].suffix.lower() in (".zstd", ".zst")]
+    batched = _batch_extract_dsh_zstd(zstd_misses)
+
     new_entries: list[tuple[tuple[str, str], tuple[int, int, dict[str, Any] | None]]] = []
     for session_file, sid, fallback_cwd, mtime, mtime_ns, size in misses:
-        prof = context_enricher.extract_dsh_profile(session_file, limit=24)
-        cwd = prof.get("cwd") or fallback_cwd
-        title = prof.get("title") or f"DeepSeek Session {sid[:8]}"
-        msg_count = int(prof.get("messageCount") or 0)
-        msgs = prof.get("messages") or []
-        preview = _clip((msgs[-1].get("content") if msgs else "") or f"dsh session ({session_file.name})", 140)
+        prof = batched.get(str(session_file))
+        if prof is not None:
+            cwd = prof.get("cwd") or fallback_cwd
+            title = prof.get("title") or f"DeepSeek Session {sid[:8]}"
+            msg_count = int(prof.get("messageCount") or 0)
+            preview = _clip(prof.get("preview") or f"dsh session ({session_file.name})", 140)
+        else:
+            prof = context_enricher.extract_dsh_profile(session_file, limit=24)
+            cwd = prof.get("cwd") or fallback_cwd
+            title = prof.get("title") or f"DeepSeek Session {sid[:8]}"
+            msg_count = int(prof.get("messageCount") or 0)
+            msgs = prof.get("messages") or []
+            preview = _clip((msgs[-1].get("content") if msgs else "") or f"dsh session ({session_file.name})", 140)
         row = _source_item(
             "local_dsh", sid, "deepseek-harness",
             title=title, cwd=cwd, origin="native",
@@ -1303,6 +1409,7 @@ def _stored_sources_snapshot(storage: Any, *, max_rows: int = 1200) -> list[dict
                 break
             page += 1
     except Exception:
+        _LOG.exception("Failed to read stored client session index")
         return []
     return rows
 
@@ -1311,17 +1418,16 @@ def _refresh_sources_sync(storage: Any, repo_root: str, cache_key: tuple[int, st
     rows = _collect_sources(storage, roots if roots is not None else _default_roots(), repo_root=repo_root)
     if hasattr(storage, "upsert_discovered_sessions"):
         fp = tuple((str(r.get("key") or ""), float(r.get("updatedTs") or 0.0), int(r.get("messageCount") or 0)) for r in rows)
-        need_upsert = True
         with _CACHE_LOCK:
-            if _UPSERT_FINGERPRINTS.get(id(storage)) == fp and roots is None:
-                need_upsert = False
-            else:
-                _UPSERT_FINGERPRINTS[id(storage)] = fp
+            need_upsert = roots is not None or _UPSERT_FINGERPRINTS.get(id(storage)) != fp
         if need_upsert:
             try:
                 storage.upsert_discovered_sessions(rows, replace_native=roots is None)
             except Exception:
-                pass
+                _LOG.exception("Failed to persist refreshed client session index")
+            else:
+                with _CACHE_LOCK:
+                    _UPSERT_FINGERPRINTS[id(storage)] = fp
     if roots is None:
         with _CACHE_LOCK:
             now = time.monotonic()
@@ -1348,7 +1454,7 @@ def _trigger_background_refresh(storage: Any, repo_root: str, cache_key: tuple[i
         try:
             _refresh_sources_sync(storage, repo_root, cache_key, None)
         except Exception:
-            pass
+            _LOG.exception("Background client session index refresh failed")
         finally:
             with _CACHE_LOCK:
                 _SOURCES_REFRESHING.discard(cache_key)
@@ -1365,6 +1471,7 @@ def list_sources(
     task_id: int | None = None,
     match_only: bool = False,
     project_only: bool = False,
+    project_key: str = "",
     q: str = "",
     limit: int = 60,
     offset: int = 0,
@@ -1398,10 +1505,14 @@ def list_sources(
 
     tid = int(task_id or 0)
     task = (storage.get_task_full(tid)[0] or {}) if tid and hasattr(storage, "get_task_full") else {}
-    project = storage.get_project(task.get("project") or "") if task and hasattr(storage, "get_project") else None
+    target_project_key = str((task.get("project") if task else "") or project_key or "").strip()
+    project = storage.get_project(target_project_key) if target_project_key and hasattr(storage, "get_project") else None
     # 主仓的系统注册是启动时路径。以调用方当前主仓为准，外部项目仍用注册路径。
     registered_root = (project or {}).get("rootPath") if (project or {}).get("createdBy") != "system" else ""
-    project_root = str(registered_root or repo_root)
+    if target_project_key and not project and not task and project_only:
+        project_root = "__unmatched_project__"
+    else:
+        project_root = str(registered_root or repo_root)
     worktree = str(task.get("worktree") or "")
     if worktree and not os.path.isabs(worktree):
         worktree = os.path.join(project_root, worktree)
@@ -1448,6 +1559,7 @@ def list_sources(
 
     counts: dict[str, int] = {}
     client_counts: dict[str, int] = {}
+    index_stats: dict[str, dict[str, Any]] = {}
     result = []
     search_terms = _normalized_text(q).split()
     exact_harness = str(harness or "").strip().casefold()
@@ -1464,6 +1576,11 @@ def list_sources(
         h, group = row["harness"], row["clientFamily"]
         counts[h] = counts.get(h, 0) + 1
         client_counts[group] = client_counts.get(group, 0) + 1
+        stat = index_stats.setdefault(h, {"count": 0, "withMessages": 0, "latestTs": 0.0})
+        stat["count"] += 1
+        if int(row.get("messageCount") or 0) > 0:
+            stat["withMessages"] += 1
+        stat["latestTs"] = max(stat["latestTs"], float(row.get("updatedTs") or 0.0))
         if exact_harness and h.casefold() != exact_harness:
             continue
         if family and group != family:
@@ -1491,6 +1608,7 @@ def list_sources(
         "hasMore": off + len(items) < len(result),
         "counts": counts,
         "clientCounts": client_counts,
+        "indexStats": index_stats,
         "asOf": _iso_ts(time.time()),
     }
 
@@ -1700,9 +1818,12 @@ def _native_jsonl_detail(root: Path, adapter: str, sid: str, limit: int) -> dict
             profile = _read_native_jsonl(path, adapter, limit=limit, sampled=False)
         except OSError:
             continue
-        if profile["sessionId"] != sid:
+        if profile["subagent"] or profile["sessionId"] != sid:
             continue
-        source = _source_item(f"local_{adapter}", sid, harness, title=profile["title"], cwd=profile["cwd"])
+        source = _source_item(
+            f"local_{adapter}", sid, harness, title=profile["title"], cwd=profile["cwd"],
+            model=profile.get("model") or "",
+        )
         return _detail_result(
             source, profile["messages"], "native-jsonl", limit=limit,
             total=profile["messageCount"], incomplete=profile["truncated"],
@@ -1810,6 +1931,50 @@ def _shared_budgets(demand: list[int], budget: int) -> list[int]:
     return allocated
 
 
+def collect_workspace_git_snapshot(cwd: str, *, max_files: int = 20, max_chars: int = 1600) -> str:
+    """Collect a lightweight read-only git status/branch/log snapshot for a pure-chat handoff cwd."""
+    target = str(cwd or "").strip()
+    if not target or not os.path.isdir(target) or not shutil.which("git"):
+        return ""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+    def _git(*args: str) -> str:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", target, *args],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=2.5, creationflags=flags,
+            )
+            return proc.stdout.strip() if proc.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    root = _git("rev-parse", "--show-toplevel")
+    if not root:
+        return ""
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD") or "detached"
+    commits = [ln.strip() for ln in _git("log", "-n", "3", "--oneline").splitlines() if ln.strip()]
+    status_lines = [ln.rstrip() for ln in _git("status", "--short").splitlines() if ln.strip()]
+    lines = [
+        "## 当前工作区 Git 现场",
+        f"- 仓库: `{root}` | 分支: `{branch}`",
+    ]
+    if commits:
+        lines.append("- 最近提交:")
+        lines.extend(f"  - `{c}`" for c in commits)
+    if status_lines:
+        shown = status_lines[:max_files]
+        extra = len(status_lines) - len(shown)
+        lines.append(f"- 未提交改动 ({len(status_lines)} 项):")
+        lines.extend(f"  - `{s}`" for s in shown)
+        if extra > 0:
+            lines.append(f"  - … 另有 {extra} 项未列出")
+    else:
+        lines.append("- 未提交改动: 工作区干净")
+    out = "\n".join(lines)
+    return _clip_context(out, max_chars) if len(out) > max_chars else out
+
+
 def format_handoff_bundle(
     storage: Any,
     sources: list[dict[str, Any]],
@@ -1856,10 +2021,23 @@ def format_handoff_bundle(
         st, _, sid = key.partition(":")
         raw_item = items[key]
         compressed_body = str(raw_item.get("compressedText") or "").strip()
+        compressed_validation = None
         if compressed_body or raw_item.get("useCompressed"):
+            rec = None
             if not compressed_body and storage is not None and hasattr(storage, "get_compressed_context"):
                 rec = storage.get_compressed_context(key)
                 compressed_body = str((rec or {}).get("compressedText") or "").strip()
+            compressed_validation = ((rec or {}).get("validation") or ((raw_item.get("compressed") or {}).get("validation")))
+            validation_warnings = []
+            if isinstance(compressed_validation, dict) and compressed_validation.get("status") in ("warn", "fail"):
+                validation_warnings.append(
+                    "压缩摘要保真校验%s：得分 %.1f，缺失 %d 项，疑似新增 %d 项" % (
+                        "未通过" if compressed_validation.get("status") == "fail" else "告警",
+                        float(compressed_validation.get("score") or 0),
+                        int(compressed_validation.get("missingCount") or 0),
+                        int(compressed_validation.get("unexpectedCount") or 0),
+                    )
+                )
             res = {
                 "ok": True,
                 "source": raw_item,
@@ -1867,7 +2045,7 @@ def format_handoff_bundle(
                 "messageCount": 1 if compressed_body else 0,
                 "messageCountExact": True,
                 "truncated": False,
-                "warnings": [],
+                "warnings": validation_warnings,
             }
         else:
             res = explicit_chats.get(key)
@@ -1893,6 +2071,15 @@ def format_handoff_bundle(
             "messageCountExact": res.get("messageCountExact", True),
             "truncated": bool(res.get("truncated")),
         }
+        if isinstance(compressed_validation, dict):
+            attachment["compressedValidation"] = {
+                "status": compressed_validation.get("status") or "unknown",
+                "score": float(compressed_validation.get("score") or 0),
+                "coveragePct": float(compressed_validation.get("coveragePct") or 0),
+                "factCount": int(compressed_validation.get("factCount") or 0),
+                "missingCount": int(compressed_validation.get("missingCount") or 0),
+                "unexpectedCount": int(compressed_validation.get("unexpectedCount") or 0),
+            }
         evidence_warnings = [_clip(_redact_secrets(str(x)), 140) for x in (res.get("warnings") or []) if str(x).strip()]
         if evidence_warnings:
             attachment["evidenceWarnings"] = evidence_warnings[:4]
@@ -1936,4 +2123,23 @@ def format_handoff_bundle(
             section_budget -= len(block)
         else:
             attachment.update(messageCount=0, truncated=True, warning="可用交接预算不足")
+    has_board_task = any(k.startswith("board_task:") for k in keys)
+    if section_budget > 260:
+        seen_cwds: set[str] = set()
+        task_root = next((_norm(a.get("cwd") or "") for a in attachments if str(a.get("key") or "").startswith("board_task:") and a.get("cwd")), "")
+        for att in attachments:
+            cwd_val = str(att.get("cwd") or "").strip()
+            norm_cwd = _norm(cwd_val)
+            if not cwd_val or norm_cwd in seen_cwds:
+                continue
+            if has_board_task and norm_cwd == task_root:
+                continue
+            if has_board_task and "/.codex/worktrees/" not in norm_cwd and "/.agents/worktrees/" not in norm_cwd:
+                continue
+            seen_cwds.add(norm_cwd)
+            git_snap = collect_workspace_git_snapshot(cwd_val, max_chars=min(1600, section_budget - 40))
+            if git_snap and len(git_snap) + 2 <= section_budget:
+                blocks.append("\n\n" + git_snap)
+                section_budget -= len(git_snap) + 2
+                break
     return "".join(blocks) + omitted_text + footer, attachments

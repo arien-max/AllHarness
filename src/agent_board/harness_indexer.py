@@ -518,10 +518,10 @@ def build_index_report(
     from . import session_discovery
 
     eff_roots = roots if roots is not None else session_discovery._default_roots()
+    # list_sources 单页上限为 120，直接在遍历全量索引时顺带聚合 indexStats，避免截断统计。
     res = session_discovery.list_sources(
-        storage, repo_root=str(repo_root), limit=500, force_refresh=force_refresh, roots=roots,
+        storage, repo_root=str(repo_root), limit=1, force_refresh=force_refresh, roots=roots,
     )
-    items = res.get("items") or []
 
     root_map: list[tuple[str, str, Path | None]] = [
         ("codex", "Codex / ChatGPT", eff_roots.get("codex")),
@@ -537,16 +537,7 @@ def build_index_report(
         ("gemini-cli", "Gemini CLI", eff_roots.get("gemini_cli")),
         ("aider", "Aider", Path(repo_root) / ".aider.chat.history.md" if repo_root else None),
     ]
-    by_h: dict[str, dict[str, Any]] = {}
-    for row in items:
-        h = str(row.get("harness") or "other")
-        st = by_h.setdefault(h, {"count": 0, "withMessages": 0, "latestTs": 0.0})
-        st["count"] += 1
-        if int(row.get("messageCount") or 0) > 0:
-            st["withMessages"] += 1
-        uts = float(row.get("updatedTs") or 0.0)
-        if uts > st["latestTs"]:
-            st["latestTs"] = uts
+    by_h = res.get("indexStats") or {}
 
     clients: list[dict[str, Any]] = []
     for hid, label, rpath in root_map:
@@ -568,7 +559,7 @@ def build_index_report(
     return {
         "ok": True,
         "indexedAt": _iso_ts(time.time()),
-        "totalSessions": len(items),
+        "totalSessions": int(res.get("total") or 0),
         "activeClients": sum(1 for c in clients if c["indexedCount"] > 0),
         "clients": clients,
     }

@@ -1,0 +1,41 @@
+/* AllHarness Knowledge Base Hub */
+.kb-shell{display:flex;flex-direction:column;gap:14px;padding:4px 2px 24px}
+.kb-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.kb-title-wrap{display:flex;flex-direction:column;gap:4px}
+.kb-title{font-size:17px;font-weight:750;letter-spacing:-.01em}
+.kb-sub{font-size:12px;color:var(--dim)}
+.kb-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.kb-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.kb-tab{padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--dim);font-size:12px;font-weight:600;cursor:pointer}
+.kb-tab.active{background:color-mix(in srgb,var(--accent) 16%,transparent);border-color:var(--accent);color:var(--ink)}
+.kb-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.kb-search{flex:1 1 220px;min-width:180px}
+.kb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.kb-card{display:flex;flex-direction:column;gap:8px;padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);transition:border-color .15s}
+.kb-card:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.kb-card.pinned{border-color:color-mix(in srgb,var(--accent) 65%,var(--line))}
+.kb-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.kb-badges{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.kb-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:650;border:1px solid var(--line);color:var(--dim)}
+.kb-badge.cat{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.kb-badge.pin{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--ink);border-color:var(--accent)}
+.kb-badge.candidate{color:#f59e0b;border-color:rgba(245,158,11,.4)}
+.kb-badge.stale{color:#ef4444;border-color:rgba(239,68,68,.4)}
+.kb-card-title{font-size:14px;font-weight:700;line-height:1.35}
+.kb-card-summary{font-size:12.5px;color:var(--dim);line-height:1.5}
+.kb-card-body{font-size:12px;line-height:1.55;white-space:pre-wrap;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.14);border:1px solid var(--line);max-height:180px;overflow:auto}
+.kb-refs{display:flex;flex-wrap:wrap;gap:4px}
+.kb-ref{font-family:var(--mono,monospace);font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(148,163,184,.12);color:var(--dim)}
+.kb-card-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-top:auto;padding-top:6px;border-top:1px dashed var(--line);font-size:11px;color:var(--dim)}
+.kb-actions{display:flex;flex-wrap:wrap;gap:5px}
+.kb-two-col{display:grid;grid-template-columns:1.15fr .85fr;gap:12px}
+@media(max-width:960px){.kb-two-col{grid-template-columns:1fr}}
+.kb-panel{padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card);display:flex;flex-direction:column;gap:10px}
+.kb-pre{margin:0;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:rgba(0,0,0,.16);font-family:var(--mono,monospace);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.kb-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.kb-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dim)}
+.kb-field input,.kb-field select,.kb-field textarea{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input,rgba(0,0,0,.18));color:var(--ink);font:inherit;font-size:12.5px}
+.kb-field.wide{grid-column:1 / -1}
+.kb-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;font-size:12px}
+.kb-meter{height:6px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden}
+.kb-meter > span{display:block;height:100%;background:var(--accent);transition:width .2s}

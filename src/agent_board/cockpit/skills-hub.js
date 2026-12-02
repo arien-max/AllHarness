@@ -25,9 +25,15 @@ function shSkillQueryString(forceScan){
     'page=' + (state.hubSkillPage || 1),
     'pageSize=60'
   ];
+  var gp = typeof gpGetProject === 'function' ? gpGetProject() : '';
+  if(gp){
+    parts.push('project=' + encodeURIComponent(gp));
+    parts.push('origin=project');
+  } else if(state.hubSkillOrigin){
+    parts.push('origin=' + encodeURIComponent(state.hubSkillOrigin));
+  }
   if(state.hubSkillQ) parts.push('q=' + encodeURIComponent(state.hubSkillQ));
   if(state.hubSkillHarness) parts.push('harness=' + encodeURIComponent(state.hubSkillHarness));
-  if(state.hubSkillOrigin) parts.push('origin=' + encodeURIComponent(state.hubSkillOrigin));
   if(state.hubSkillRoot) parts.push('root=' + encodeURIComponent(state.hubSkillRoot));
   if(state.hubSkillShared === '1' || state.hubSkillShared === '0'){
     parts.push('shared=' + state.hubSkillShared);
@@ -78,7 +84,15 @@ function shSyncControls(){
   if(qEl && qEl.value !== (state.hubSkillQ || '')) qEl.value = state.hubSkillQ || '';
   if(clrEl) clrEl.classList.toggle('show', !!(state.hubSkillQ || '').trim());
   if(shEl && shEl.value !== (state.hubSkillShared || '')) shEl.value = state.hubSkillShared || '';
-  if(orgEl && orgEl.value !== (state.hubSkillOrigin || '')) orgEl.value = state.hubSkillOrigin || '';
+  if(orgEl){
+    var gp = typeof gpGetProject === 'function' ? gpGetProject() : '';
+    if(typeof gpApplyLockState === 'function'){
+      gpApplyLockState(orgEl, gp ? { value: 'project' } : { value: state.hubSkillOrigin || '', baseDisabled: false, unlockedTitle: '' });
+    } else {
+      orgEl.value = gp ? 'project' : (state.hubSkillOrigin || '');
+      orgEl.disabled = !!gp;
+    }
+  }
 }
 
 function shRenderRail(hs){
@@ -515,11 +529,19 @@ function skillsHubBind(){
   var orgEl = $('hub-skill-origin');
   if(orgEl){
     orgEl.addEventListener('change', function(){
+      if(typeof gpIsLocked === 'function' && gpIsLocked()){ shSyncControls(); return; }
       state.hubSkillOrigin = orgEl.value || '';
       state.hubSkillPage = 1;
       refreshHubSkills(false);
     });
   }
+  window.addEventListener('cockpit:projectchange', function(ev){
+    var gp = (ev && ev.detail && ev.detail.project) || '';
+    state.hubSkillPage = 1;
+    if(!gp) state.hubSkillOrigin = '';
+    shSyncControls();
+    if(typeof state !== 'undefined' && state.view === 'projects') refreshHubSkills(false);
+  });
   var scanBtn = $('hub-scan-skills');
   if(scanBtn){
     scanBtn.addEventListener('click', function(){ refreshHubSkills(true); });

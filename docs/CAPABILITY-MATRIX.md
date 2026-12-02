@@ -1,6 +1,6 @@
-# ScopeBaton Harness Capability Matrix
+# AllHarness Harness Capability Matrix
 
-ScopeBaton separates **discovery** (detecting an installed tool), **launch** (spawning a turn), and **first-class collaboration** (existing-session attach, delegation, cancellation, permission approval, and cross-restart resume).
+AllHarness separates **discovery** (detecting an installed tool), **launch** (spawning a turn), and **first-class collaboration** (existing-session attach, delegation, cancellation, permission approval, and cross-restart resume).
 
 | Harness | Tier | Protocol | Existing Session Attach | Delegate | Cancel | Permission Approval | Cross-Restart Resume | Min Verified Version |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ ScopeBaton separates **discovery** (detecting an installed tool), **launch** (sp
 | `agy` (Antigravity CLI (agy)) | `supported` | `cli-stream-json` | Yes | handoff, exec, chat | process-terminate | No | Yes | `-` |
 | `aider` (Aider) | `supported` | `cli-exec` | No | handoff, exec, chat | process-terminate | No | No | `-` |
 | `codebuddy` (CodeBuddy CLI) | `supported` | `cli-stream-json` | Yes | handoff, exec, chat | process-terminate | cli-permission-mode | Yes | `-` |
-| `deepseek-harness` (DeepSeek Harness) | `supported` | `cli-jsonl` | Yes | handoff, exec, chat | process-terminate | No | Yes | `-` |
+| `deepseek-harness` (DeepSeek Harness) | `supported` | `cli-jsonl` | Yes | handoff, exec, chat | process-terminate | DSH_PERMISSION_MODE sandbox preset | Yes | `-` |
 | `zcode` (GLM ZCode) | `supported` | `cli-stream-json` | Yes | handoff, exec, chat | process-terminate | No | Yes | `-` |
 | `minimax-code` (MiniMax Code (mcode)) | `supported` | `acp+cli-exec` | Yes | handoff, exec, chat, acp | acp-session-cancel + process-terminate | acp-inline-approval | Yes | `-` |
 | `grok` (Grok Build) | `supported` | `acp+cli-stream-json` | Yes | handoff, exec, chat, acp | acp-session-cancel + process-terminate | acp-inline-approval | Yes | `-` |
@@ -30,4 +30,5 @@ ScopeBaton separates **discovery** (detecting an installed tool), **launch** (sp
 
 - **Tier 1 (`first-class`)**: `claude-code`, `codex`, and `opencode` are end-to-end verified in CI/local tests with real subprocess protocol drivers (stream-json, exec-jsonl, run-json/ACP, `--resume`/`exec resume`/`--session`, cancellation, and permission flags).
 - **Tier 2 (`supported`)**: Command-line & ACP drivers are contract-tested; live vendor behavior depends on local CLI installation and provider credentials.
+- **Registry (`registry-only`)**: ACP Registry entries have curated distribution metadata and can be launched through the generic ACP runtime, but their local initialize/session/permission capabilities are not yet marked verified.
 - **Tier 3 (`discovery-only`)**: IDE/utility entries support workspace detection, rule injection, and clipboard/manual Markdown handoff.

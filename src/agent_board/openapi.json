@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "ScopeBaton Board HTTP API (documented subset)",
+    "title": "AllHarness Board HTTP API (documented subset)",
     "version": "0.2.0",
     "description": "Documented subset of the additive /_board/api/v1 Board API. Direct loopback maintenance-key auth is the default credential. Project credentials are documented only on task listing and the three task mutation operations; project credentials cannot read the global summary. Other internal/unversioned routes, browser session auth, optional mutation fields, and MCP transport are outside this contract."
   },
@@ -418,61 +418,97 @@
       "post": {
         "operationId": "commentBoardTask",
         "summary": "Post a collaboration comment on a task",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/handoff": {
       "post": {
         "operationId": "handoffBoardTask",
         "summary": "Hand off a task with git + verification evidence and optional workflow stage",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/verify": {
       "post": {
         "operationId": "verifyBoardTask",
         "summary": "Run gateway-verified check (local operator) or record self-reported verification",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/verifications": {
       "get": {
         "operationId": "listTaskVerifications",
         "summary": "List gateway_verified and self_reported verifications for a task",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/workflow": {
       "get": {
         "operationId": "getTaskWorkflow",
         "summary": "Inspect 3-stage workflow state for a task",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       },
       "post": {
         "operationId": "advanceTaskWorkflow",
         "summary": "Advance 3-stage workflow (implement -> independent_review -> rework -> accepted)",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/harnesses/matrix": {
       "get": {
         "operationId": "getHarnessCapabilityMatrix",
         "summary": "Read tiered Harness Capability Matrix (first-class, supported, discovery-only)",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/recovery": {
       "get": {
         "operationId": "getExecutionRecovery",
         "summary": "Classify stillRunning, resumable, and needsRequeue executions after restart",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/executions/begin": {
       "post": {
         "operationId": "beginExecutionAttempt",
         "summary": "Begin or deduplicate an execution attempt with monotonic fenceToken",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
       }
     },
     "/_board/api/v1/executions/commit": {
@@ -480,8 +516,12 @@
         "operationId": "commitExecutionAttempt",
         "summary": "Commit an execution attempt with fencing check (409 STALE_EXECUTION if superseded)",
         "responses": {
-          "200": {"$ref": "#/components/responses/BoardResult"},
-          "409": {"$ref": "#/components/responses/Conflict"}
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -489,7 +529,95 @@
       "get": {
         "operationId": "joinProject",
         "summary": "Read project active tasks and shared context when joining collaboration",
-        "responses": {"200": {"$ref": "#/components/responses/BoardResult"}}
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          }
+        }
+      }
+    },
+    "/_board/api/v1/evidence/verify": {
+      "get": {
+        "summary": "Verify tamper-evident evidence ledger chain",
+        "description": "Operators may verify the full ledger. Project credentials may verify one task in their own project via taskId; a task-filtered check is partial and cannot detect cross-task deletion. The chain is local tamper evidence, not audit-grade proof.",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Optional task id for a partial project-scoped check"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/EvidenceChainVerification"
+          },
+          "403": {
+            "description": "Project credential omitted taskId or attempted cross-project/full-ledger access"
+          },
+          "500": {
+            "description": "Evidence-chain key exists but is empty, malformed, or unsafe"
+          }
+        }
+      }
+    },
+    "/_board/api/v1/context/pack": {
+      "get": {
+        "operationId": "buildContextPack",
+        "summary": "Build a token-budgeted repository context pack with live Board scope conflict overlay",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Natural-language query, symbol, or route"
+          },
+          {
+            "name": "budgetTokens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 8000,
+              "default": 1800
+            }
+          },
+          {
+            "name": "filesOnly",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BoardResult"
+          },
+          "400": {
+            "description": "Missing query parameter q"
+          },
+          "404": {
+            "description": "Workspace root not found for project"
+          }
+        }
       }
     }
   },
@@ -619,6 +747,82 @@
             "type": "object"
           }
         }
+      },
+      "EvidenceChainVerification": {
+        "type": "object",
+        "required": [
+          "valid",
+          "checked",
+          "partial",
+          "scheme",
+          "anchored",
+          "anchorCount",
+          "firstMismatch",
+          "boundary"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "description": "True only when all inspected rows match the local HMAC chain and required anchors."
+          },
+          "checked": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True for task-filtered project-scoped checks; partial checks cannot detect cross-task deletion."
+          },
+          "scheme": {
+            "const": "hmac-sha256-chain-v1"
+          },
+          "head": {
+            "type": "string"
+          },
+          "anchored": {
+            "type": "boolean"
+          },
+          "anchorCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "firstMismatch": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "taskId": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "seq": {
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            ]
+          },
+          "boundary": {
+            "type": "string",
+            "description": "Explicit local tamper-evidence boundary; not audit-grade proof."
+          }
+        },
+        "additionalProperties": false
       }
     },
     "responses": {
@@ -643,6 +847,29 @@
       },
       "Unavailable": {
         "description": "Board unavailable"
+      },
+      "EvidenceChainVerification": {
+        "description": "Evidence chain verification result",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "ok",
+                "chain"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "chain": {
+                  "$ref": "#/components/schemas/EvidenceChainVerification"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
       }
     }
   }

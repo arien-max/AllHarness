@@ -76,7 +76,7 @@ def run_demo() -> dict[str, Any]:
     old_token = board_api.TOKEN
     old_sec_log = board_api.SECURITY_LOG
 
-    with tempfile.TemporaryDirectory(prefix="scopebaton-demo-", ignore_cleanup_errors=True) as td:
+    with tempfile.TemporaryDirectory(prefix="allharness-demo-", ignore_cleanup_errors=True) as td:
         root = Path(td)
         workspace = root / "demo-repo"
         state_dir = root / "private-state"
@@ -95,8 +95,8 @@ def run_demo() -> dict[str, Any]:
             encoding="utf-8",
         )
         _git(workspace, "init")
-        _git(workspace, "config", "user.email", "demo@scopebaton.local")
-        _git(workspace, "config", "user.name", "ScopeBaton Demo")
+        _git(workspace, "config", "user.email", "demo@allharness.local")
+        _git(workspace, "config", "user.name", "AllHarness Demo")
         _git(workspace, "add", ".")
         _git(workspace, "commit", "-m", "chore: initial buggy calculator")
 

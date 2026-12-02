@@ -48,6 +48,7 @@ function cgFetchSources(opts) {
   if (opts.taskId) query.set('taskId', opts.taskId);
   if (opts.matchOnly) query.set('matchOnly', '1');
   if (opts.projectOnly) query.set('projectOnly', '1');
+  if (opts.project) query.set('project', opts.project);
   if (opts.client) query.set('client', opts.client);
   if (opts.search) query.set('q', opts.search);
   if (opts.refresh) query.set('refresh', '1');
@@ -63,7 +64,8 @@ function cgRefreshSources(force, silent) {
     cgState.sourceError = '';
     cgRenderSources();
   }
-  cgFetchSources({taskId: cgState.taskId, projectOnly: cgState.sourceProjectOnly, matchOnly: !!cgState.taskId && cgState.sourceMatchesOnly,
+  var gp = typeof gpGetProject === 'function' ? gpGetProject() : '';
+  cgFetchSources({taskId: cgState.taskId, project: gp, projectOnly: gp ? true : cgState.sourceProjectOnly, matchOnly: !!cgState.taskId && cgState.sourceMatchesOnly,
     client: cgState.sourceClient, search: cgState.sourceSearch, refresh: force,
     limit: cgState.sourcePageSize, offset: (cgState.sourcePage - 1) * cgState.sourcePageSize}).then(function(res) {
     if (request !== cgState.sourceRequest) return;
@@ -98,6 +100,7 @@ function cgMatchBadge(match) {
     title: acpText('标题或需求关键词', 'Title or request keywords'),
     scope: acpText('文件范围重合', 'File scope overlap'),
     worktree: acpText('工作区匹配', 'Matching worktree'),
+    'same-harness-window': acpText('同客户端活跃窗口', 'Same client active window'),
     project: acpText('同项目', 'Same project')
   };
   var explanation = (match.reasons || []).map(function(r) { return reasons[r] || r; }).join(' · ');
@@ -399,7 +402,14 @@ function cgRelatedSources(chats, pool) {
   pool.forEach(function(item) {
     if (item.taskMatch) recent.set(item.key, Object.assign({}, recent.get(item.key), item));
   });
-  return Array.from(recent.values()).sort(cgRecentFirst);
+  var list = Array.from(recent.values()).sort(cgRecentFirst);
+  list.sort(function(a, b) {
+    var ha = num(a.messageCount) > 0 ? 1 : 0;
+    var hb = num(b.messageCount) > 0 ? 1 : 0;
+    if (ha !== hb) return hb - ha;
+    return 0;
+  });
+  return list;
 }
 
 function cgOpenTaskContextModal(taskId, opts) {
@@ -528,10 +538,17 @@ function cgOpenAssignHandoffModal(taskId, opts) {
       var tag = h.supportsAcp ? 'ACP' : 'CLI';
       return '<option value="' + esc(h.id) + '"' + (h.id === defaultCli ? ' selected' : '') + '>' + esc((h.label || h.id) + ' [' + tag + ']') + '</option>';
     }).join('');
+    var autoPicked = 0;
     var extraHtml = extraSources.map(function(source, idx) {
+      var msgCnt = num(source.messageCount);
+      var mLevel = (source.taskMatch && source.taskMatch.level) || '';
+      var shouldAuto = msgCnt > 0 && autoPicked < 2 && (mLevel === 'linked' || mLevel === 'likely');
+      if (shouldAuto) autoPicked++;
+      var metaNote = (source.model ? esc(source.model) + ' · ' : '') + (msgCnt > 0 ? (msgCnt + ' msg') : esc(acpText('空会话 0 msg', 'empty 0 msg')));
       return '<div class="cg-assign-source"><label class="cg-assign-choice">' +
-        '<input type="checkbox" data-assign-src-idx="' + idx + '">' + clientFamilyBadge(clientFamilyOf(source.clientFamily || source.harness)) +
-        '<span title="' + esc(source.title || source.key) + '">' + esc(source.title || source.key) + '</span>' + cgMatchBadge(source.taskMatch) + '</label>' +
+        '<input type="checkbox" data-assign-src-idx="' + idx + '"' + (shouldAuto ? ' checked' : '') + '>' + clientFamilyBadge(clientFamilyOf(source.clientFamily || source.harness)) +
+        '<span title="' + esc(source.title || source.key) + '">' + esc(source.title || source.key) + '</span>' + cgMatchBadge(source.taskMatch) +
+        '<span class="chip" style="margin-left:auto">' + metaNote + '</span></label>' +
         cgSourcePreviewButton(source.key, 'data-cg-assign-preview') + '</div>';
     }).join('');
     var defaultIntent = acpText('请接手任务 #' + taskId + '《' + (task.title || '') + '》：先核对已附带的上下文与工作区改动，保留已完成部分，继续完成剩余需求并运行验证。', 'Take over task #' + taskId + ' "' + (task.title || '') + '": review the attached context and workspace diff, keep completed work, finish the remaining items and verify.');
@@ -552,6 +569,7 @@ function cgOpenAssignHandoffModal(taskId, opts) {
         '</section>' +
         '<section class="cg-assign-card"><h3>' + esc(acpText('接手后要做什么', 'What should happen next')) + '</h3><div class="field"><label class="cg-assign-note" for="cg-assign-intent">' + esc(acpText('交给下一个客户端的第一句指令', 'First instruction for the next client')) + '</label><textarea id="cg-assign-intent" rows="3">' + esc(defaultIntent) + '</textarea></div>' +
         '<div class="cg-assign-options"><label class="cg-assign-choice"><input type="checkbox" id="cg-assign-bypass"' + (cgIsBypass(cgState.permissionMode, defaultCli) ? ' checked' : '') + '> ' + esc(acpText('以 Bypass 免确认模式运行（推荐无人值守交接，不反复弹窗）', 'Run in Bypass auto-approve mode (recommended for unattended handoff)')) + '</label>' +
+        '<label class="cg-assign-choice"><input type="checkbox" id="cg-assign-confirm-first"> ' + esc(acpText('要求接收方先简短复述目标/范围/阻塞再动手（防误解）', 'Require receiver to briefly confirm goal/scope/blockers before editing')) + '</label>' +
         '<label class="cg-assign-choice"><input type="checkbox" id="cg-assign-autosend"> ' + esc(acpText('打开会话后立即发送', 'Send immediately after opening the chat')) + '</label></div></section>' +
       '</div></div>' +
       '<div class="cg-assign-footer"><span id="cg-assign-status" role="status"></span><div class="acp-actions">' +
@@ -589,6 +607,11 @@ function cgOpenAssignHandoffModal(taskId, opts) {
       var targetCli = (cliSel && cliSel.value) || defaultCli;
       var assignee = (targetInp && targetInp.value || '').trim();
       var intent = ($('cg-assign-intent') && $('cg-assign-intent').value || '').trim();
+      var confirmFirst = !!($('cg-assign-confirm-first') && $('cg-assign-confirm-first').checked);
+      if (confirmFirst) {
+        var confirmNote = acpText('【交接确认要求】动手改代码前，请先用 3 条简短要点复述你理解的：1) 核心目标与 Scope；2) 已完成项；3) 当前阻塞与下一步。', '[Handoff Confirmation] Before editing code, briefly restate in 3 bullets: 1) Goal & Scope; 2) Completed work; 3) Blockers & next step.');
+        if (intent.indexOf(confirmNote) < 0) intent = intent ? (intent + '\n\n' + confirmNote) : confirmNote;
+      }
       var autoSend = !!($('cg-assign-autosend') && $('cg-assign-autosend').checked);
       var useBypass = !!($('cg-assign-bypass') && $('cg-assign-bypass').checked);
       var permMode = useBypass ? cgBypassModeFor(targetCli) : (cgState.permissionMode || 'default');
@@ -604,7 +627,7 @@ function cgOpenAssignHandoffModal(taskId, opts) {
         refreshCore(true);
         if (!openChat) { acpClose(); return null; }
         status.textContent = acpText('正在打开目标客户端…', 'Opening the destination…');
-        return acpPost('chat/open', {taskId: taskId, harness: targetCli, cwd: task.worktree || cgState.cwd || '', permissionMode: permMode, newSession: true}, 20000);
+        return acpPost('chat/open', {taskId: taskId, harness: targetCli, cwd: task.worktree || cgState.cwd || '', projectKey: task.project || '', permissionMode: permMode, newSession: true}, 20000);
       }).then(function(res) {
         if (!res) return;
         if (!res.ok || !res.body || !res.body.ok) {
@@ -619,6 +642,7 @@ function cgOpenAssignHandoffModal(taskId, opts) {
         cgState.effort = chat.effort || '';
         cgState.permissionMode = chat.permissionMode || 'default';
         cgState.cwd = chat.cwd || task.worktree || '';
+        cgState.projectKey = chat.projectKey || '';
         cgState.attachments = sources;
         cgRenderAttachBar();
         cgRenderSources();
@@ -636,6 +660,296 @@ function cgOpenAssignHandoffModal(taskId, opts) {
   });
 }
 
+function cgOpenTakeoverModal(taskId, opts) {
+  opts = opts || {};
+  taskId = num(taskId || state.selectedTaskId);
+  if (!taskId) return;
+  acpEnsureStyles();
+  var root = acpModalRoot();
+  if (!root) return;
+  if (!opts.preserveNav && typeof uiModalClear === 'function') uiModalClear();
+  root.classList.add('open');
+  root.innerHTML = '<div class="acp-clickshield" data-acp-close></div><div class="acp-shell cg-assign-shell" role="dialog" aria-modal="true"><div class="acp-loading">' + esc(acpText('正在准备接管与客户端调度面板…', 'Preparing takeover & client harness panel…')) + '</div></div>';
+  var loading = root.lastElementChild;
+  Promise.all([
+    riFetchTaskDetail(taskId),
+    cgFetchSources({taskId: taskId, matchOnly: true, limit: 16})
+  ]).then(function(rs) {
+    if (!root.contains(loading)) return;
+    var detail = rs[0] || {}, poolRes = rs[1] || {};
+    var task = detail.task || findTask(taskId) || {};
+    var chats = detail.chats || [];
+    var extraSources = cgRelatedSources(chats, (poolRes.body && poolRes.body.items) || []);
+    var allItems = ((state.harnesses && state.harnesses.items) || []).slice();
+    allItems.sort(function(a, b) {
+      var sa = (a.available ? 4 : 0) + (a.supportsChat || a.supportsAcp ? 2 : 0) + (a.supportsExec ? 1 : 0);
+      var sb = (b.available ? 4 : 0) + (b.supportsChat || b.supportsAcp ? 2 : 0) + (b.supportsExec ? 1 : 0);
+      return sb - sa;
+    });
+    var preferred = allItems.filter(function(h) { return h.available && (h.supportsChat || h.supportsAcp || h.supportsExec); });
+    var defaultCli = (state.targetHarness && preferred.some(function(h) { return h.id === state.targetHarness; }))
+      ? state.targetHarness
+      : ((preferred[0] || allItems[0] || {}).id || '');
+    var forceFlag = !!opts.force || !!task.stale;
+    var scopes = task.fullScope || task.scope || [];
+    var taskSource = cgTaskSource(taskId, task);
+
+    function specOf(hid) {
+      return allItems.find(function(h) { return h.id === hid; }) || null;
+    }
+    function agentFor(hid) {
+      if (!hid) return operator();
+      var board = state.board || {};
+      var directory = (board.agents || []).concat(board.directory || []);
+      var registered = directory.find(function(a) {
+        return a.name && a.name !== task.agent && canonicalHarnessId(a.harness) === canonicalHarnessId(hid);
+      });
+      if (registered) return registered.name;
+      return hid === task.agent ? (hid + '-takeover') : hid;
+    }
+    function capBadge(h) {
+      if (!h.available) return acpText('未安装', 'N/A');
+      if (h.supportsAcp && h.supportsExec) return 'ACP/CLI';
+      if (h.supportsAcp) return 'ACP';
+      if (h.supportsChat || h.supportsExec) return h.supportsApiStream ? 'API' : 'CLI';
+      return (h.kind || 'IDE').toUpperCase();
+    }
+    var cliOpts = allItems.map(function(h) {
+      var modelHint = h.effectiveModel || h.defaultModel || '';
+      var label = (h.label || h.id) + ' [' + capBadge(h) + ']' + (modelHint ? (' · ' + modelHint) : '');
+      return '<option value="' + esc(h.id) + '"' + (h.id === defaultCli ? ' selected' : '') + '>' + esc(label) + '</option>';
+    }).join('');
+    if (!cliOpts) {
+      cliOpts = '<option value="">' + esc(acpText('控制台身份（未探测到客户端）', 'Console identity (no harness detected)')) + '</option>';
+    }
+
+    var autoPicked = 0;
+    var extraHtml = extraSources.map(function(source, idx) {
+      var msgCnt = num(source.messageCount);
+      var mLevel = (source.taskMatch && source.taskMatch.level) || '';
+      var shouldAuto = msgCnt > 0 && autoPicked < 2 && (mLevel === 'linked' || mLevel === 'likely');
+      if (shouldAuto) autoPicked++;
+      var metaNote = (source.model ? esc(source.model) + ' · ' : '') + (msgCnt > 0 ? (msgCnt + ' msg') : esc(acpText('空会话 0 msg', 'empty 0 msg')));
+      return '<div class="cg-assign-source"><label class="cg-assign-choice">' +
+        '<input type="checkbox" data-take-src-idx="' + idx + '"' + (shouldAuto ? ' checked' : '') + '>' + clientFamilyBadge(clientFamilyOf(source.clientFamily || source.harness)) +
+        '<span title="' + esc(source.title || source.key) + '">' + esc(source.title || source.key) + '</span>' + cgMatchBadge(source.taskMatch) +
+        '<span class="chip" style="margin-left:auto">' + metaNote + '</span></label>' +
+        cgSourcePreviewButton(source.key, 'data-cg-assign-preview') + '</div>';
+    }).join('');
+
+    var defaultIntent = acpText(
+      '请接管任务 #' + taskId + '《' + (task.title || '') + '》：先核对已附带的上下文、原任务留言与工作区改动，保留已完成部分，继续完成剩余需求并运行验证。',
+      'Take over task #' + taskId + ' "' + (task.title || '') + '": review the attached context, prior notes, and workspace diff, keep completed work, finish remaining items and verify.'
+    );
+    var defaultSpec = specOf(defaultCli);
+    var defaultModelPh = (defaultSpec && (defaultSpec.effectiveModel || defaultSpec.defaultModel)) || acpText('留空使用客户端默认模型', 'Leave blank for client default');
+
+    root.innerHTML = '<div class="acp-clickshield" data-acp-close></div><div class="acp-shell cg-assign-shell" role="dialog" aria-modal="true" aria-labelledby="cg-take-heading">' +
+      '<div class="acp-head"><div><div class="acp-title" id="cg-take-heading">' + esc(t('take.title', {id: taskId})) +
+      '</div><div class="acp-sub"><span>' + esc(task.title || '') + '</span></div></div><div class="acp-actions">' + (typeof uiModalBackHtml === 'function' ? uiModalBackHtml() : '') + '<button type="button" class="btn sm" data-acp-close>' + esc(acpText('关闭', 'Close')) + '</button></div></div>' +
+      '<div class="acp-body"><div class="cg-assign-content">' +
+        '<div class="' + (forceFlag ? 'notice' : 'dim') + '" style="margin-bottom:8px;font-size:12px">' + esc(t(forceFlag ? 'take.confirm' : 'take.normal')) + '</div>' +
+        '<div class="dim mono" style="font-size:11px;margin-bottom:6px">' + esc(t('take.ownerStatus', {agent: task.agent || '?', status: task.status || '?'})) + '</div>' +
+        '<div class="task-scope" style="white-space:normal;max-height:72px;overflow:auto;margin:0 0 10px">' + esc(scopes.join('\n') || t('workbench.scopeUndeclared')) + '</div>' +
+        '<section class="cg-assign-card"><h3>' + esc(acpText('指定接管客户端 Harness / CLI', 'Target Client Harness / CLI')) + '</h3><div class="cg-assign-grid">' +
+          '<div class="field"><label for="cg-take-cli">' + esc(acpText('执行客户端 / CLI', 'Client Harness / CLI')) + '</label><select id="cg-take-cli">' + cliOpts + '</select></div>' +
+          '<div class="field"><label for="cg-take-agent">' + esc(acpText('接管负责人标识', 'Takeover Agent Identity')) + '</label><input id="cg-take-agent" value="' + esc(agentFor(defaultCli)) + '"></div>' +
+          '<div class="field"><label for="cg-take-model">' + esc(acpText('模型覆盖（可选）', 'Model Override (optional)')) + '</label><input id="cg-take-model" placeholder="' + esc(defaultModelPh) + '"></div>' +
+          '<div class="field"><label>' + esc(acpText('客户端能力状态', 'Client Capability')) + '</label><div id="cg-take-cap" class="dim" style="font-size:12px;padding:7px 2px"></div></div>' +
+        '</div>' +
+        (task.worktree ? '<div class="cg-assign-worktree mono dim" title="' + esc(task.worktree) + '">' + esc(acpText('工作区 ' + task.worktree, 'Workspace ' + task.worktree)) + '</div>' : '') +
+        '</section>' +
+        '<section class="cg-assign-card"><h3>' + esc(acpText('随附上下文（打开对话交接时自动带入）', 'Context to include (attached in chat handoff)')) + '</h3>' +
+          '<div class="cg-assign-sources"><div class="cg-assign-source cg-assign-task-source"><label class="cg-assign-choice"><input type="checkbox" id="cg-take-inc-task" checked><span>' + esc(acpText('任务记录、原主留言和运行证据', 'Task record, prior notes, and run evidence')) + '</span></label>' +
+          cgSourcePreviewButton(taskSource.key, 'data-cg-assign-preview') + '</div>' + extraHtml + '</div>' +
+        '</section>' +
+        '<section class="cg-assign-card"><h3>' + esc(acpText('接管说明与首轮指令', 'Takeover Note & First Instruction')) + '</h3><div class="field"><textarea id="cg-take-note" rows="3" placeholder="' + esc(t('take.notePlaceholder')) + '">' + esc(defaultIntent) + '</textarea></div>' +
+        '<div class="cg-assign-options">' +
+          '<label class="cg-assign-choice"><input type="checkbox" id="cg-take-bypass"' + (cgIsBypass(cgState.permissionMode, defaultCli) ? ' checked' : '') + '> ' + esc(acpText('以 Bypass 免确认模式运行（推荐无人值守接管）', 'Run in Bypass auto-approve mode')) + '</label>' +
+          '<label class="cg-assign-choice"><input type="checkbox" id="cg-take-confirm-first"> ' + esc(acpText('要求接收方先复述目标/范围/阻塞再改代码', 'Require receiver to confirm goal/scope/blockers first')) + '</label>' +
+          '<label class="cg-assign-choice"><input type="checkbox" id="cg-take-autosend" checked> ' + esc(acpText('打开对话后立即发送指令', 'Send instruction immediately after opening chat')) + '</label>' +
+        '</div>' +
+        '<details style="margin-top:8px"><summary class="dim" style="cursor:pointer;font-size:12px">' + esc(acpText('高级租约与队列参数（可选）', 'Advanced lease & queue options')) + '</summary>' +
+          '<div class="form-grid" style="margin-top:8px"><div class="field"><label>' + esc(t('take.ttl')) + '</label><input id="cg-take-ttl" type="number" min="5" max="480" placeholder="' + esc(t('take.inherit')) + '"></div>' +
+          '<div class="field"><label>' + esc(t('take.priority')) + '</label><input id="cg-take-priority" type="number" min="1" max="9" placeholder="' + esc(t('take.inherit')) + '"></div>' +
+          '<div class="field full"><label style="display:flex;gap:7px;align-items:center"><input type="checkbox" id="cg-take-wait"> ' + esc(t('take.wait')) + '</label></div></div>' +
+        '</details></section>' +
+      '</div></div>' +
+      '<div class="cg-assign-footer"><span id="cg-take-status" role="status"></span><div class="acp-actions">' +
+        '<button type="button" class="btn" id="cg-take-only">' + esc(acpText('仅登记接管', 'Take over only')) + '</button>' +
+        '<button type="button" class="btn" id="cg-take-exec">' + esc(acpText('接管并异步执行 CLI', 'Take over & Run CLI')) + '</button>' +
+        '<button type="button" class="btn primary" id="cg-take-chat">' + esc(acpText('接管并打开对话交接', 'Take over & Open Chat')) + '</button>' +
+      '</div></div></div>';
+
+    var cliSel = $('cg-take-cli'), agentInp = $('cg-take-agent'), modelInp = $('cg-take-model'), capEl = $('cg-take-cap');
+    var onlyBtn = $('cg-take-only'), execBtn = $('cg-take-exec'), chatBtn = $('cg-take-chat'), statusEl = $('cg-take-status');
+    var previousAgent = agentFor(defaultCli);
+
+    function syncSelectedHarness() {
+      var hid = (cliSel && cliSel.value) || '';
+      var spec = specOf(hid);
+      var canChat = !!(spec && spec.available && (spec.supportsChat || spec.supportsAcp));
+      var canExec = !!(spec && spec.available && spec.supportsExec);
+      if (chatBtn) {
+        chatBtn.disabled = !canChat;
+        chatBtn.title = canChat ? '' : acpText('当前客户端未安装或不支持多轮对话交接', 'Selected client is unavailable or does not support interactive chat');
+      }
+      if (execBtn) {
+        execBtn.disabled = !canExec;
+        execBtn.title = canExec ? '' : acpText('当前客户端未安装或不支持异步 CLI 执行', 'Selected client is unavailable or does not support headless CLI exec');
+      }
+      if (modelInp) {
+        modelInp.placeholder = (spec && (spec.effectiveModel || spec.defaultModel)) || acpText('留空使用客户端默认模型', 'Leave blank for client default');
+      }
+      if (capEl) {
+        if (!spec) {
+          capEl.textContent = acpText('仅登记任务板接管记录', 'Board takeover record only');
+        } else if (!spec.available) {
+          capEl.innerHTML = '<span class="red-text">' + esc(acpText('未检测到本机 CLI（仅可登记接管，请先在 Harness 中心安装）', 'CLI not detected locally (record-only; install in Harness Center)')) + '</span>';
+        } else {
+          var caps = [];
+          if (spec.supportsChat || spec.supportsAcp) caps.push(spec.supportsAcp ? acpText('ACP 多轮对话', 'ACP Chat') : acpText('CLI 多轮对话', 'CLI Chat'));
+          if (spec.supportsExec) caps.push(acpText('异步 CLI 执行', 'Headless CLI'));
+          if (!caps.length) caps.push(acpText('IDE 交接模式（仅登记/手动接手）', 'IDE handoff (record only)'));
+          capEl.textContent = caps.join(' · ');
+        }
+      }
+    }
+
+    if (cliSel) cliSel.onchange = function() {
+      var nextAgent = agentFor(cliSel.value);
+      if (agentInp && (!agentInp.value.trim() || agentInp.value === previousAgent)) agentInp.value = nextAgent;
+      previousAgent = nextAgent;
+      syncSelectedHarness();
+    };
+    syncSelectedHarness();
+
+    function gatherSources() {
+      var list = [];
+      if ($('cg-take-inc-task') && $('cg-take-inc-task').checked) list.push(taskSource);
+      root.querySelectorAll('[data-take-src-idx]').forEach(function(cb) {
+        if (cb.checked) {
+          var item = extraSources[num(cb.getAttribute('data-take-src-idx'))];
+          if (item) list.push(item);
+        }
+      });
+      return list;
+    }
+
+    function setBusy(busy) {
+      if (onlyBtn) onlyBtn.disabled = busy;
+      if (execBtn) execBtn.disabled = busy;
+      if (chatBtn) chatBtn.disabled = busy;
+      if (!busy) syncSelectedHarness();
+    }
+
+    function showErr(msg) {
+      statusEl.textContent = msg;
+      statusEl.classList.add('red-text');
+      setBusy(false);
+    }
+
+    function executeTakeover(mode) {
+      var targetCli = (cliSel && cliSel.value) || '';
+      var targetAgent = (agentInp && agentInp.value || '').trim();
+      var modelVal = (modelInp && modelInp.value || '').trim();
+      var intent = ($('cg-take-note') && $('cg-take-note').value || '').trim();
+      var confirmFirst = !!($('cg-take-confirm-first') && $('cg-take-confirm-first').checked);
+      if (confirmFirst) {
+        var confirmNote = acpText('【交接确认要求】动手改代码前，请先用 3 条简短要点复述你理解的：1) 核心目标与 Scope；2) 已完成项；3) 当前阻塞与下一步。', '[Handoff Confirmation] Before editing code, briefly restate in 3 bullets: 1) Goal & Scope; 2) Completed work; 3) Blockers & next step.');
+        if (intent.indexOf(confirmNote) < 0) intent = intent ? (intent + '\n\n' + confirmNote) : confirmNote;
+      }
+      var useBypass = !!($('cg-take-bypass') && $('cg-take-bypass').checked);
+      var permMode = useBypass ? cgBypassModeFor(targetCli) : (cgState.permissionMode || 'default');
+      var autoSend = !!($('cg-take-autosend') && $('cg-take-autosend').checked);
+      var ttl = num($('cg-take-ttl') && $('cg-take-ttl').value);
+      var prio = num($('cg-take-priority') && $('cg-take-priority').value);
+      var waitFlag = !!($('cg-take-wait') && $('cg-take-wait').checked);
+      var sources = gatherSources();
+
+      var takePayload = {
+        id: taskId,
+        agent: targetAgent || operator(),
+        harness: targetCli,
+        model: modelVal,
+        note: intent,
+        force: forceFlag,
+        wait: waitFlag,
+        permissionMode: permMode
+      };
+      if (ttl) takePayload.ttlMin = ttl;
+      if (prio) takePayload.priority = prio;
+      if (mode === 'exec') {
+        takePayload.execMode = 'exec';
+        takePayload.instruction = intent;
+        if (task.worktree) takePayload.cwd = task.worktree;
+      }
+
+      setBusy(true);
+      statusEl.classList.remove('red-text');
+      statusEl.textContent = mode === 'exec'
+        ? acpText('正在接管并拉起 CLI 执行…', 'Taking over and launching CLI…')
+        : acpText('正在登记接管…', 'Registering takeover…');
+
+      postBoard('take', takePayload).then(function(res) {
+        if (!res.ok || !res.body || !res.body.ok) {
+          throw new Error((res.body && res.body.error) || res.error || t('take.failed'));
+        }
+        var newTask = res.body.task || {};
+        var newTaskId = num(newTask.id) || taskId;
+        if (targetCli) state.targetHarness = targetCli;
+        logOp(res.body.message || t('take.done', {id: taskId}));
+        if (res.body.dispatchError) logOp(res.body.dispatchError, true);
+        state.selectedTaskId = newTaskId;
+        refreshCore(true);
+
+        if (mode !== 'chat') {
+          acpClose();
+          return null;
+        }
+        statusEl.textContent = acpText('接管成功（#' + newTaskId + '），正在打开客户端对话…', 'Taken over (#' + newTaskId + '). Opening client chat…');
+        return acpPost('chat/open', {
+          taskId: newTaskId,
+          harness: targetCli,
+          model: modelVal || '',
+          cwd: newTask.worktree || task.worktree || cgState.cwd || '',
+          projectKey: newTask.project || task.project || '',
+          permissionMode: permMode,
+          newSession: true
+        }, 20000).then(function(chatRes) {
+          if (!chatRes.ok || !chatRes.body || !chatRes.body.ok) {
+            throw new Error(acpText('已接管为任务 #' + newTaskId + '，但打开对话失败', 'Taken over as #' + newTaskId + ', but chat could not open') + ((chatRes.body && chatRes.body.error) ? ' · ' + chatRes.body.error : ''));
+          }
+          var chat = chatRes.body.chat;
+          acpClose();
+          cgState.permissionMode = permMode;
+          cgOpenSessionInView(chat.id, chat.harness || targetCli, newTaskId);
+          cgState.detail = chat;
+          cgState.model = chat.model || modelVal || '';
+          cgState.effort = chat.effort || '';
+          cgState.permissionMode = chat.permissionMode || permMode || 'default';
+          cgState.cwd = chat.cwd || newTask.worktree || task.worktree || '';
+          cgState.projectKey = chat.projectKey || '';
+          cgState.attachments = sources;
+          cgRenderAttachBar();
+          cgRenderSources();
+          cgRenderSelectors();
+          cgRenderHeader();
+          var input = $('cg-input');
+          if (input) { input.value = intent; input.focus(); }
+          if (autoSend) cgSendOrStop();
+        });
+      }).catch(function(err) { showErr((err && err.message) || t('take.failed')); });
+    }
+
+    onlyBtn.onclick = function() { executeTakeover('only'); };
+    execBtn.onclick = function() { executeTakeover('exec'); };
+    chatBtn.onclick = function() { executeTakeover('chat'); };
+  }).catch(function(err) {
+    if (root.contains(loading)) acpRenderFatal((err && err.message) || acpText('加载接管面板失败', 'Failed to load takeover panel'));
+  });
+}
+
 function cgOpenTaskInjectModal() {
   var rows = (state.tasksPage && state.tasksPage.items) || (state.board && state.board.tasks) || [];
   if (!rows.length) { logOp(acpText('当前没有可关联的任务', 'No tasks available'), true); return; }
@@ -648,4 +962,342 @@ function cgOpenTaskInjectModal() {
       var tid = num($('cg-inject-task') && $('cg-inject-task').value);
       if (tid) acpOpenChat(tid, cgState.harness || 'codex', {forceTransfer: true});
     }, acpText('下一步确认上下文', 'Next'));
+}
+
+function cgCompactCharsLabel(n) {
+  var count = num(n);
+  if (count >= 10000) return (count / 10000).toFixed(1) + acpText(' 万字', '0k chars');
+  if (count >= 1000) return (count / 1000).toFixed(1) + acpText('k 字', 'k chars');
+  return count + acpText(' 字', ' chars');
+}
+
+function cgParseContextSegments(text) {
+  var raw = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return [];
+  var msgRe = /^===\s*MESSAGE\s+(\d+)\s*-\s*([^\n=]+?)\s*===\s*$/gm;
+  var matches = [];
+  var match;
+  while ((match = msgRe.exec(raw)) !== null) {
+    matches.push({ index: match.index, end: msgRe.lastIndex, num: match[1], roleRaw: match[2].trim() });
+  }
+  if (matches.length) {
+    var segs = [];
+    var lead = raw.slice(0, matches[0].index).trim();
+    if (lead) segs.push({ role: 'system', label: acpText('摘要说明', 'Header'), body: lead });
+    for (var i = 0; i < matches.length; i++) {
+      var cur = matches[i];
+      var nextIdx = i + 1 < matches.length ? matches[i + 1].index : raw.length;
+      var body = raw.slice(cur.end, nextIdx).trim();
+      var rl = cur.roleRaw.toLowerCase();
+      var role = rl.indexOf('user') >= 0 ? 'user' : (rl.indexOf('assistant') >= 0 ? 'assistant' : 'system');
+      segs.push({ role: role, label: 'MESSAGE ' + cur.num + ' · ' + cur.roleRaw, body: body });
+    }
+    return segs;
+  }
+  var mdRe = /^###\s+([^\n]+?)\s*$/gm;
+  var mdMatches = [];
+  while ((match = mdRe.exec(raw)) !== null) {
+    mdMatches.push({ index: match.index, end: mdRe.lastIndex, heading: match[1].trim() });
+  }
+  if (mdMatches.length) {
+    var mdSegs = [];
+    var mdLead = raw.slice(0, mdMatches[0].index).trim();
+    if (mdLead) mdSegs.push({ role: 'system', label: acpText('续接说明', 'Recovery Header'), body: mdLead });
+    for (var j = 0; j < mdMatches.length; j++) {
+      var mc = mdMatches[j];
+      var mNext = j + 1 < mdMatches.length ? mdMatches[j + 1].index : raw.length;
+      var mBody = raw.slice(mc.end, mNext).trim();
+      var hl = mc.heading.toLowerCase();
+      var mRole = (hl.indexOf('用户') >= 0 || hl.indexOf('user') >= 0) ? 'user' : ((hl.indexOf('助手') >= 0 || hl.indexOf('assistant') >= 0) ? 'assistant' : 'system');
+      mdSegs.push({ role: mRole, label: mc.heading, body: mBody });
+    }
+    return mdSegs;
+  }
+  return raw.split(/\n{2,}/).map(function(p, idx) {
+    return { role: 'system', label: acpText('片段 #', 'Block #') + (idx + 1), body: p.trim() };
+  }).filter(function(s) { return !!s.body; });
+}
+
+function cgExtractMessageContextInfo(m) {
+  if (!m) return null;
+  var meta = m.meta || {};
+  var rawContent = String(m.content || '');
+  var carryover = meta.carryoverContext && typeof meta.carryoverContext === 'object' ? meta.carryoverContext : null;
+  var atts = Array.isArray(meta.handoffAttachments) ? meta.handoffAttachments : [];
+  if (carryover && carryover.content) {
+    var cPayload = String(carryover.content || '');
+    var cKind = carryover.kind || 'recovery';
+    var cSegs = cgParseContextSegments(cPayload);
+    return {
+      kind: cKind,
+      badge: cKind === 'summary' ? acpText('会话压缩摘要', 'Context Summary') : acpText('续接上下文', 'Carryover Context'),
+      title: carryover.title || (cKind === 'summary' ? acpText('会话压缩摘要详情', 'Context Summary Details') : acpText('会话续接上下文详情', 'Session Carryover Details')),
+      reason: carryover.reason || acpText('会话过期或中断自动补全', 'Auto-completed on session recovery'),
+      payload: cPayload,
+      userText: rawContent,
+      atts: atts,
+      charCount: cPayload.length,
+      segmentCount: cSegs.length,
+      hasPayload: true
+    };
+  }
+  if (atts.length) {
+    var hPayload = String(meta.handoffPayload || '');
+    var hSegs = cgParseContextSegments(hPayload);
+    return {
+      kind: 'handoff',
+      badge: acpText('交接上下文 · ' + atts.length, 'Handoff Context · ' + atts.length),
+      title: acpText('交接上下文详情', 'Handoff Context Details'),
+      reason: acpText('随本轮消息注入目标客户端', 'Injected into target client prompt'),
+      payload: hPayload,
+      userText: rawContent,
+      atts: atts,
+      charCount: hPayload.length,
+      segmentCount: hSegs.length,
+      hasPayload: !!hPayload
+    };
+  }
+  if (meta.contextTransfer) {
+    var tSegs = cgParseContextSegments(rawContent);
+    return {
+      kind: 'transfer',
+      badge: acpText('自动上下文注入', 'Context Transfer'),
+      title: acpText('自动上下文注入详情', 'Context Transfer Details'),
+      reason: acpText('跨客户端任务上下文同步', 'Cross-client task context sync'),
+      payload: rawContent,
+      userText: '',
+      atts: [],
+      charCount: rawContent.length,
+      segmentCount: tSegs.length,
+      hasPayload: !!rawContent
+    };
+  }
+  var trimmed = rawContent.trim();
+  if (trimmed.indexOf('Conversation to summarize:') === 0 && (trimmed.indexOf('=== MESSAGE ') >= 0 || trimmed.indexOf('<system_info>') >= 0 || trimmed.length > 400)) {
+    var sSegs = cgParseContextSegments(trimmed);
+    return {
+      kind: 'summary',
+      badge: acpText('会话压缩摘要', 'Context Summary'),
+      title: acpText('会话压缩摘要详情', 'Context Summary Details'),
+      reason: acpText('客户端自动上下文压缩', 'Auto context compaction'),
+      payload: trimmed,
+      userText: '',
+      atts: [],
+      charCount: trimmed.length,
+      segmentCount: sSegs.length,
+      hasPayload: true
+    };
+  }
+  var recPrefix = '## 会话状态恢复（原底层会话已重置';
+  if (trimmed.indexOf(recPrefix) === 0) {
+    var recMarker = '---\n请基于以上已发生的对话继续处理用户下面的新消息，不要丢失状态或从零开始：';
+    var mIdx = trimmed.indexOf(recMarker);
+    var ctxPart = mIdx >= 0 ? trimmed.slice(0, mIdx + recMarker.length).trim() : trimmed;
+    var tailPart = mIdx >= 0 ? trimmed.slice(mIdx + recMarker.length).trim() : '';
+    var rSegs = cgParseContextSegments(ctxPart);
+    return {
+      kind: 'recovery',
+      badge: acpText('续接上下文', 'Carryover Context'),
+      title: acpText('会话续接上下文详情', 'Session Carryover Details'),
+      reason: acpText('会话过期或中断自动补全', 'Auto-completed on session recovery'),
+      payload: ctxPart,
+      userText: tailPart,
+      atts: [],
+      charCount: ctxPart.length,
+      segmentCount: rSegs.length,
+      hasPayload: true
+    };
+  }
+  return null;
+}
+
+function cgSentContextCardHtml(m, ctxInfo) {
+  if (!ctxInfo) return '';
+  var mid = String(m.id);
+  var pills = (ctxInfo.atts || []).map(function(a) {
+    var coverage = cgContextCoverage(a.messageCount, a.totalMessageCount, a.truncated);
+    var warnCls = (a.warning || a.truncated) ? ' warn' : '';
+    return '<span class="cg-sent-ctx-pill' + warnCls + '" title="' + esc([a.harnessLabel || a.harness, a.title, coverage, a.warning].filter(Boolean).join(' · ')) + '">' +
+      harnessBadgeHtml(a.harness, {compact:true}) +
+      '<span class="cg-sent-ctx-pill-tit">' + esc(a.title || a.key || '') + '</span>' +
+      (coverage ? '<span class="cg-sent-ctx-pill-cov">' + esc(coverage) + '</span>' : '') +
+    '</span>';
+  }).join('');
+  if (!pills && ctxInfo.reason) {
+    pills = '<span class="cg-sent-ctx-pill"><span class="cg-sent-ctx-pill-tit">' + esc(ctxInfo.reason) + '</span></span>';
+  }
+  var statsText = ctxInfo.charCount
+    ? cgCompactCharsLabel(ctxInfo.charCount) + (ctxInfo.segmentCount ? ' · ' + ctxInfo.segmentCount + acpText(' 段', ' segs') : '')
+    : '';
+  var badgeCls = ctxInfo.kind === 'recovery' ? ' is-recovery' : (ctxInfo.kind === 'summary' ? ' is-summary' : '');
+  return '<div class="cg-sent-ctx-card is-modal-trigger" data-cg-open-ctx-modal="' + esc(mid) + '" role="button" tabindex="0" title="' + esc(acpText('点击展开上下文详情并支持检索', 'Click to inspect & search context')) + '">' +
+    '<div class="cg-sent-ctx-summary">' +
+      '<div class="cg-sent-ctx-summary-left">' +
+        '<span class="cg-sent-ctx-badge' + badgeCls + '">' + esc(ctxInfo.badge) + '</span>' +
+        pills +
+        (statsText ? '<span class="cg-sent-ctx-meta-chip">' + esc(statsText) + '</span>' : '') +
+      '</div>' +
+      (ctxInfo.hasPayload ? '<span class="cg-sent-ctx-toggle"><span>' + esc(acpText('展开详情 · 检索', 'Inspect & Search')) + '</span><span class="cg-sent-ctx-chev" aria-hidden="true">›</span></span>' : '') +
+    '</div>' +
+  '</div>';
+}
+
+function cgHighlightSearchHtml(text, query) {
+  var raw = String(text || '');
+  var q = String(query || '').trim();
+  if (!q) return esc(raw);
+  var escapedRe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  var re = new RegExp('(' + escapedRe + ')', 'gi');
+  var parts = raw.split(re);
+  var out = '';
+  for (var i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    if (i % 2 === 1) out += '<mark class="cg-ctx-mark">' + esc(parts[i]) + '</mark>';
+    else out += esc(parts[i]);
+  }
+  return out;
+}
+
+function cgOpenMessageContextModal(msgId) {
+  var msgs = (cgState.detail && cgState.detail.messages) || [];
+  var m = msgs.find(function(x) { return String(x.id) === String(msgId); });
+  if (!m) return;
+  var info = cgExtractMessageContextInfo(m);
+  if (!info || !info.payload) return;
+  acpEnsureStyles();
+  var root = acpModalRoot();
+  if (!root) return;
+  if (typeof uiModalClear === 'function') uiModalClear();
+  var segs = cgParseContextSegments(info.payload);
+  var hasStructured = segs.length > 1 || (segs.length === 1 && segs[0].label !== acpText('片段 #1', 'Block #1'));
+  var viewMode = hasStructured ? 'segments' : 'raw';
+  var activeHitIdx = 0;
+  var lineCount = info.payload.split(/\r?\n/).length;
+  var attPills = (info.atts || []).map(function(a) {
+    return '<span class="cg-sent-ctx-pill">' + harnessBadgeHtml(a.harness, {compact:true}) + '<span class="cg-sent-ctx-pill-tit">' + esc(a.title || a.key || '') + '</span></span>';
+  }).join('');
+
+  root.classList.add('open');
+  root.innerHTML =
+    '<div class="acp-clickshield" data-acp-close></div>' +
+    '<div class="acp-shell cg-context-shell" role="dialog" aria-modal="true">' +
+      '<div class="acp-head">' +
+        '<div>' +
+          '<div class="acp-title">' + esc(info.title) + '</div>' +
+          '<div class="acp-sub">' +
+            '<span class="cg-sent-ctx-badge">' + esc(info.badge) + '</span>' +
+            '<span>' + esc(info.reason || '') + '</span>' +
+            '<span class="mono">' + esc(cgCompactCharsLabel(info.charCount) + ' · ' + lineCount + acpText(' 行', ' lines') + (segs.length ? ' · ' + segs.length + acpText(' 段', ' segs') : '')) + '</span>' +
+            attPills +
+          '</div>' +
+        '</div>' +
+        '<div class="acp-actions">' +
+          '<button type="button" class="btn sm" id="cg-mctx-copy">' + cgIconSvg('copy') + '<span>' + esc(acpText('复制全文', 'Copy all')) + '</span></button>' +
+          '<button type="button" class="btn sm" data-acp-close>' + esc(acpText('关闭', 'Close')) + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cg-context-toolbar">' +
+        '<div class="cg-context-tabs">' +
+          '<button type="button" class="btn sm' + (viewMode === 'segments' ? ' primary' : '') + '" data-cg-mctx-mode="segments">' + esc(acpText('分段视图 (' + segs.length + ')', 'Segments (' + segs.length + ')')) + '</button>' +
+          '<button type="button" class="btn sm' + (viewMode === 'raw' ? ' primary' : '') + '" data-cg-mctx-mode="raw">' + esc(acpText('原文视图', 'Raw Text')) + '</button>' +
+        '</div>' +
+        '<div class="cg-mctx-search-wrap">' +
+          '<input id="cg-mctx-search" class="cg-context-search" type="search" placeholder="' + esc(acpText('检索上下文内容关键词…', 'Search context content…')) + '">' +
+          '<span class="cg-mctx-hits" id="cg-mctx-hits"></span>' +
+          '<button type="button" class="btn sm" id="cg-mctx-prev" title="' + esc(acpText('上一个匹配 (Shift+Enter)', 'Previous match')) + '" disabled>↑</button>' +
+          '<button type="button" class="btn sm" id="cg-mctx-next" title="' + esc(acpText('下一个匹配 (Enter)', 'Next match')) + '" disabled>↓</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="acp-body"><div class="acp-thread" id="cg-mctx-body"></div></div>' +
+    '</div>';
+
+  var bodyEl = $('cg-mctx-body');
+  var searchInp = $('cg-mctx-search');
+  var hitsEl = $('cg-mctx-hits');
+  var prevBtn = $('cg-mctx-prev');
+  var nextBtn = $('cg-mctx-next');
+  var copyBtn = $('cg-mctx-copy');
+
+  function syncActiveHit(delta) {
+    if (!bodyEl) return;
+    var marks = bodyEl.querySelectorAll('mark.cg-ctx-mark');
+    if (!marks.length) {
+      if (prevBtn) prevBtn.disabled = true;
+      if (nextBtn) nextBtn.disabled = true;
+      return;
+    }
+    if (typeof delta === 'number') {
+      activeHitIdx = (activeHitIdx + delta + marks.length) % marks.length;
+    } else if (activeHitIdx >= marks.length) {
+      activeHitIdx = 0;
+    }
+    marks.forEach(function(mk, idx) { mk.classList.toggle('is-current', idx === activeHitIdx); });
+    var cur = marks[activeHitIdx];
+    if (cur && typeof cur.scrollIntoView === 'function') {
+      cur.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    if (hitsEl) hitsEl.textContent = (activeHitIdx + 1) + ' / ' + marks.length + acpText(' 处', ' hits');
+    if (prevBtn) prevBtn.disabled = marks.length <= 1;
+    if (nextBtn) nextBtn.disabled = marks.length <= 1;
+  }
+
+  function renderBody() {
+    if (!bodyEl) return;
+    var q = searchInp ? searchInp.value.trim() : '';
+    var ql = q.toLowerCase();
+    activeHitIdx = 0;
+    if (viewMode === 'raw') {
+      bodyEl.innerHTML = '<pre class="cg-mctx-raw-pre">' + cgHighlightSearchHtml(info.payload, q) + '</pre>';
+    } else {
+      var list = ql ? segs.filter(function(s) {
+        return (s.label + '\n' + s.body).toLowerCase().indexOf(ql) >= 0;
+      }) : segs;
+      if (!list.length) {
+        bodyEl.innerHTML = '<div class="empty">' + esc(acpText('未找到包含“' + q + '”的上下文片段。', 'No context segments matching "' + q + '".')) + '</div>';
+      } else {
+        bodyEl.innerHTML = list.map(function(s) {
+          var isU = s.role === 'user';
+          return '<div class="cg-context-message' + (isU ? ' user' : '') + '">' +
+            '<div class="cg-context-meta">' + cgHighlightSearchHtml(s.label, q) + '</div>' +
+            '<div class="cg-context-text">' + cgHighlightSearchHtml(s.body, q) + '</div>' +
+          '</div>';
+        }).join('');
+      }
+    }
+    var marks = bodyEl.querySelectorAll('mark.cg-ctx-mark');
+    if (hitsEl) {
+      hitsEl.textContent = q
+        ? (marks.length ? (marks.length + acpText(' 处匹配', ' matches')) : acpText('0 处匹配', '0 matches'))
+        : (segs.length + acpText(' 段', ' segs'));
+    }
+    if (marks.length) syncActiveHit(0);
+    else {
+      if (prevBtn) prevBtn.disabled = true;
+      if (nextBtn) nextBtn.disabled = true;
+    }
+  }
+
+  if (copyBtn) copyBtn.onclick = function() {
+    copyText(info.payload, info.title || acpText('上下文全文', 'Full context'));
+  };
+  if (searchInp) {
+    searchInp.oninput = function() { renderBody(); };
+    searchInp.onkeydown = function(ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        syncActiveHit(ev.shiftKey ? -1 : 1);
+      }
+    };
+  }
+  if (prevBtn) prevBtn.onclick = function() { syncActiveHit(-1); };
+  if (nextBtn) nextBtn.onclick = function() { syncActiveHit(1); };
+  root.querySelectorAll('[data-cg-mctx-mode]').forEach(function(btn) {
+    btn.onclick = function() {
+      viewMode = btn.getAttribute('data-cg-mctx-mode') || 'segments';
+      root.querySelectorAll('[data-cg-mctx-mode]').forEach(function(b) { b.classList.toggle('primary', b === btn); });
+      renderBody();
+    };
+  });
+  renderBody();
+  if (searchInp) setTimeout(function() { searchInp.focus(); }, 30);
 }

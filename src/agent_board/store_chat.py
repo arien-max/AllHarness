@@ -6,12 +6,53 @@ the host Board instance's lock/runner/chat attributes.
 """
 from __future__ import annotations
 
+import functools
 import time
 
 from .chat_runtime import DEFAULT_CONTEXT_BUDGET
+from . import handoff_state
 
 
 class BoardChatMixin:
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if getattr(cls, "_handoff_wrapped", False):
+            return
+        if "cockpit" in cls.__dict__:
+            orig_cockpit = cls.__dict__["cockpit"]
+
+            @functools.wraps(orig_cockpit)
+            def _wrapped_cockpit(self, *args, **kw):
+                res = orig_cockpit(self, *args, **kw)
+                if isinstance(res, dict):
+                    handoff_state.augment_cockpit_handoffs(res, self.storage)
+                return res
+
+            cls.cockpit = _wrapped_cockpit
+        if "query_tasks" in cls.__dict__:
+            orig_query = cls.__dict__["query_tasks"]
+
+            @functools.wraps(orig_query)
+            def _wrapped_query_tasks(self, *args, **kw):
+                res = orig_query(self, *args, **kw)
+                if isinstance(res, dict) and isinstance(res.get("items"), list):
+                    handoff_state.enrich_tasks_with_handoff(res["items"], self.storage)
+                return res
+
+            cls.query_tasks = _wrapped_query_tasks
+        if "task_detail" in cls.__dict__:
+            orig_detail = cls.__dict__["task_detail"]
+
+            @functools.wraps(orig_detail)
+            def _wrapped_task_detail(self, *args, **kw):
+                res = orig_detail(self, *args, **kw)
+                if isinstance(res, dict) and res.get("ok") and isinstance(res.get("task"), dict):
+                    handoff_state.enrich_task_detail(res["task"], res.get("chats") or [], self.storage)
+                return res
+
+            cls.task_detail = _wrapped_task_detail
+        cls._handoff_wrapped = True
+
     def open_acp_chat(self, payload: dict, actor: str = "") -> dict:
         try:
             context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
@@ -37,14 +78,15 @@ class BoardChatMixin:
                 new_session=bool(payload.get("newSession") or payload.get("new_session")),
                 title=str(payload.get("title") or ""),
                 isolation=str(payload.get("isolation") or ""),
+                project_key=str(payload.get("projectKey") or "") if "projectKey" in payload else None,
             )
             return {"ok": True, "chat": detail}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def list_acp_chats(self, task_id: int | None = None, harness: str = "", include_closed: bool = False, limit: int = 60, offset: int = 0, q: str = "", client: str = "") -> dict:
+    def list_acp_chats(self, task_id: int | None = None, harness: str = "", include_closed: bool = False, limit: int = 60, offset: int = 0, q: str = "", client: str = "", project_key: str = "") -> dict:
         try:
-            page = self.chat.list_chats_page(task_id=task_id, harness=harness, include_closed=include_closed, limit=limit, offset=offset, q=q, client=client)
+            page = self.chat.list_chats_page(task_id=task_id, harness=harness, include_closed=include_closed, limit=limit, offset=offset, q=q, client=client, project_key=project_key)
             return {"ok": True, **page}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "items": [], "total": 0, "limit": limit, "offset": offset, "hasMore": False}
@@ -59,6 +101,7 @@ class BoardChatMixin:
                 effort=payload.get("effort") if "effort" in payload else None,
                 cwd=payload.get("cwd") if "cwd" in payload else None,
                 title=payload.get("title") if "title" in payload else None,
+                project_key=str(payload.get("projectKey") or "") if "projectKey" in payload else None,
             )
             return {"ok": True, "chat": detail}
         except Exception as exc:
@@ -81,6 +124,7 @@ class BoardChatMixin:
                 effort=str(payload.get("effort") or ""),
                 actor=actor,
                 instruction=str(payload.get("instruction") or ""),
+                project_key=str(payload.get("projectKey") or "") if "projectKey" in payload else None,
             )
             return {"ok": True, "chat": detail}
         except Exception as exc:
@@ -123,11 +167,24 @@ class BoardChatMixin:
                 permission_mode=str(payload.get("permissionMode") or payload.get("permission_mode") or ""),
                 effort=str(payload.get("effort") or ""),
                 handoff_sources=payload.get("handoffSources") if isinstance(payload.get("handoffSources"), list) else None,
+                file_attachments=payload.get("fileAttachments") if isinstance(payload.get("fileAttachments"), list) else None,
                 harness=str(payload.get("harness") or ""),
                 task_id=int(payload.get("taskId") or payload.get("task_id") or 0),
                 cwd=str(payload.get("cwd") or ""),
+                project_key=str(payload.get("projectKey") or "") if "projectKey" in payload else None,
             )
             return {"ok": True, "chat": detail}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def upload_chat_attachment(self, payload: dict) -> dict:
+        try:
+            item = self.chat.save_attachment(
+                str(payload.get("name") or "attachment"),
+                str(payload.get("mime") or ""),
+                str(payload.get("data") or ""),
+            )
+            return {"ok": True, "attachment": item, "url": f"/_board/api/chat/file?id={item['id']}"}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

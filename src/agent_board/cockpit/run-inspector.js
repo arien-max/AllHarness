@@ -1,4 +1,4 @@
-/* Run Inspector & Direct CLI/IDE Dispatch for Agent Board Cockpit */
+/* Run Inspector & Direct CLI/IDE Dispatch for AllHarness Cockpit */
 var riState = {
   runId: null,
   run: null,
@@ -303,7 +303,7 @@ function riBuildTaskContextPackage(detail, opts) {
   } else {
     lines.push('Continue the unfinished implementation from the current workspace state. First inspect the existing diff and files in scope, preserve useful work, complete the missing pieces, then run targeted verification and report evidence.');
   }
-  lines.push('When finished, write the result back to the Agent Board as a collaboration message or close/take over the task according to the repository workflow.');
+  lines.push('When finished, write the result back to AllHarness as a collaboration message or close/take over the task according to the repository workflow.');
   var suffix = instruction ? '\n\n## Operator instruction\n' + instruction : '';
   var out = lines.join('\n');
   var remaining = Math.max(0, (num(opts.budget) || 64000) - suffix.length);
@@ -610,7 +610,7 @@ function riDispatchAndInspect() {
     permissionMode: cliSetupAvailable ? cliSelectedPermission() : 'default',
     effort: cliSetupAvailable && typeof cliSelectedEffort === 'function' ? cliSelectedEffort() : '',
     cwd: ($('wb-cwd') && $('wb-cwd').value || '').trim(),
-    isolation: ($('wb-isolation') && $('wb-isolation').value || 'shared').trim(),
+    isolation: ($('wb-isolation') && $('wb-isolation').value || (state.execMode === 'exec' ? 'auto' : 'shared')).trim(),
     instruction: ($('wb-inst') && $('wb-inst').value || '').trim(),
     openClient: true,
     agent: operator()
@@ -664,10 +664,35 @@ function riHighlightText(rawText, query) {
   return {html: html, count: n};
 }
 
+function riSyncFollowBox() {
+  var cb = $('ri-follow');
+  if (cb) cb.checked = !!riState.follow;
+}
+
+function riBindFollowScroll(pre) {
+  if (pre._followBound) return;
+  pre._followBound = true;
+  // 用户主动向上滚 = 暂停跟随（等效于取消勾选"跟随滚动"）；回到底部自动恢复。
+  pre.addEventListener('wheel', function(ev) {
+    if (ev.deltaY < 0 && riState.follow) {
+      riState.follow = false;
+      riSyncFollowBox();
+    }
+  }, {passive: true});
+  pre.addEventListener('scroll', function() {
+    var near = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    if (near && !riState.follow) {
+      riState.follow = true;
+      riSyncFollowBox();
+    }
+  });
+}
+
 function riRenderBodyContent() {
   var pre = $('ri-pre');
   var cnt = $('ri-match-count');
   if (!pre) return;
+  riBindFollowScroll(pre);
   var run = riState.run || {};
   var raw = riState.tab === 'prompt'
     ? (run.prompt || riText('（无交接上下文）', '(No handoff prompt)'))

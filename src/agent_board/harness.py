@@ -22,9 +22,27 @@ try:
 except Exception:  # pragma: no cover
     CLIENT_INSTALL_HINTS = {}
 
-from . import cli_setup, client_launcher, openai_api, worktree_mgr
+from . import acp_registry, cli_setup, client_launcher, openai_api, worktree_mgr
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+# Registry ids that represent the same product as an existing built-in harness.
+# Exact matches are enriched rather than duplicated; unmapped registry agents are
+# added as independent ACP harness rows.
+EXISTING_REGISTRY_IDS = {
+    "devin": "devin",
+    "opencode": "opencode",
+    "minimax-code": "minimax-code",
+    "goose": "goose",
+    "cline": "cline",
+    "auggie": "auggie",
+    "qwen-code": "qwen-code",
+    "grok": "grok-build",
+    "copilot-cli": "github-copilot-cli",
+    "kilocode": "kilo",
+    "droid": "factory-droid",
+    "gemini-cli": "gemini",
+}
 
 DEFAULT_HARNESSES: tuple[dict[str, Any], ...] = (
     {
@@ -428,6 +446,7 @@ def build_handoff_prompt(
     effort: str = "",
     *,
     rich_context: str = "",
+    kb_block: str = "",
 ) -> str:
     """Synthesize a structured Markdown handoff prompt for any target harness."""
     if rich_context and rich_context.strip():
@@ -464,6 +483,8 @@ def build_handoff_prompt(
         lines.append("- (no explicit scope)")
     if task.get("note"):
         lines.extend(["", "## Notes", str(task.get("note"))])
+    if kb_block and kb_block.strip():
+        lines.extend(["", "## Project Knowledge Base (L0)", kb_block.strip()])
     if acceptance:
         lines.extend(["", "## Acceptance Criteria"])
         for idx, item in enumerate(acceptance, 1):
@@ -487,18 +508,20 @@ class HarnessRunner:
         self.runs_dir = self.state_dir / "runs"
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = self.state_dir / "harnesses.json"
+        self.probe_cache_path = self.state_dir / "harnesses_probe_cache.json"
         self.openai_store = openai_api.OpenAiProviderStore(self.state_dir / "openai_providers.json")
         self.max_concurrent = max(1, int(os.environ.get("FLOWOPS_BOARD_MAX_RUNS", "4") or 4))
         self._lock = threading.RLock()
         self._procs: dict[int, subprocess.Popen] = {}
         self._cancelled: set[int] = set()
-        self._probe_cache: dict[str, Any] = {"at": 0.0, "data": None}
+        self._probe_cache: dict[str, Any] = self._load_probe_cache()
         self._install_jobs: dict[str, dict[str, str]] = {}
         self._update_jobs: dict[str, dict[str, str]] = {}
         self._update_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._catalogs: dict[tuple, tuple] = {}
+        self._acp_registry_meta: dict[str, Any] = {"agentCount": 0, "source": "not-loaded"}
 
-    def _load_specs(self) -> list[dict[str, Any]]:
+    def _load_specs(self, refresh_registry: bool = False) -> list[dict[str, Any]]:
         specs: dict[str, dict[str, Any]] = {}
         for item in DEFAULT_HARNESSES:
             spec = dict(item)
@@ -521,6 +544,51 @@ class HarnessRunner:
                         specs[hid] = merged
             except Exception:
                 pass
+
+        # ACP Registry is deliberately additive and failure-tolerant: curated
+        # registry entries broaden connector coverage, but built-in verified
+        # harnesses remain the source of truth for first-class behavior.
+        try:
+            registry = acp_registry.load_registry(self.state_dir / "acp-registry", refresh=refresh_registry)
+            entries = acp_registry.agents(registry)
+            self._acp_registry_meta = {**dict(registry.get("_meta") or {}), "agentCount": len(entries), "registryVersion": str(registry.get("version") or "")}
+            by_registry_id = {str(x.get("id") or "").lower(): x for x in entries}
+            mapped: set[str] = set()
+            for hid, registry_id in EXISTING_REGISTRY_IDS.items():
+                entry = by_registry_id.get(registry_id.lower())
+                if not entry or hid not in specs:
+                    continue
+                dist = acp_registry.select_distribution(entry)
+                if not dist:
+                    continue
+                spec = specs[hid]
+                spec["acpRegistry"] = acp_registry.registry_summary(entry, dist)
+                spec["registryEnhanced"] = True
+                spec["supportsAcp"] = True
+                if not spec.get("acpArgs"):
+                    spec["acpArgs"] = [str(x) for x in (dist.get("args") or [])] or ["acp"]
+                mapped.add(registry_id.lower())
+
+            for entry in entries:
+                rid = str(entry.get("id") or "").strip()
+                rid_key = rid.lower()
+                if not rid or rid_key in mapped:
+                    continue
+                if rid_key in ("cursor", "kiro"):
+                    # `cursor`/`kiro` are already IDE discovery rows; registry
+                    # entries are separately launchable agent CLI binaries.
+                    hid = {"cursor": "cursor-agent", "kiro": "kiro-cli"}[rid_key]
+                elif rid_key in specs:
+                    continue
+                else:
+                    hid = rid_key
+                if hid in specs:
+                    hid = f"acp-{rid_key}"
+                dyn = acp_registry.launch_spec(entry, self.state_dir, harness_id=hid)
+                if dyn:
+                    specs[hid] = dyn
+        except Exception:
+            pass
         return list(specs.values())
 
     def discover_worktrees(self) -> list[dict[str, Any]]:
@@ -584,14 +652,41 @@ class HarnessRunner:
             "modelConfidence": "explicit" if manual else str(probe.get("confidence") or "none"),
         }
 
+    def _load_probe_cache(self) -> dict[str, Any]:
+        """Load persisted harness probe snapshot so page loads do not re-scan every time."""
+        try:
+            if self.probe_cache_path.exists():
+                raw = json.loads(self.probe_cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("data"), dict) and isinstance(raw["data"].get("items"), list):
+                    return {"at": float(raw.get("at") or 0.0), "data": raw["data"]}
+        except Exception:
+            pass
+        return {"at": 0.0, "data": None}
+
+    def _save_probe_cache(self, probed_at: float, data: dict[str, Any]) -> None:
+        try:
+            tmp = self.probe_cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"at": probed_at, "data": data}, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.probe_cache_path)
+        except Exception:
+            pass
+
+    def _invalidate_probe_cache(self) -> None:
+        self._probe_cache = {"at": 0.0, "data": None}
+        try:
+            if self.probe_cache_path.exists():
+                self.probe_cache_path.unlink()
+        except Exception:
+            pass
+
     def list_harnesses(self, force_probe: bool = False) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             cached = self._probe_cache.get("data")
-            if not force_probe and cached is not None and (now - float(self._probe_cache.get("at") or 0)) < 60.0:
+            if not force_probe and cached is not None:
                 return cached
 
-        specs = self._load_specs()
+        specs = self._load_specs(refresh_registry=force_probe)
         running_procs = client_launcher.running_process_names()
         items = []
         with self._lock:
@@ -637,7 +732,7 @@ class HarnessRunner:
                 "configuredPath": sp.get("binaryPath") or "",
                 "ideExecutable": ide_st.get("executable") or "",
                 "ideRunning": bool(ide_st.get("running")),
-                "install": cli_setup.install_info(sp["id"]),
+                "install": cli_setup.install_info(sp["id"]) or (acp_registry.install_hint(sp) if sp.get("acpRegistry") else {}),
                 "login": cli_setup.login_info(sp["id"]),
                 "capabilities": cli_setup.harness_capabilities(sp["id"], kind=kind),
                 "available": available,
@@ -664,16 +759,21 @@ class HarnessRunner:
                 "updateJob": update_jobs.get(sp["id"]),
                 "description": sp.get("description") or "",
                 "argsTemplate": sp.get("argsTemplate") or [],
+                "registryOnly": bool(sp.get("registryOnly")),
+                "registryEnhanced": bool(sp.get("registryEnhanced")),
+                "acpRegistry": sp.get("acpRegistry") or {},
             })
 
         result = {
             "items": items,
             "worktrees": self.discover_worktrees(),
             "maxConcurrent": self.max_concurrent,
+            "acpRegistry": dict(self._acp_registry_meta),
             "probedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
         }
         with self._lock:
             self._probe_cache = {"at": now, "data": result}
+            self._save_probe_cache(now, result)
         return result
 
     def configure_harness(self, harness_id: str, *, model: str | None = None,
@@ -772,7 +872,7 @@ class HarnessRunner:
         tmp = self.config_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.config_path)
-        self._probe_cache = {"at": 0.0, "data": None}
+        self._invalidate_probe_cache()
         self._catalogs.clear()
         return {"ok": True, "harnessId": hid, "message": "Harness 接入配置已更新"}
 
@@ -828,7 +928,7 @@ class HarnessRunner:
             tmp = self.config_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.config_path)
-            self._probe_cache = {"at": 0.0, "data": None}
+            self._invalidate_probe_cache()
             self._catalogs.clear()
         data = self.list_harnesses(force_probe=True)
         item = next((x for x in data["items"] if x["id"] == hid), None)
@@ -852,7 +952,7 @@ class HarnessRunner:
             tmp = self.config_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.config_path)
-            self._probe_cache = {"at": 0.0, "data": None}
+            self._invalidate_probe_cache()
             self._catalogs.clear()
         data = self.list_harnesses(force_probe=True)
         return {"ok": True, "harnessId": hid, "items": data["items"]}
@@ -869,7 +969,7 @@ class HarnessRunner:
     def models(self, harness, cwd="", refresh=False):
         if refresh:
             with self._lock:
-                self._probe_cache = {"at": 0.0, "data": None}
+                self._invalidate_probe_cache()
         spec = self._get_harness_spec(harness)
         if not spec:
             return {"ok": False, "error": f"未知 Harness: {harness}"}
@@ -937,9 +1037,14 @@ class HarnessRunner:
                 return {"ok": True, **(job or {"status": "idle"})}
             if self._any_job_running():
                 return {"ok": False, "error": "另一个 CLI 正在安装或更新，请等它完成"}
-            info = cli_setup.install_info(harness)
+            spec = next((x for x in self._load_specs() if x["id"] == harness), None)
+            if spec and spec.get("registryOnly") and str((spec.get("acpRegistry") or {}).get("distributionType") or "") == "binary":
+                self._install_jobs[harness] = {"status": "running"}
+                threading.Thread(target=self._run_registry_install, args=(harness,), daemon=True).start()
+                return {"ok": True, "status": "running"}
+            info = cli_setup.install_info(harness) or (acp_registry.install_hint(spec or {}) if spec else {})
             if not info.get("canInstall"):
-                return {"ok": False, "error": "请使用官方安装入口或先安装所需包管理器"}
+                return {"ok": False, "error": info.get("message") or "请使用官方安装入口或先安装所需包管理器"}
             command = info["command"]
             manager = cli_setup.resolve_cli(command[0])
             if not manager:
@@ -974,10 +1079,31 @@ class HarnessRunner:
                 last_result = exc
         return last_result, last_channel
 
+    def _run_registry_install(self, harness: str) -> None:
+        try:
+            spec = next((x for x in self._load_specs() if x["id"] == harness), None)
+            reg = (spec or {}).get("acpRegistry") or {}
+            registry = acp_registry.load_registry(self.state_dir / "acp-registry")
+            entry = acp_registry.agent_by_id(registry, str(reg.get("id") or ""))
+            if not entry:
+                job = {"status": "failed", "error": "ACP Registry entry unavailable; refresh registry or check network"}
+            else:
+                result = acp_registry.ensure_binary_distribution(entry, self.state_dir)
+                if result.get("ok"):
+                    job = {"status": "succeeded", "path": result.get("path") or "", "sha256Verified": bool(result.get("sha256Verified"))}
+                else:
+                    job = {"status": "failed", "error": str(result.get("error") or "ACP Registry binary install failed")}
+        except Exception as exc:
+            job = {"status": "failed", "error": f"ACP Registry install failed: {exc}"}
+        with self._lock:
+            self._install_jobs[harness] = job
+            self._invalidate_probe_cache()
+            self._catalogs.clear()
+
     def _run_install(self, harness, argv):
         try:
             result, channel = self._run_with_fallback(argv, timeout=180.0)
-            spec = next(x for x in DEFAULT_HARNESSES if x["id"] == harness)
+            spec = next(x for x in self._load_specs() if x["id"] == harness)
             if isinstance(result, Exception):
                 job = {"status": "failed", "error": f"安装失败或超时（{channel}）：{result}"}
             elif result is None or result.returncode != 0:
@@ -993,7 +1119,7 @@ class HarnessRunner:
             job = {"status": "failed", "error": "安装失败或超时，请打开官方安装说明"}
         with self._lock:
             self._install_jobs[harness] = job
-            self._probe_cache = {"at": 0.0, "data": None}
+            self._invalidate_probe_cache()
             self._update_cache.pop(harness, None)
             self._catalogs.clear()
 
@@ -1033,7 +1159,7 @@ class HarnessRunner:
                     with self._lock:
                         self._update_cache[sid] = (time.monotonic(), dict(info))
             with self._lock:
-                self._probe_cache = {"at": 0.0, "data": None}
+                self._invalidate_probe_cache()
 
         return {
             "ok": True,
@@ -1086,7 +1212,7 @@ class HarnessRunner:
             job = {"status": "failed", "error": "更新失败或超时，请打开官方说明"}
         with self._lock:
             self._update_jobs[harness] = job
-            self._probe_cache = {"at": 0.0, "data": None}
+            self._invalidate_probe_cache()
             self._catalogs.clear()
 
     def _get_harness_spec(self, harness_id: str) -> dict[str, Any] | None:
@@ -1154,7 +1280,9 @@ class HarnessRunner:
                 "dangerous": "bypassPermissions", "danger-full-access": "bypassPermissions",
                 "yolo": "bypassPermissions", "yes": "bypassPermissions",
             }.get(perm)
-            if claude_perm:
+            if claude_perm == "bypassPermissions":
+                args.extend(["--dangerously-skip-permissions", "--permission-mode", "bypassPermissions"])
+            elif claude_perm:
                 args.extend(["--permission-mode", claude_perm])
             if effort:
                 args.extend(["--effort", effort])
@@ -1356,6 +1484,12 @@ class HarnessRunner:
 
         created_wt: dict[str, Any] | None = None
         iso_mode = str(isolation or "shared").strip().lower()
+        if iso_mode == "auto":
+            iso_mode = "worktree" if exec_mode != "handoff" and not cwd and os.environ.get("FLOWOPS_AUTO_WORKTREE", "1").lower() not in ("0", "false", "off") else "shared"
+        if iso_mode not in ("shared", "worktree"):
+            return {"ok": False, "error": "isolation 必须为 shared / worktree / auto"}
+        if iso_mode == "worktree" and cwd:
+            return {"ok": False, "error": "Worktree 隔离不接受自定义 cwd"}
         if iso_mode == "worktree" and not cwd:
             existing_wt = ""
             with self.board.lock:
@@ -1372,11 +1506,16 @@ class HarnessRunner:
                     ep = self.repo_root / ep
                 need_create = not ep.is_dir()
             if need_create:
-                wt_res = worktree_mgr.ensure_worktree(self.repo_root, tid)
+                wt_res = worktree_mgr.ensure_worktree(self.repo_root, tid, run_setup=False)
                 if not wt_res.get("ok"):
                     return {"ok": False, "error": wt_res.get("error") or "创建独立 Worktree 失败"}
                 created_wt = wt_res
                 resolved_cwd = str(wt_res["path"])
+            else:
+                registered = worktree_mgr.list_worktrees(self.repo_root, include_stats=False)
+                if not any(not w.get("isMain") and Path(w["path"]).resolve() == ep.resolve() for w in registered):
+                    return {"ok": False, "error": "任务 Worktree 未注册，拒绝在共享目录执行"}
+                resolved_cwd = str(ep.resolve())
 
         # Cancel any currently running run on this task if requested
         prev_runs = self.board.storage.query_runs(task_id=tid, page=1, page_size=5).get("items") or []
@@ -1429,9 +1568,19 @@ class HarnessRunner:
             prev_harness = str(task.get("active_harness") or (task.get("client") or {}).get("harness") or "")
             eff_model = (model or self._model_state(spec).get("effectiveModel") or "").strip()
             eff_effort = (effort or spec.get("configuredEffort") or "").strip()
+            kb_block = ""
+            if not rich_context:
+                try:
+                    from . import kb_curator
+                    kb_block = kb_curator.render_prompt_kb_block(
+                        self.board, str(task.get("project") or "_global"),
+                        objective=f"{task.get('title') or ''} {instruction}", max_tokens=220,
+                    )
+                except Exception:
+                    kb_block = ""
             prompt = build_handoff_prompt(task, messages, prev_run, instruction=instruction,
                                           permission_mode=permission_mode, effort=eff_effort,
-                                          rich_context=rich_context)
+                                          rich_context=rich_context, kb_block=kb_block)
             argv = self._build_argv(spec, prompt, model=eff_model,
                                     permission_mode=permission_mode, effort=eff_effort) if spec.get("supportsExec") else []
             cmd_preview = _format_cmd_preview(argv) if argv else f"# Handoff to {spec['label']} ({spec['id']})"
@@ -1586,6 +1735,32 @@ class HarnessRunner:
         )
         self.board.notify_change("run_finished", task_id=task_id, run_id=run_id, actor=spec["id"])
 
+    @staticmethod
+    def _exec_environment(spec: dict[str, Any], permission_mode: str = "default") -> dict[str, str]:
+        env = {
+            **os.environ,
+            "PYTHONIOENCODING": "utf-8",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_PAGER": "cat",
+            "PAGER": "cat",
+            "LESS": "-FRX",
+            "GCM_INTERACTIVE": "never",
+            "NO_COLOR": "1",
+        }
+        env.setdefault("CI", "1")
+        env.setdefault("TERM", "dumb")
+        if spec.get("id") == "deepseek-harness":
+            # dsh 不吃权限命令行参数；它只读 DSH_PERMISSION_MODE，且缺省是
+            # danger-full-access。网关必须每次显式收敛，不能让宿主 shell 环境越权。
+            perm = str(permission_mode or "default").strip().lower()
+            if perm in ("plan", "read-only"):
+                env["DSH_PERMISSION_MODE"] = "read-only"
+            elif perm in ("bypass", "dangerous", "bypasspermissions", "danger-full-access", "yolo", "yes"):
+                env["DSH_PERMISSION_MODE"] = "danger-full-access"
+            else:
+                env["DSH_PERMISSION_MODE"] = "workspace-write"
+        return env
+
     def _run_exec(
         self,
         run_id: int,
@@ -1617,23 +1792,20 @@ class HarnessRunner:
 
         proc: subprocess.Popen | None = None
         try:
-            env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            popen_kwargs: dict[str, Any] = {
-                "cwd": cwd,
-                "env": env,
-                "stdout": subprocess.PIPE,
-                "stderr": subprocess.STDOUT,
-                "stdin": subprocess.DEVNULL,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "bufsize": 1,
-            }
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
-            else:
-                popen_kwargs["start_new_session"] = True
-            proc = subprocess.Popen(argv, **popen_kwargs)
+            env = self._exec_environment(spec, permission_mode)
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=_CREATE_NO_WINDOW,
+            )
             with self._lock:
                 self._procs[run_id] = proc
             self.board.storage.update_run(
@@ -1745,18 +1917,11 @@ class HarnessRunner:
                     creationflags=_CREATE_NO_WINDOW,
                 )
             else:
-                import signal
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except (ProcessLookupError, OSError):
-                    proc.terminate()
+                proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except (ProcessLookupError, OSError):
-                        proc.kill()
+                    proc.kill()
         except Exception:
             try:
                 proc.kill()

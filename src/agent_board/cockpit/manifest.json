@@ -19,6 +19,10 @@
     "GET /_board/api/storage/stats",
     "GET /_board/api/context/index",
     "GET /_board/api/context/full",
+    "GET /_board/api/traces",
+    "GET /_board/api/traces/detail",
+    "GET /_board/api/traces/adapters",
+    "POST /_board/api/traces/ingest",
     "POST /_board/api/unlock",
     "POST /_board/api/claim",
     "POST /_board/api/acquire",
@@ -31,7 +35,11 @@
     "POST /_board/api/worktrees/create",
     "POST /_board/api/worktrees/adopt",
     "POST /_board/api/worktrees/integrate",
-    "POST /_board/api/worktrees/remove"
+    "POST /_board/api/worktrees/remove",
+    "GET /_board/api/notices",
+    "POST /_board/api/notices",
+    "POST /_board/api/notices/revoke",
+    "POST /_board/api/notices/extend"
   ],
   "optionalAdapters": {
     "deploy": "/_deploy/api/status",

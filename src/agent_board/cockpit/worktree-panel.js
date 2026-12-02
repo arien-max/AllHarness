@@ -1,4 +1,4 @@
-/* Worktree Isolation, Diff Review & Safe Integration Panel for AgentMux Cockpit */
+/* Worktree Isolation, Diff Review & Safe Integration Panel for AllHarness Cockpit */
 (function () {
   var _wtStylesInjected = false;
 

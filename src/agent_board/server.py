@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Standalone open-source HTTP/SSE server for AgentMux Cockpit (stdlib only).
+"""Standalone open-source HTTP/SSE server for AllHarness Cockpit (stdlib only).
 
 Usage:
     python tools/agent_board/server.py --host 127.0.0.1 --port 8790 --state-dir var/board
@@ -15,13 +15,21 @@ import json
 import logging
 import os
 import secrets
-import signal
 import socket
 import stat
 import sys
+import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 if __package__:
     from . import api as board_api
@@ -29,6 +37,10 @@ if __package__:
     from . import pairing
     from . import security
     from .store import Board
+    try:
+        from . import mcp_http as board_mcp
+    except Exception:
+        board_mcp = None
 else:  # direct source-tree script execution
     TOOLS_DIR = Path(__file__).resolve().parents[1]
     if str(TOOLS_DIR) not in sys.path:
@@ -38,25 +50,10 @@ else:  # direct source-tree script execution
     from agent_board import pairing  # noqa: E402
     from agent_board import security  # noqa: E402
     from agent_board.store import Board  # noqa: E402
-
-
-MAX_BODY_BYTES = 8 * 1024 * 1024
-
-
-def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, int, str]:
-    """Read HTTP request body safely with bounds checking (400 / 413)."""
-    raw_len = handler.headers.get("Content-Length")
-    if not raw_len:
-        return b"", 200, ""
     try:
-        length = int(str(raw_len).strip())
-    except ValueError:
-        return None, 400, "invalid Content-Length"
-    if length < 0:
-        return None, 400, "negative Content-Length"
-    if length > MAX_BODY_BYTES:
-        return None, 413, f"request body too large (max {MAX_BODY_BYTES} bytes)"
-    return (handler.rfile.read(length) if length else b""), 200, ""
+        from agent_board import mcp_http as board_mcp  # noqa: E402
+    except Exception:
+        board_mcp = None
 
 
 def _maybe_gzip(payload: bytes, headers: dict, accept: str = "") -> tuple[bytes, dict]:
@@ -76,7 +73,7 @@ def _maybe_gzip(payload: bytes, headers: dict, accept: str = "") -> tuple[bytes,
     return payload, headers
 
 
-def make_handler(board: Board):
+def make_handler(board: Board, managed=None):
     class StandaloneBoardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         timeout = 65
@@ -92,11 +89,60 @@ def make_handler(board: Board):
             if self.command != "HEAD" and payload:
                 self.wfile.write(payload)
 
+        def _send_json(self, status: int, payload: dict) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._send(
+                status,
+                {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(body))},
+                body,
+            )
+
         def _handle(self) -> None:
             parsed = urlsplit(self.path)
             route = parsed.path.rstrip("/") or "/"
             if route == "/":
                 self._send(302, {"Location": "/_board", "Content-Length": "0"}, b"")
+                return
+
+            if route == "/_deploy" or route.startswith("/_deploy/"):
+                try:
+                    from deploy_queue import api as deploy_api
+                    from deploy_queue import managed as managed_mod
+                except Exception:
+                    self._send_json(503, {"ok": False, "error": "deploy module unavailable"})
+                    return
+                mgr = managed or managed_mod.get_managed_manager(board=board)
+                if self.command == "GET" and route.startswith("/_deploy/events/"):
+                    key = route[len("/_deploy/events/"):].strip()
+                    if not key:
+                        self._send_json(400, {"ok": False, "error": "缺少 projectKey"})
+                        return
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.end_headers()
+                    mgr.stream_sse(self.wfile, key)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    length = 0
+                body = self.rfile.read(length) if length else b""
+                is_local = security.direct_local_authority(self.client_address[0], self.headers)
+                try:
+                    status, hdrs, payload = deploy_api.dispatch(
+                        self.command, self.path, self.headers, body, is_local, None,
+                        board=board, managed=mgr,
+                    )
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"deploy error: {type(exc).__name__}"})
+                    return
+                if self.command != "HEAD":
+                    payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
+                self._send(status, hdrs, payload)
                 return
 
             if self.command == "GET" and route == "/_board/api/events":
@@ -129,12 +175,11 @@ def make_handler(board: Board):
                     err = json.dumps({"ok": False, "error": "上下文压缩需要本机 operator 权限"}, ensure_ascii=False).encode()
                     self._send(403, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
                     return
-                body, body_status, body_err = _read_request_body(self)
-                if body is None:
-                    self.close_connection = True
-                    err = json.dumps({"ok": False, "error": body_err}, ensure_ascii=False).encode()
-                    self._send(body_status, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
-                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    length = 0
+                body = self.rfile.read(length) if length else b""
                 self.close_connection = True
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -153,33 +198,49 @@ def make_handler(board: Board):
                 ticket, _role = board_api.browser_ticket(self.headers, direct)
                 if not ticket:
                     payload = board_page.render_locked()
-                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"}
+                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache"}
                     if board_api.cookie_session_value(self.headers):
                         hdrs["Set-Cookie"] = board_api.clear_session_cookie()
                 else:
                     payload = board_page.render(ticket)
                     hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
-                            "Set-Cookie": board_api.session_cookie(ticket)}
+                            "Pragma": "no-cache", "Set-Cookie": board_api.session_cookie(ticket)}
                 payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
                 hdrs.setdefault("Content-Length", str(len(payload)))
                 self._send(200, hdrs, payload)
                 return
 
-            body, body_status, body_err = _read_request_body(self)
-            if body is None:
-                self.close_connection = True
-                err = json.dumps({"ok": False, "error": body_err}, ensure_ascii=False).encode()
-                self._send(body_status, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
-                return
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                length = 0
+            body = self.rfile.read(length) if length else b""
             is_local = security.direct_local_authority(self.client_address[0], self.headers)
+
+            if route == "/_board/mcp" or route.startswith("/_board/mcp/"):
+                if board_mcp is None:
+                    self._send_json(503, {"ok": False, "error": "MCP 服务未加载"})
+                    return
+                try:
+                    board_mcp.serve(
+                        self,
+                        method=self.command,
+                        route=route,
+                        query=parse_qs(parsed.query),
+                        body=body,
+                        is_local=is_local,
+                        board=board,
+                        queue=None,
+                        deploy_dispatch=None,
+                    )
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"mcp error: {type(exc).__name__}"})
+                return
+
             try:
                 status, hdrs, payload = board_api.dispatch(self.command, self.path, self.headers, body, is_local, board)
-            except Exception:
-                logging.exception("unhandled exception in board_api.dispatch for %s %s", self.command, route)
-                err = json.dumps({"ok": False, "error": "internal_server_error"}, ensure_ascii=False).encode()
-                self._send(500, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": f"board error: {type(exc).__name__}"})
                 return
             if self.command != "HEAD":
                 payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
@@ -191,6 +252,7 @@ def make_handler(board: Board):
         def do_PATCH(self): self._handle()
         def do_DELETE(self): self._handle()
         def do_HEAD(self): self._handle()
+        def do_OPTIONS(self): self._handle()
 
     return StandaloneBoardHandler
 
@@ -198,56 +260,6 @@ def make_handler(board: Board):
 class StandaloneServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
-    daemon_threads = True
-    block_on_close = False
-
-
-def _acquire_state_dir_lock(state_dir: Path):
-    """Acquire a non-blocking process-lifetime exclusive lock on `state_dir/instance.lock`."""
-    prepare_private_state_dir(state_dir)
-    lock_path = state_dir / "instance.lock"
-    if lock_path.is_symlink():
-        raise ValueError("instance.lock must not be a symlink")
-    fh = open(lock_path, "a+b")
-    try:
-        fh.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            if lock_path.stat().st_size == 0:
-                fh.write(b"0")
-                fh.flush()
-                fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fh.seek(0)
-        fh.truncate()
-        fh.write(f"{os.getpid()}\n".encode("ascii"))
-        fh.flush()
-        return fh
-    except OSError:
-        fh.close()
-        raise
-
-
-def _release_state_dir_lock(fh) -> None:
-    if fh is None:
-        return
-    try:
-        if os.name == "nt":
-            import msvcrt
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
-    try:
-        fh.close()
-    except OSError:
-        pass
 
 
 def loopback_bind_host(value: str) -> str:
@@ -277,16 +289,38 @@ def server_class_for_host(host: str):
     return type("LoopbackStandaloneServer", (StandaloneServer,), {"address_family": family})
 
 
-def validate_admin_token(value: str, source: str = "token") -> str:
-    """Validate an operator token without ever logging its value."""
+def machine_token_problem(value: str, *, min_length: int = 32) -> str:
+    """Classify machine-token problems without exposing the token value."""
     text = str(value or "")
     try:
         text.encode("ascii")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"{source} must be ASCII") from exc
+    except UnicodeEncodeError:
+        return "malformed"
     if not text or any(ord(ch) < 33 or ord(ch) > 126 for ch in text):
+        return "malformed"
+    if len(text) < min_length or len(set(text)) < 8 or text.lower() in {
+        "abc123", "admin", "password", "changeme", "change-me", "flowops", "allharness",
+    }:
+        return "weak"
+    return ""
+
+
+def validate_admin_token(value: str, source: str = "token", *, min_length: int = 32) -> str:
+    """Validate an operator token without ever logging its value."""
+    text = str(value or "")
+    problem = machine_token_problem(text, min_length=min_length)
+    if problem == "malformed":
         raise ValueError(f"{source} must be non-empty printable ASCII without whitespace/control characters")
+    if problem == "weak":
+        raise ValueError(f"{source} must be at least {min_length} printable ASCII characters with adequate diversity")
     return text
+
+
+def _write_new_machine_token(token_path: Path) -> str:
+    token = secrets.token_urlsafe(36)
+    if security.create_private_text_once(token_path, token + "\n", encoding="ascii"):
+        return token
+    return _read_existing_admin_token(token_path)
 
 
 def _read_existing_admin_token(token_path: Path) -> str:
@@ -334,50 +368,179 @@ def load_or_create_admin_token(state_dir: Path, cli_key: str = "") -> str:
     prepare_private_state_dir(state_dir)
     if cli_key:
         return validate_admin_token(cli_key, "CLI --key")
-    for env_name in ("ALLHARNESS_KEY", "MESHBATON_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
+    for env_name in ("ALLHARNESS_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY"):
         env_key = os.environ.get(env_name) or ""
         if env_key:
-            return validate_admin_token(env_key, env_name)
+            min_length = 16 if env_name in ("ALLHARNESS_KEY", "SCOPEBATON_KEY") else 32
+            return validate_admin_token(env_key, env_name, min_length=min_length)
 
     token_path = state_dir / "admin-token"
     if token_path.exists() or token_path.is_symlink():
-        token = _read_existing_admin_token(token_path)
+        if token_path.is_symlink():
+            raise ValueError("admin-token must not be a symlink")
+        try:
+            raw = token_path.read_text(encoding="ascii").strip("\r\n")
+        except UnicodeDecodeError as exc:
+            raise ValueError("admin-token must contain ASCII text") from exc
+        problem = machine_token_problem(raw)
+        if problem == "weak":
+            # Persistent machine tokens are gateway-managed secrets. Weak legacy
+            # values are rotated in place instead of preserving a known-bypass.
+            token = secrets.token_urlsafe(36)
+            security.write_private_text(token_path, token + "\n", encoding="ascii")
+            return token
+        if problem:
+            raise ValueError("admin-token must contain printable ASCII without whitespace/control characters")
         if os.name == "posix":
             try:
                 os.chmod(token_path, 0o600)
             except OSError:
                 pass
-        return token
+        return raw
 
-    token = secrets.token_urlsafe(36)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        fd = os.open(token_path, flags, 0o600)
-    except FileExistsError:
-        return _read_existing_admin_token(token_path)
-    with os.fdopen(fd, "w", encoding="ascii") as handle:
-        handle.write(token + "\n")
-    if os.name == "posix":
+    return _write_new_machine_token(token_path)
+
+
+def load_or_create_scoped_token(token_path: Path) -> str:
+    """Load/create a least-privilege machine token, rotating weak legacy values."""
+    token_path = Path(token_path)
+    prepare_private_state_dir(token_path.parent)
+    if token_path.exists() or token_path.is_symlink():
+        if token_path.is_symlink():
+            raise ValueError(f"{token_path.name} must not be a symlink")
         try:
-            os.chmod(token_path, 0o600)
-        except OSError:
-            pass
-    return token
+            raw = token_path.read_text(encoding="ascii").strip("\r\n")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{token_path.name} must contain ASCII text") from exc
+        problem = machine_token_problem(raw)
+        if problem == "weak":
+            token = secrets.token_urlsafe(36)
+            security.write_private_text(token_path, token + "\n", encoding="ascii")
+            return token
+        if problem:
+            raise ValueError(f"{token_path.name} must contain printable ASCII without whitespace/control characters")
+        return raw
+    return _write_new_machine_token(token_path)
 
 
 def _display_host(host: str) -> str:
     return f"[{host}]" if ipaddress.ip_address(host).version == 6 else host
 
 
-def main(argv: list[str] | None = None) -> int:
+class ServerRuntime:
+    """Programmable lifecycle handle for one bound standalone server instance."""
+
+    def __init__(
+        self,
+        *,
+        server: ThreadingHTTPServer,
+        board: Board,
+        gateway_url: str,
+        state_dir: Path,
+        pwd_path: Path | None,
+        pwd_created: bool,
+        workspace: Path,
+        host: str,
+        port: int,
+        open_browser: bool = False,
+        pid_file: str | Path | None = None,
+    ) -> None:
+        self.server = server
+        self.board = board
+        self.gateway_url = gateway_url
+        self.state_dir = Path(state_dir)
+        self.pwd_path = pwd_path
+        self.pwd_created = bool(pwd_created)
+        self.workspace = Path(workspace)
+        self.host = host
+        self.port = int(port)
+        self.open_browser = bool(open_browser)
+        self.pid_path = Path(pid_file).expanduser().resolve() if pid_file else None
+        self._state_lock = threading.RLock()
+        self._closed = False
+        self._serve_running = False
+        self._serve_thread_ident: int | None = None
+        self._browser_opened = False
+        if self.pid_path is not None:
+            self.pid_path.parent.mkdir(parents=True, exist_ok=True)
+            security.write_private_text(self.pid_path, f"{os.getpid()}\n", encoding="ascii")
+
+    def serve_forever(self) -> None:
+        """Serve HTTP requests until shutdown() is called from another thread."""
+        with self._state_lock:
+            if self._closed:
+                return
+            self._serve_running = True
+            self._serve_thread_ident = threading.get_ident()
+        if self.open_browser and not self._browser_opened:
+            self._browser_opened = True
+            try:
+                webbrowser.open(f"{self.gateway_url}/_board")
+            except Exception as exc:
+                logging.warning("could not open browser: %s", type(exc).__name__)
+        try:
+            self.server.serve_forever()
+        finally:
+            with self._state_lock:
+                self._serve_running = False
+                self._serve_thread_ident = None
+
+    def _remove_pid_file(self) -> None:
+        if self.pid_path is None:
+            return
+        try:
+            if self.pid_path.read_text(encoding="ascii").strip() == str(os.getpid()):
+                self.pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def shutdown(self) -> None:
+        """Idempotently stop the HTTP server and release runtime-owned resources."""
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            serve_running = self._serve_running
+            serve_thread_ident = self._serve_thread_ident
+
+        if serve_running and serve_thread_ident != threading.get_ident():
+            try:
+                self.server.shutdown()
+            except Exception as exc:
+                logging.warning("server shutdown failed: %s", type(exc).__name__)
+
+        for cleanup in (
+            self.server.server_close,
+            lambda: pairing.remove_runtime_descriptor(self.state_dir, workspace=self.workspace),
+            lambda: __import__("tools.agent_board.kb_curator", fromlist=["stop_scheduler"]).stop_scheduler(self.board) if "tools.agent_board" in sys.modules else __import__("agent_board.kb_curator", fromlist=["stop_scheduler"]).stop_scheduler(self.board),
+            self.board.close_db,
+            self._remove_pid_file,
+        ):
+            try:
+                cleanup()
+            except Exception as exc:
+                logging.warning("runtime cleanup failed: %s", type(exc).__name__)
+
+
+def _standalone_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AllHarness Standalone Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--workspace", default=str(Path.cwd()), help="Workspace/repository coordinated by this instance")
-    parser.add_argument("--state-dir", default="", help="Private state directory (default: ~/.scopebaton/state/<workspace-hash>)")
-    parser.add_argument("--key", default="", help="Override ALLHARNESS_KEY / MESHBATON_KEY / SCOPEBATON_KEY")
+    parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Private state directory (default: ALLHARNESS_STATE_DIR or ~/.allharness/state/<workspace-hash>)",
+    )
+    parser.add_argument("--key", default="", help="Override ALLHARNESS_KEY / FLOWOPS_MAINT_KEY")
+    parser.add_argument("--open-browser", action="store_true", help="Open the Cockpit in the default browser once listening")
+    parser.add_argument("--pid-file", default="", help="Write the process id to this file and remove it on clean shutdown")
+    return parser
+
+
+def create_runtime(argv: list[str] | None = None) -> ServerRuntime:
+    """Create a bound, ready-to-serve standalone runtime without entering the serve loop."""
+    parser = _standalone_parser()
     args = parser.parse_args(argv)
 
     try:
@@ -386,9 +549,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"invalid --workspace: {exc}")
     if not workspace.is_dir():
         parser.error(f"invalid --workspace: not an existing directory: {workspace}")
-    if args.state_dir:
+    state_dir_arg = args.state_dir or (os.environ.get("ALLHARNESS_STATE_DIR") or "").strip()
+    if state_dir_arg:
         try:
-            state_dir = Path(args.state_dir).expanduser().resolve()
+            state_dir = Path(state_dir_arg).expanduser().resolve()
         except OSError as exc:
             parser.error(f"invalid --state-dir: {exc}")
     else:
@@ -397,85 +561,117 @@ def main(argv: list[str] | None = None) -> int:
     try:
         bind_host = loopback_bind_host(args.host)
     except ValueError as exc:
-        print(f"[meshbaton] refused bind host: {exc}", file=sys.stderr, flush=True)
-        return 2
+        raise ValueError(f"refused bind host: {exc}") from exc
     try:
         token = load_or_create_admin_token(state_dir, args.key)
     except (ValueError, OSError) as exc:
-        print(f"[meshbaton] administrator token unavailable: {exc}", file=sys.stderr, flush=True)
-        return 2
+        raise ValueError(f"administrator token unavailable: {exc}") from exc
     if not token:
-        print("[meshbaton] no administrator token available; refusing to start", file=sys.stderr, flush=True)
-        return 2
-    try:
-        state_lock = _acquire_state_dir_lock(state_dir)
-    except (OSError, ValueError) as exc:
-        print(f"[meshbaton] state directory is already locked by another running instance ({state_dir}): {exc}", file=sys.stderr, flush=True)
-        return 2
+        raise ValueError("no administrator token available; refusing to start")
     board_api.TOKEN = token
     board_api.SECURITY_LOG = state_dir / "security.log"
+    try:
+        from deploy_queue import api as deploy_api
+        deploy_api.TOKEN = token
+    except Exception:
+        pass
 
-    board = Board(state_dir=state_dir, repo_root=workspace)
-    pwd_path, pwd_created = pairing.bootstrap_standalone_console_password(state_dir, board)
+    board = None
+    srv = None
+    managed_mgr = None
     try:
-        srv = server_class_for_host(bind_host)((bind_host, args.port), make_handler(board))
-    except OSError as exc:
-        print(f"[meshbaton] cannot bind {bind_host}:{args.port}: {exc} (port already in use? try --port 0)", file=sys.stderr, flush=True)
-        board.close_db()
-        _release_state_dir_lock(state_lock)
-        return 2
-    actual_port = int(srv.server_address[1])
-    shown_host = _display_host(bind_host)
-    gateway_url = f"http://{shown_host}:{actual_port}"
-    board.gateway_url = gateway_url
-    board.hub.gateway_url = gateway_url
-    pairing.write_runtime_descriptor(
-        state_dir,
-        gateway_url=gateway_url,
-        host=bind_host,
-        port=actual_port,
-        workspace=workspace,
-    )
-    try:
+        board = Board(state_dir=state_dir, repo_root=workspace)
         try:
-            from . import session_discovery
-        except ImportError:
-            from agent_board import session_discovery  # direct-script source-tree execution
-        session_discovery.warm_sources_cache(board.storage, repo_root=str(board.repo_root))
-    except Exception as exc:
-        logging.warning("session discovery warm-up failed: %s", type(exc).__name__)
-    try:
-        board.hub.warm_cache_async()
-    except Exception as exc:
-        logging.warning("hub warm-up failed: %s", type(exc).__name__)
-    print(f"[all-harness] listening on {gateway_url}/_board (workspace={workspace} state={state_dir})", flush=True)
-    if pwd_created and pwd_path is not None:
-        print(f"[all-harness] browser unlock password initialized at {pwd_path} (CLI/MCP use {state_dir / 'admin-token'})", flush=True)
-
-    def _graceful_signal(_signum, _frame):
-        raise KeyboardInterrupt
-
-    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
-        if sig is not None:
+            from deploy_queue import managed as managed_mod
+            managed_mgr = managed_mod.ManagedDeployManager(state_dir=state_dir / "deploy", board=board)
+            managed_mgr.restore_proxies()
+        except Exception as exc:
+            logging.warning("managed deploy init failed: %s", type(exc).__name__)
+        pwd_path, pwd_created = pairing.prepare_standalone_console_setup(state_dir, board)
+        srv = server_class_for_host(bind_host)((bind_host, args.port), make_handler(board, managed=managed_mgr))
+        actual_port = int(srv.server_address[1])
+        shown_host = _display_host(bind_host)
+        gateway_url = f"http://{shown_host}:{actual_port}"
+        board.gateway_url = gateway_url
+        board.hub.gateway_url = gateway_url
+        pairing.write_runtime_descriptor(
+            state_dir,
+            gateway_url=gateway_url,
+            host=bind_host,
+            port=actual_port,
+            workspace=workspace,
+        )
+        try:
             try:
-                signal.signal(sig, _graceful_signal)
-            except (ValueError, OSError):
+                from . import session_discovery
+            except ImportError:
+                from agent_board import session_discovery  # direct-script source-tree execution
+            session_discovery.warm_sources_cache(board.storage, repo_root=str(board.repo_root))
+        except Exception as exc:
+            logging.warning("session discovery warm-up failed: %s", type(exc).__name__)
+        try:
+            board.hub.warm_cache_async()
+        except Exception as exc:
+            logging.warning("hub warm-up failed: %s", type(exc).__name__)
+        try:
+            try:
+                from . import kb_curator
+            except ImportError:
+                from agent_board import kb_curator
+            kb_curator.manager(board).scheduler.start()
+        except Exception as exc:
+            logging.warning("kb scheduler start failed: %s", type(exc).__name__)
+        return ServerRuntime(
+            server=srv,
+            board=board,
+            gateway_url=gateway_url,
+            state_dir=state_dir,
+            pwd_path=pwd_path,
+            pwd_created=pwd_created,
+            workspace=workspace,
+            host=bind_host,
+            port=actual_port,
+            open_browser=args.open_browser,
+            pid_file=args.pid_file,
+        )
+    except Exception:
+        if srv is not None:
+            try:
+                srv.server_close()
+            except Exception:
                 pass
+        if board is not None:
+            try:
+                board.close_db()
+            except Exception:
+                pass
+        try:
+            pairing.remove_runtime_descriptor(state_dir, workspace=workspace)
+        except Exception:
+            pass
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
     try:
-        srv.serve_forever()
+        runtime = create_runtime(argv)
+    except (ValueError, OSError) as exc:
+        print(f"[allharness] {exc}", file=sys.stderr, flush=True)
+        return 2
+
+    print(f"[allharness] listening on {runtime.gateway_url}/_board (workspace={runtime.workspace} state={runtime.state_dir})", flush=True)
+    try:
+        auth_record = runtime.board.storage.get_auth_record()
+    except Exception:
+        auth_record = {}
+    if not str((auth_record or {}).get("operatorHash") or ""):
+        print(f"[allharness] first launch: open {runtime.gateway_url}/_board to create the local access password", flush=True)
+    try:
+        runtime.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        for cleanup in (
-            lambda: pairing.remove_runtime_descriptor(state_dir, workspace=workspace),
-            srv.server_close,
-            board.close_db,
-            lambda: _release_state_dir_lock(state_lock),
-        ):
-            try:
-                cleanup()
-            except Exception:
-                pass
+        runtime.shutdown()
     return 0
 
 

@@ -37,7 +37,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import posixpath
 import re
 import threading
 import time
@@ -50,6 +49,7 @@ from . import git_evidence
 from .hub import GatewayHub
 from .storage import SQLiteStore
 from .store_chat import BoardChatMixin
+from . import auto_heal
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE_DIR = ROOT / "var" / "board"
@@ -59,7 +59,7 @@ BOARD_LOG = STATE_DIR / "board.log"
 # 不同工种的心智时长不同：评审 25 分钟、研究 2 小时、改代码 1 小时。
 DEFAULT_TTL = {"dev": 60, "review": 25, "data": 90, "research": 120, "ops": 45}
 MIN_TTL, MAX_TTL = 5, 480
-STALE_AFTER = 900          # 15 分钟没心跳：还有租约，但先标「可能掉线」
+STALE_AFTER = 600          # 10 分钟没心跳：还有租约，但先标「可能掉线」并检查是否已干净可自动收敛
 KEEP_TASKS = 400
 KEEP_MSG = 40
 MAX_SCOPE = 400
@@ -129,6 +129,21 @@ def _iso(ts) -> str | None:
     if not ts:
         return None
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
+def _epoch_seconds(value, default: float = 0.0) -> float:
+    """容忍 JSON 旧态的 epoch 数字与 SQLite 读模型吐出的本地 ISO 时间串。"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    text = str(value or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return float(time.mktime(time.strptime(text[:19], fmt)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return float(default)
 
 
 def _mins(seconds: float) -> int:
@@ -224,7 +239,6 @@ def norm_scope(paths, allow_external: bool = False, repo_root=None) -> list[str]
                 rel = p.as_posix()
         else:
             rel = p.as_posix()
-        rel = posixpath.normpath(rel)
         while rel.startswith("./"):
             rel = rel[2:]
         rel = rel.rstrip("/")
@@ -315,11 +329,6 @@ def _overlap(a, b) -> list[tuple[str, str]]:
     return [(k, "file") for k in files] + [(k, "dir") for k, v in hits.items() if v == "dir"]
 
 
-def _cmp_key(path: str) -> str:
-    """Normalize comparison key for case-insensitive filesystems (Windows)."""
-    return path.lower() if os.name == "nt" else path
-
-
 def _lock_overlap(a, b) -> list[tuple[str, str]]:
     """硬锁只认「同一个文件 / 一方是另一方的父目录」。
 
@@ -328,12 +337,10 @@ def _lock_overlap(a, b) -> list[tuple[str, str]]:
     """
     hits: dict[str, str] = {}
     for p in a:
-        pk = _cmp_key(p)
         for q in b:
-            qk = _cmp_key(q)
-            if pk == qk:
+            if p == q:
                 hits[p] = "file"
-            elif pk.startswith(qk + "/") or qk.startswith(pk + "/"):
+            elif p.startswith(q + "/") or q.startswith(p + "/"):
                 hits.setdefault(p if len(p) <= len(q) else q, "dir")
     files = [k for k, v in hits.items() if v == "file"]
     return [(k, "file") for k in files] + [(k, "dir") for k, v in hits.items() if v == "dir"]
@@ -537,7 +544,8 @@ class Board(BoardChatMixin):
         explicit = (agent or os.environ.get("FLOWOPS_AGENT_NAME") or "").strip()[:40]
 
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             name = explicit
             source = "explicit"
             created = False
@@ -599,38 +607,7 @@ class Board(BoardChatMixin):
 
     # ---------------------------------------------------------- 租约 ----
     def _reap_locked(self) -> int:
-        """回收「不该再占着」的占用：进程没了 → 租约到期 → 排队超时。
-
-        进程探测排在最前面，因为 agent 崩掉/会话被杀是最常见的掉线形态：
-        pid 一没就立刻释放并把锁交给队首，不用让后面的人干等 60 分钟租约。
-        """
-        now = _now()
-        n = 0
-        for t in self.state["tasks"]:
-            if t.get("status") not in ("active", "waiting"):
-                continue
-            reason = ""
-            if float(t.get("expires_at") or 0) <= now:
-                reason = "排队超时" if t.get("status") == "waiting" else "租约到期"
-            elif (t.get("pid") and (t.get("host") or HOST) == HOST
-                  and not pid_alive(t.get("pid"))):
-                reason = "进程已退出"
-            if not reason:
-                continue
-            t["status"] = "expired"
-            t["closed_at"] = now
-            t["updated_at"] = now
-            t["result"] = "expired"
-            t["expire_reason"] = reason
-            t["note"] = ((t.get("note") or "") + f" [自动回收:{reason}]")[:400]
-            n += 1
-            self.log(f"reap#{t['id']} agent={t.get('agent')} mode={t.get('mode')} why={reason}")
-            self._emit("reap", agent=t.get("agent"), task_id=t["id"],
-                       outcome="auto_fixed", reason=reason)
-        if n:
-            self._grant_next_locked()
-            self._break_cycles_locked()
-        return n
+        return auto_heal.reap_tasks(self, STALE_AFTER, HOST, pid_alive)
 
     def reap(self) -> dict:
         with self.lock:
@@ -677,34 +654,19 @@ class Board(BoardChatMixin):
         return out
 
     def _reap_stale_clean_locked(self, blockers: list[dict]) -> int:
-        """若阻塞者是已超过 STALE_AFTER 无心跳的建议性任务，且其 scope 已无 git 脏改动，自动回收。"""
         now = _now()
-        candidates = [
-            b for b in blockers
-            if b.get("mode") != "exclusive"
-            and (now - float(b.get("beat_at") or b.get("updated_at") or now)) > STALE_AFTER
-        ]
-        if not candidates:
+        cands = [b for b in blockers if b.get("mode") != "exclusive"
+                 and (now - float(b.get("beat_at") or b.get("updated_at") or now)) > STALE_AFTER]
+        if not cands:
             return 0
-        dirty = self._dirty_scope()
-        if dirty is None:
+        dirty_set = auto_heal.cached_dirty_scope(self)
+        if dirty_set is None:
             return 0
-        dirty_set = set(dirty)
         reaped = 0
-        for b in candidates:
-            b_scope = b.get("scope") or []
-            if b_scope and any(_claimed(d, set(b_scope)) for d in dirty_set):
-                continue
-            b["status"] = "expired"
-            b["closed_at"] = now
-            b["updated_at"] = now
-            b["result"] = "expired"
-            b["expire_reason"] = "已提交干净且超时无心跳，自动交接"
-            b["note"] = ((b.get("note") or "") + " [自动回收:已提交干净且超时无心跳]")[:400]
-            reaped += 1
-            self.log(f"reap-clean#{b['id']} agent={b.get('agent')} why=stale_clean")
-            self._emit("reap", agent=b.get("agent"), task_id=b["id"],
-                       outcome="auto_fixed", reason="已提交干净且超时无心跳")
+        for b in cands:
+            if auto_heal.scope_is_clean(b.get("scope") or [], dirty_set):
+                auto_heal.mark_auto_done(self, b, "已提交干净且超时无心跳", now)
+                reaped += 1
         return reaped
 
     def _advisory_overlaps_locked(self, scope, exclude=None) -> list[dict]:
@@ -868,7 +830,8 @@ class Board(BoardChatMixin):
         now = _now()
 
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             for t in self.state["tasks"]:
                 if (t.get("status") in ("active", "waiting") and t.get("agent") == agent
                         and t.get("title") == title
@@ -939,6 +902,7 @@ class Board(BoardChatMixin):
                         "task": self._view(task), "position": pos,
                         "blockers": blockers, "conflicts": [],
                         "deadlockBroken": broken,
+                        **({"notices": notices} if (notices := self.active_notices(project=project)) else {}),
                         "message": f"已被占用，排在第 {pos} 位；对方释放/掉线后自动把锁交给你"}
             tid = self.state["next_task"]
             self.state["next_task"] = tid + 1
@@ -966,6 +930,7 @@ class Board(BoardChatMixin):
             return {"ok": True, "decision": "granted", "agent": agent,
                     "task": self._view(task), "blockers": [], "conflicts": [],
                     "blast": self._blast_locked(scope),
+                    **({"notices": notices} if (notices := self.active_notices(project=project)) else {}),
                     "message": "已上独占锁：同 scope 的其它 agent 会排队等它释放"}
 
     def wait(self, task_id, timeout: float = 30.0) -> dict:
@@ -1120,7 +1085,8 @@ class Board(BoardChatMixin):
         project = norm_project(project) or self.default_project
         scope = scoped_paths(scope, project, repo_root=self.repo_root, default_project=self.default_project)
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             level, conflicts = self._conflicts_locked(scope, agent, intent, exclude)
             blast = self._blast_locked(scope)
             claimed = set()
@@ -1183,7 +1149,8 @@ class Board(BoardChatMixin):
         prio = max(MIN_PRIORITY, min(MAX_PRIORITY, prio))
 
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             # 同一 agent 重复报同一件事：复用，不叠任务
             for t in self.state["tasks"]:
                 if (t.get("status") in ("active", "waiting") and t.get("agent") == agent
@@ -1191,6 +1158,7 @@ class Board(BoardChatMixin):
                     return {"ok": True, "decision": "existing", "task": self._view(t),
                             "agent": agent, "conflicts": [],
                             "message": f"你已经有任务 #{t['id']} 挂在板上，直接续租即可"}
+            auto_heal.heal_old_agent_tasks(self, agent, project, title, scope, _now())
             # 若存在已提交干净且超时无心跳的建议性阻塞者，自动回收交接
             blockers = self._file_blockers_locked(scope, exclude_agent=agent) if intent == "edit" else []
             if blockers and self._reap_stale_clean_locked(blockers):
@@ -1237,6 +1205,7 @@ class Board(BoardChatMixin):
                             "task": self._view(task), "position": pos,
                             "blockers": blk_views, "conflicts": conflicts, "blast": blast,
                             "deadlockBroken": broken,
+                            **({"notices": notices} if (notices := self.active_notices(project=project)) else {}),
                             "message": f"同文件有冲突，已排在第 {pos} 位等待自动交接"}
             if locked:
                 who = "、".join(f"#{c['task']} {c['agent']}" for c in locked[:3])
@@ -1290,13 +1259,123 @@ class Board(BoardChatMixin):
             return {"ok": True, "decision": "forced" if (force and level == "block") else "claimed",
                     "agent": agent, "level": level, "conflicts": conflicts, "blast": blast,
                     "task": self._view(task),
+                    **({"notices": notices} if (notices := self.active_notices(project=project)) else {}),
                     "message": ("已登记，赶在别人之前把 scope 亮出来" if level in ("none", "info")
                                 else "已登记，但和板上其它任务有交叉，先看一眼 conflicts")}
 
+    _CONSOLE_ACTORS = frozenset({"operator", "gateway-operator", "console", "cockpit", "board-console", "agent"})
+    _HARNESS_ALIASES = {
+        "claude": "claude-code", "claudecode": "claude-code",
+        "gemini": "gemini-cli", "geminicli": "gemini-cli",
+        "agy-cli": "agy", "agycli": "agy", "antigravity-cli": "agy", "antigravitycli": "agy",
+        "chatgpt": "codex", "openai": "codex", "codexchatgpt": "codex",
+        "devincli": "devin", "deepseek": "deepseek-harness",
+        "mimo": "mimo-harness", "intellij": "idea", "intellijidea": "idea",
+        "githubcopilot": "copilot-cli", "copilot": "copilot-cli",
+    }
+
+    def _resolve_takeover_target(
+        self,
+        harness: str,
+        model: str,
+        agent: str,
+        owner: str,
+        client: dict | None,
+        exec_mode: str = "",
+    ) -> dict:
+        raw_h = str(harness or "").strip()
+        mode = str(exec_mode or "").strip().lower()
+        if mode and mode not in ("none", "handoff", "exec", "dry-run"):
+            return {"ok": False, "error": f"不支持的接管执行模式：{mode}（可选 none / handoff / exec / dry-run）"}
+        if mode == "none":
+            mode = ""
+
+        eff_client = dict(client or {})
+        inferred_h = raw_h or str(eff_client.get("harness") or "").strip()
+        spec = None
+        resolved_h = ""
+
+        if inferred_h:
+            key = inferred_h.lower()
+            compact = re.sub(r"[^a-z0-9]+", "", key)
+            cand = self._HARNESS_ALIASES.get(key) or self._HARNESS_ALIASES.get(compact) or key
+            items = []
+            try:
+                if getattr(self, "runner", None) is not None:
+                    raw_res = self.runner.list_harnesses(force_probe=False)
+                    if isinstance(raw_res, dict):
+                        items = raw_res.get("items") or []
+                    elif isinstance(raw_res, list):
+                        items = raw_res
+            except Exception:
+                items = []
+            by_id = {str(x.get("id") or "").strip().lower(): x for x in items if isinstance(x, dict) and x.get("id")}
+            spec = by_id.get(cand) or by_id.get(key)
+            if spec is not None:
+                resolved_h = str(spec.get("id") or cand)
+            elif raw_h:
+                return {"ok": False, "error": f"未知客户端 Harness：{raw_h}，请从 Harness 中心支持的客户端中选择"}
+            else:
+                resolved_h = cand
+
+        if mode and not resolved_h:
+            return {"ok": False, "error": f"指定 execMode={mode} 时必须提供目标客户端 harness"}
+
+        if mode == "exec" and spec is not None:
+            label = str(spec.get("label") or resolved_h)
+            if not spec.get("supportsExec"):
+                return {"ok": False, "error": f"客户端 {label} ({resolved_h}) 不支持异步 CLI 执行（exec），请改用对话交接或 handoff 模式"}
+            if spec.get("available") is False:
+                return {"ok": False, "error": f"客户端 {label} ({resolved_h}) 未检测到本机可用 CLI，请先在 Harness 中心安装或改用其他客户端"}
+
+        eff_model = str(model or "").strip()[:80]
+        if resolved_h:
+            eff_client["harness"] = resolved_h
+            if spec is not None:
+                eff_client["label"] = str(spec.get("label") or eff_client.get("label") or resolved_h)[:80]
+                if not eff_model:
+                    eff_model = str(eff_client.get("model") or spec.get("effectiveModel") or spec.get("defaultModel") or "").strip()[:80]
+            elif not eff_client.get("label"):
+                eff_client["label"] = resolved_h[:80]
+            if eff_model:
+                eff_client["model"] = eff_model
+        elif eff_model:
+            eff_client["model"] = eff_model
+
+        raw_agent = (agent or "").strip()[:40]
+        if resolved_h and (not raw_agent or raw_agent.lower() in self._CONSOLE_ACTORS):
+            picked = ""
+            target_fam = client_family(resolved_h)
+            for name, rec in (self.state.get("agents") or {}).items():
+                if not name or name == owner or name.lower() in self._CONSOLE_ACTORS:
+                    continue
+                if client_family(rec.get("harness"), actor=name) == target_fam:
+                    picked = name
+                    break
+            if not picked:
+                picked = resolved_h if resolved_h != owner else f"{resolved_h}-takeover"
+            eff_agent = picked[:40]
+        else:
+            eff_agent = raw_agent or "agent"
+
+        return {
+            "ok": True,
+            "agent": eff_agent,
+            "harness": resolved_h,
+            "model": eff_model,
+            "client": eff_client,
+            "execMode": mode,
+            "spec": spec,
+        }
+
     def take(self, task_id, agent: str, ttl_min=None, note: str = "",
              force: bool = False, wait: bool = False, priority=None,
-             client=None, pid=None, host: str = "") -> dict:
-        """接管无主/掉线任务：换 agent 用同一 scope/title/验收标准续干。
+             client=None, pid=None, host: str = "",
+             harness: str = "", model: str = "", effort: str = "",
+             permission_mode: str = "default", exec_mode: str = "",
+             instruction: str = "", cwd: str = "", isolation: str = "",
+             is_local: bool = False, open_client: bool = False) -> dict:
+        """接管无主/掉线任务：换 agent/客户端 Harness 用同一 scope/title/验收标准续干。
 
         客户端（如 codex）额度耗尽或会话被杀时，旧任务还挂在板上——它的 scope、
         验收标准和留言本身就是最好的交接上下文，不该让别人从零再 start 一条。
@@ -1308,10 +1387,11 @@ class Board(BoardChatMixin):
           * 仍在租约内且有心跳的 active/waiting 不抢：协商走 say，
             急活用 boardq lock --preempt。
 
-        接管本身复用 claim/acquire 的冲突检查与排队：scope 早被别人接走时会
-        照常 block/queued，不会因为是「接管」就跳过保护。
+        支持显式指定目标客户端 `harness`（及 `model` / `exec_mode` 等）：
+          * 自动将 `client.harness` / `active_harness` / `client.model` 规范写入新任务，
+            避免接管后退化为「未知客户端 / gateway-operator」；
+          * `exec_mode` 为 `exec` / `handoff` / `dry-run` 时在接管成功后自动派发至目标 Harness/CLI。
         """
-        agent = (agent or "agent").strip()[:40] or "agent"
         now = _now()
         with self.lock:
             if self._reap_locked():
@@ -1321,6 +1401,17 @@ class Board(BoardChatMixin):
                 return {"ok": False, "error": f"任务 {task_id} 不存在"}
             status = t.get("status")
             owner = t.get("agent") or ""
+            resolved = self._resolve_takeover_target(
+                harness=harness, model=model, agent=agent,
+                owner=owner, client=client, exec_mode=exec_mode,
+            )
+            if not resolved.get("ok"):
+                return resolved
+            agent = resolved["agent"]
+            target_harness = resolved["harness"]
+            target_model = resolved["model"]
+            eff_client = resolved["client"]
+            eff_exec_mode = resolved["execMode"]
             # 先快照原任务参数，再做 force 撤销（撤销会往 note 追加接管说明，
             # 那是给原主看的，不该带进新任务）
             src = {k: t.get(k) for k in ("title", "scope", "intent", "kind", "mode",
@@ -1354,7 +1445,7 @@ class Board(BoardChatMixin):
                     t, "board",
                     f"任务 #{t['id']} 心跳超时 {stale_min}′，已由 {agent} 接管；"
                     "若你还在做，请重新 boardq start 并在 note 里说明分工")
-                self._save(event_type="takeover_revoke", task_id=t["id"], actor=agent, payload={"previousOwner": owner, "staleMin": stale_min})
+                self._save(event_type="takeover_revoke", task_id=t["id"], actor=agent, payload={"previousOwner": owner, "staleMin": stale_min, "targetHarness": target_harness})
                 self.log(f"take-revoke#{t['id']} agent={owner} staleMin={stale_min}")
             elif status == "done":
                 return {"ok": False, "error": f"任务 #{task_id} 已完成；"
@@ -1366,7 +1457,7 @@ class Board(BoardChatMixin):
                                priority=prio, ttl_min=ttl_min, kind=src["kind"],
                                note=note_txt, lane=src["lane"],
                                worktree=src["worktree"], pid=pid, host=host,
-                               client=client, project=src.get("project") or self.default_project)
+                               client=eff_client, project=src.get("project") or self.default_project)
         else:
             res = self.claim(agent=agent, title=src["title"], scope=src["scope"],
                              intent=src["intent"] or "edit",
@@ -1374,7 +1465,7 @@ class Board(BoardChatMixin):
                              ttl_min=ttl_min if ttl_min is not None else src["ttl"],
                              lane=src["lane"], worktree=src["worktree"],
                              note=note_txt, acceptance=src["acceptance"],
-                             force=force, client=client, priority=prio,
+                             force=force, client=eff_client, priority=prio,
                              pid=pid, host=host, wait=wait,
                              project=src.get("project") or self.default_project)
         if not res.get("ok") or not (res.get("task") or {}).get("id"):
@@ -1385,6 +1476,20 @@ class Board(BoardChatMixin):
             old_t = self._find(task_id)
             if new_t and old_t and new_t["id"] != old_t["id"]:
                 new_t["continued_from"] = old_t["id"]
+                if target_harness:
+                    new_t["active_harness"] = target_harness
+                    new_t["client"] = dict(eff_client)
+                    rec = self.state["agents"].setdefault(agent, {
+                        "name": agent, "keys": [], "harness": target_harness,
+                        "label": eff_client.get("label", ""), "model": target_model,
+                        "confidence": "", "first_seen": now, "last_seen": now, "tasks": 0, "done": 0,
+                    })
+                    rec["harness"] = target_harness
+                    if eff_client.get("label"):
+                        rec["label"] = eff_client["label"]
+                    if target_model:
+                        rec["model"] = target_model
+                    rec["last_seen"] = now
                 # 旧任务的留言是掉线前最后的进展记录，整段带进新任务
                 for m in (old_t.get("messages") or [])[-KEEP_MSG:]:
                     mid = self.state["next_msg"]
@@ -1392,21 +1497,55 @@ class Board(BoardChatMixin):
                     new_t["messages"] = (new_t.get("messages") or [])[-KEEP_MSG:] + [
                         {"id": mid, "from": str(m.get("from") or "?")[:40],
                          "text": str(m.get("text") or "")[:500],
-                         "at": float(m.get("at") or now)}]
+                         "at": _epoch_seconds(m.get("ts") or m.get("at"), now)}]
+                harness_tag = f"（目标客户端 {target_harness}" + (f" · {target_model}" if target_model else "") + "）" if target_harness else ""
                 self._say_locked(new_t, "board",
                                  f"本任务接管自 #{old_t['id']}（原主 {owner}，"
-                                 f"原状态 {status}），上方留言为原任务上下文")
+                                 f"原状态 {status}）{harness_tag}，上方留言为原任务上下文")
                 if old_t.get("status") in ("expired", "abandoned", "revoked"):
                     self._say_locked(old_t, "board",
-                                     f"已由 {agent} 接管 → #{new_id}，原主回归可看该任务")
-                self._save(event_type="takeover", task_id=new_id, actor=agent, payload={"continuedFrom": old_t["id"], "previousOwner": owner})
-                self.log(f"take#{new_id} from={old_t['id']} agent={agent} status={status}")
+                                     f"已由 {agent}{harness_tag} 接管 → #{new_id}，原主回归可看该任务")
+                self._save(event_type="takeover", task_id=new_id, actor=agent, payload={
+                    "continuedFrom": old_t["id"],
+                    "previousOwner": owner,
+                    "targetHarness": target_harness,
+                    "targetModel": target_model,
+                    "execMode": eff_exec_mode,
+                })
+                self.log(f"take#{new_id} from={old_t['id']} agent={agent} harness={target_harness or '-'} status={status}")
                 self._emit("take", agent=agent, task_id=new_id, outcome="ok",
                            reason=f"接管 #{old_t['id']}")
+                res["task"] = self._view(new_t)
         res["continuedFrom"] = int(task_id)
         res["previousOwner"] = owner
+        res["targetHarness"] = target_harness
+        res["targetModel"] = target_model
         res["message"] = f"已接管 #{task_id}（原主 {owner}）→ 新任务 #{new_id}：" \
                          + (res.get("message") or "")
+        if target_harness and eff_exec_mode in ("exec", "handoff", "dry-run"):
+            dispatch_res = self.switch_harness(
+                new_id,
+                target_harness,
+                actor=agent,
+                model=target_model,
+                exec_mode=eff_exec_mode,
+                permission_mode=str(permission_mode or "default"),
+                effort=str(effort or ""),
+                instruction=(instruction or note_txt or ""),
+                cwd=(cwd or src.get("worktree") or ""),
+                isolation=(isolation or ("auto" if eff_exec_mode == "exec" else "shared")),
+                cancel_running=False,
+                is_local=is_local,
+                open_client=open_client,
+            )
+            res["dispatch"] = dispatch_res
+            if dispatch_res.get("run"):
+                res["run"] = dispatch_res.get("run")
+            if not dispatch_res.get("ok"):
+                res["dispatchError"] = dispatch_res.get("error") or "目标客户端派发失败"
+                res["message"] += f"（接管已登记，但派发 {target_harness} 失败：{res['dispatchError']}）"
+            else:
+                res["message"] += f"（已派发 {target_harness} [{eff_exec_mode}]）"
         return res
 
     # ---------------------------------------------------------- 生命周期 ----
@@ -1469,6 +1608,9 @@ class Board(BoardChatMixin):
             return {"ok": True, "task": self._view(t), "granted": granted,
                     "message": f"任务 #{t['id']} 已 {result}"
                                + (f"；锁已交给 #{granted[0]}" if granted else "")}
+
+    def complete_by_deploy(self, round_id: int, participants: list[dict]) -> int:
+        return auto_heal.complete_by_deploy(self, round_id, participants)
 
     def close_all(self, agent: str, note: str = "", result: str = "abandoned") -> dict:
         result = result if result in ("done", "abandoned") else "abandoned"
@@ -1624,14 +1766,30 @@ class Board(BoardChatMixin):
                             "paths": [p for p, _k in hits][:4]})
         return out
 
-    def board(self) -> dict:
+    def active_notices(self, project: str = "") -> list[dict]:
+        try:
+            from . import notices_store
+            return notices_store.list_active_notices(self.storage, project=project)
+        except Exception:
+            return []
+
+    def board(self, project: str = "") -> dict:
+        project_key = str(project or "")
+
+        def visible(t: dict) -> bool:
+            return not project_key or str(t.get("project") or self.default_project) == project_key
+
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             now = _now()
-            active = [t for t in self.state["tasks"] if t.get("status") == "active"]
+            active = [t for t in self.state["tasks"]
+                      if t.get("status") == "active" and visible(t)]
             waiting = self._queue_sort([t for t in self.state["tasks"]
-                                        if t.get("status") == "waiting"])
-            recent = [t for t in self.state["tasks"] if t.get("status") != "active"][-12:]
+                                        if t.get("status") == "waiting" and visible(t)])
+            recent = [t for t in self.state["tasks"]
+                      if t.get("status") != "active" and visible(t)][-12:]
+            visible_ids = {t["id"] for t in active + waiting}
             heat: dict[str, list[str]] = {}
             for t in active:
                 for m in t.get("modules") or []:
@@ -1644,7 +1802,8 @@ class Board(BoardChatMixin):
                 if t.get("mode") == "exclusive":
                     continue
                 sup = [h["id"] for h in self._exclusive_holders_locked(t.get("scope") or [],
-                                                                      exclude=t["id"])]
+                                                                      exclude=t["id"])
+                       if h["id"] in visible_ids]
                 if sup:
                     views[t["id"]]["suppressedBy"] = sup
             queue = []
@@ -1654,7 +1813,8 @@ class Board(BoardChatMixin):
                 v["blockers"] = [{"id": h["id"], "agent": h.get("agent"),
                                   "remainingMin": _mins(float(h.get("expires_at") or 0) - now)}
                                  for h in self._exclusive_holders_locked(t.get("scope") or [],
-                                                                         exclude=t["id"])]
+                                                                         exclude=t["id"])
+                                 if h["id"] in visible_ids]
                 queue.append(v)
             return {
                 "ok": True, "asOf": _iso(now),
@@ -1669,6 +1829,7 @@ class Board(BoardChatMixin):
                 "recent": [self._view(t, now) for t in recent],
                 "conflicts": self._pairwise_conflicts(active, waiting),
                 "heat": heat,
+                "notices": self.active_notices(project=project_key),
             }
 
     def cockpit(self) -> dict:
@@ -1992,14 +2153,14 @@ class Board(BoardChatMixin):
     def open_ide_client(self, **kwargs) -> dict:
         return self.runner.open_ide_client(**kwargs)
 
-    def query_runs(self, *, task_id=None, harness: str = "", status: str = "", page: int = 1, page_size: int = 20) -> dict:
+    def query_runs(self, *, task_id=None, harness: str = "", status: str = "", project: str = "", page: int = 1, page_size: int = 20) -> dict:
         tid = None
         if task_id not in (None, ""):
             try:
                 tid = int(task_id)
             except (TypeError, ValueError):
                 tid = -1
-        return self.storage.query_runs(task_id=tid, harness=harness, status=status, page=page, page_size=page_size)
+        return self.storage.query_runs(task_id=tid, harness=harness, status=status, project=project, page=page, page_size=page_size)
 
     def cancel_run(self, run_id, actor: str = "") -> dict:
         return self.runner.cancel_run(run_id, actor=actor)
@@ -2010,9 +2171,9 @@ class Board(BoardChatMixin):
     def recent_events(self, limit: int = 50) -> dict:
         return {"ok": True, "revision": self.revision, "items": self.storage.recent_events(limit=limit)}
 
-    def query_events(self, *, event_type: str = "", task_id=None, actor: str = "", q: str = "", page: int = 1, page_size: int = 50) -> dict:
+    def query_events(self, *, event_type: str = "", task_id=None, actor: str = "", q: str = "", project: str = "", page: int = 1, page_size: int = 50) -> dict:
         tid = int(task_id) if str(task_id or "").isdigit() else None
-        res = self.storage.query_events(event_type=event_type, task_id=tid, actor=actor, q=q, page=page, page_size=page_size)
+        res = self.storage.query_events(event_type=event_type, task_id=tid, actor=actor, q=q, project=project, page=page, page_size=page_size)
         res["revision"] = self.revision
         return res
 
@@ -2054,9 +2215,10 @@ class Board(BoardChatMixin):
                 "waiting": len(waiting),
                 "conflicts": len(self._pairwise_conflicts(active, waiting)),
                 "stale": sum(1 for t in active
-                             if now - float(t.get("beat_at") or now) > STALE_AFTER)}
+                             if now - float(t.get("beat_at") or now) > STALE_AFTER),
+                "notices": self.active_notices()}
 
-    def brief(self) -> dict:
+    def brief(self, project: str = "") -> dict:
         """一眼看板（ps 口径）：一行一个任务，**不带 scope 明细**。
 
         为什么单独一个视图：`board()` 面向页面（要路径、留言、模块热度），任务多时
@@ -2064,13 +2226,20 @@ class Board(BoardChatMixin):
         这个口径 ~60 字符/任务，20 个任务也才 1–2KB，慢网/超时场景用它。
         纯读：`_reap_locked` 只改内存态，不落盘（不在只读视图里写别人的状态）。
         """
+        project_key = str(project or "")
+
+        def visible(t: dict) -> bool:
+            return not project_key or str(t.get("project") or self.default_project) == project_key
+
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             now = _now()
-            active = sorted([t for t in self.state["tasks"] if t.get("status") == "active"],
+            active = sorted([t for t in self.state["tasks"]
+                             if t.get("status") == "active" and visible(t)],
                             key=lambda t: t["id"])
             waiting = self._queue_sort([t for t in self.state["tasks"]
-                                        if t.get("status") == "waiting"])
+                                        if t.get("status") == "waiting" and visible(t)])
 
             def row(t):
                 return {"id": t["id"], "agent": t.get("agent") or "",
@@ -2078,6 +2247,7 @@ class Board(BoardChatMixin):
                         "kind": t.get("kind") or "dev",
                         "mode": t.get("mode") or "advisory",
                         "priority": int(t.get("priority") or DEFAULT_PRIORITY),
+                        "project": str(t.get("project") or self.default_project),
                         "remainingMin": _mins(float(t.get("expires_at") or 0) - now),
                         "stale": now - float(t.get("beat_at") or now) > STALE_AFTER,
                         "msgs": len(t.get("messages") or [])}
@@ -2092,17 +2262,25 @@ class Board(BoardChatMixin):
                            "conflicts": len(self._pairwise_conflicts(active, waiting))},
                 "tasks": rows,
                 "queue": [dict(row(t), position=self._queue_pos_locked(t)) for t in waiting],
+                "notices": self.active_notices(project=project_key),
             }
 
-    def locks(self) -> dict:
+    def locks(self, project: str = "") -> dict:
         """独占锁与排队全景：谁持有、等多久、后面排了谁。"""
+        project_key = str(project or "")
+
+        def visible(t: dict) -> bool:
+            return not project_key or str(t.get("project") or self.default_project) == project_key
+
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             now = _now()
             holders = [t for t in self.state["tasks"]
-                       if t.get("status") == "active" and t.get("mode") == "exclusive"]
+                       if t.get("status") == "active" and t.get("mode") == "exclusive" and visible(t)]
             waiting = self._queue_sort([t for t in self.state["tasks"]
-                                        if t.get("status") == "waiting"])
+                                        if t.get("status") == "waiting" and visible(t)])
+            visible_ids = {t["id"] for t in holders + waiting}
             return {
                 "ok": True, "asOf": _iso(now),
                 "locks": [{"id": t["id"], "agent": t.get("agent"), "title": t.get("title"),
@@ -2119,13 +2297,15 @@ class Board(BoardChatMixin):
                                          "remainingMin": _mins(
                                              float(h.get("expires_at") or 0) - now)}
                                         for h in self._exclusive_holders_locked(
-                                            t.get("scope") or [], exclude=t["id"])]}
+                                            t.get("scope") or [], exclude=t["id"])
+                                        if h["id"] in visible_ids]}
                           for t in waiting],
             }
 
     def summary(self) -> dict:
         with self.lock:
-            self._reap_locked()
+            if self._reap_locked():
+                self._save(event_type="reap", actor="board", payload={"autoHealed": True})
             return {"ok": True, "asOf": _iso(_now()), **self.summary_locked()}
 
     def metrics(self, limit: int = 300) -> dict:
@@ -2152,16 +2332,12 @@ def get_board() -> Board:
         if _BOARD is None:
             _BOARD = Board(
                 default_project=(
-                    os.environ.get("ALLHARNESS_DEFAULT_PROJECT")
-                    or os.environ.get("MESHBATON_DEFAULT_PROJECT")
-                    or os.environ.get("SCOPEBATON_DEFAULT_PROJECT")
+                    os.environ.get("ALLHARNESS_DEFAULT_PROJECT") or os.environ.get("SCOPEBATON_DEFAULT_PROJECT")
                     or os.environ.get("FLOWOPS_DEFAULT_PROJECT")
                     or ""
                 ),
                 gateway_url=(
-                    os.environ.get("ALLHARNESS_URL")
-                    or os.environ.get("MESHBATON_URL")
-                    or os.environ.get("SCOPEBATON_URL")
+                    os.environ.get("ALLHARNESS_URL") or os.environ.get("SCOPEBATON_URL")
                     or os.environ.get("FLOWOPS_MAINT_URL")
                     or "http://127.0.0.1:8787"
                 ).rstrip("/"),

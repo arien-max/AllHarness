@@ -6,10 +6,8 @@ from pathlib import Path
 import platform
 import queue
 import re
-import shutil
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -146,7 +144,7 @@ HARNESS_CAPABILITIES = {
             _perm("acceptEdits", "自动批准文件编辑 (--permission-mode acceptEdits)", "Accept file edits (--permission-mode acceptEdits)", "--permission-mode acceptEdits", "normal"),
             _perm("dontAsk", "免询问（仅放行已授权工具）(--permission-mode dontAsk)", "Don't ask (pre-allowed only) (--permission-mode dontAsk)", "--permission-mode dontAsk", "normal"),
             _perm("auto", "自动模式分类器 (--permission-mode auto)", "Auto classifier (--permission-mode auto)", "--permission-mode auto", "elevated"),
-            _perm("bypassPermissions", "跳过全部权限检查 (--permission-mode bypassPermissions)", "Bypass all permissions (--permission-mode bypassPermissions)", "--permission-mode bypassPermissions", "danger"),
+            _perm("bypassPermissions", "跳过全部权限检查 (--dangerously-skip-permissions)", "Bypass all permissions (--dangerously-skip-permissions)", "--dangerously-skip-permissions --permission-mode bypassPermissions", "danger"),
         ],
     },
     "opencode": {
@@ -235,9 +233,9 @@ HARNESS_CAPABILITIES = {
         "effortHintZh": "DeepSeek Harness (dsh) 通过 ~/.dsh/profiles 与预设切换模型与能力档位；对话默认走 ACP 常驻会话",
         "effortHintEn": "DeepSeek Harness (dsh) uses ~/.dsh/profiles; interactive chat runs over persistent ACP.",
         "permissions": [
-            _perm("default", "默认（ACP 逐条审批 / 沿用 profile 配置）", "Default (ACP approval / profile config)", "", "safe"),
-            _perm("plan", "只读规划模式", "Read-only plan mode", "", "safe"),
-            _perm("auto", "自动批准工具执行", "Auto-approve tool execution", "", "elevated"),
+            _perm("default", "默认（exec 显式收敛到 workspace-write；ACP 沿用会话/profile）", "Default (exec pinned to workspace-write; ACP uses session/profile)", "workspace-write", "safe"),
+            _perm("plan", "只读规划（exec: DSH_PERMISSION_MODE=read-only）", "Read-only plan (exec: DSH_PERMISSION_MODE=read-only)", "read-only", "safe"),
+            _perm("auto", "工作区写入（exec: DSH_PERMISSION_MODE=workspace-write）", "Workspace write (exec: DSH_PERMISSION_MODE=workspace-write)", "workspace-write", "normal"),
         ],
     },
     "zcode": {
@@ -435,7 +433,6 @@ def _search_dirs():
     scoop_dir = os.environ.get("SCOOP", "")
     nvm_symlink = os.environ.get("NVM_SYMLINK", "")
     nvm_home = os.environ.get("NVM_HOME", "")
-    nvm_dir = os.environ.get("NVM_DIR", "")
     fnm_multishell = os.environ.get("FNM_MULTISHELL_PATH", "")
 
     yield from (
@@ -452,7 +449,6 @@ def _search_dirs():
         str(Path(scoop_dir) / "shims") if scoop_dir else "",
         nvm_symlink,
         nvm_home,
-        str(Path(nvm_dir) / "versions" / "node") if nvm_dir else "",
         fnm_multishell,
         "~/.local/bin",
         "~/.npm-global/bin",
@@ -463,11 +459,9 @@ def _search_dirs():
         "~/.yarn/bin",
         "~/.cargo/bin",
         "~/.bun/bin",
-        "~/.deno/bin",
         "~/scoop/shims",
         "~/.nix-profile/bin",
         "/opt/homebrew/bin",
-        "/home/linuxbrew/.linuxbrew/bin",
         "/usr/local/bin",
     )
 
@@ -915,20 +909,11 @@ def _vscode_state_models(db_paths):
     return rows
 
 
-def _platform_data_home(home: Path | None = None) -> Path:
-    base_home = home or Path.home()
-    if os.name == "nt":
-        return Path(os.environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
-    if sys.platform == "darwin":
-        return base_home / "Library" / "Application Support"
-    return Path(os.environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
-
-
 def probe_ide_models(harness, spec=None, identity_mod=None):
     """Discover real local models for IDE and API harnesses without starting a task."""
     spec = spec or {}
     home = Path.home()
-    appdata = _platform_data_home(home)
+    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
     rows = []
     source = "ide"
     detected = ""
@@ -1072,7 +1057,7 @@ def _fetch_json_with_fallback(urls: list[str], timeout: float = 5.0) -> dict | N
 
 
 def detect_local_proxy() -> str:
-    """Detect active local HTTP/HTTPS proxy from env, OS system settings, or common ports."""
+    """Detect active local HTTP/HTTPS proxy from env, Windows system settings, or common ports."""
     for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         v = str(os.environ.get(k) or "").strip()
         if v:
@@ -1093,35 +1078,6 @@ def detect_local_proxy() -> str:
                     return raw if "://" in raw else f"http://{raw}"
         except OSError:
             pass
-    elif sys.platform == "darwin":
-        try:
-            res = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=2)
-            if res.returncode == 0 and res.stdout:
-                vals = {}
-                for line in res.stdout.splitlines():
-                    if ":" in line:
-                        k, v = line.split(":", 1)
-                        vals[k.strip()] = v.strip()
-                if vals.get("HTTPSEnable") == "1" and vals.get("HTTPSProxy") and vals.get("HTTPSPort"):
-                    return f"http://{vals['HTTPSProxy']}:{vals['HTTPSPort']}"
-                if vals.get("HTTPEnable") == "1" and vals.get("HTTPProxy") and vals.get("HTTPPort"):
-                    return f"http://{vals['HTTPProxy']}:{vals['HTTPPort']}"
-        except (OSError, subprocess.SubprocessError):
-            pass
-    else:
-        gsettings = shutil.which("gsettings")
-        if gsettings:
-            try:
-                mode = subprocess.run([gsettings, "get", "org.gnome.system.proxy", "mode"], capture_output=True, text=True, timeout=2)
-                if mode.returncode == 0 and "manual" in (mode.stdout or ""):
-                    host_r = subprocess.run([gsettings, "get", "org.gnome.system.proxy.http", "host"], capture_output=True, text=True, timeout=2)
-                    port_r = subprocess.run([gsettings, "get", "org.gnome.system.proxy.http", "port"], capture_output=True, text=True, timeout=2)
-                    h = (host_r.stdout or "").strip().strip("'\"")
-                    p = (port_r.stdout or "").strip()
-                    if h and p.isdigit() and int(p) > 0:
-                        return f"http://{h}:{p}"
-            except (OSError, subprocess.SubprocessError):
-                pass
     import socket
     for port in (7890, 7897, 10808, 10809, 1080, 1081, 8080, 8888, 33210):
         try:

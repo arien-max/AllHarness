@@ -1,0 +1,80 @@
+/* 多Agent协作 · 引用上下文双Tab、输入方块、不可变快照弹窗与评审结论卡 */
+.mas-insp-tabs{position:sticky;top:0;z-index:4;display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--surface);backdrop-filter:blur(12px)}
+.mas-insp-tab{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:6px 8px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--ink-2);font:600 12px/1.2 var(--sans);cursor:pointer;transition:background .14s,color .14s,border-color .14s;white-space:nowrap}
+.mas-insp-tab:hover{color:var(--ink);background:var(--surface-2)}
+.mas-insp-tab.is-active{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 36%,var(--line));color:var(--accent)}
+.mas-ctx-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:var(--accent);color:var(--cta-ink,#fff);font:700 10px/1 var(--mono)}
+.mas-ctx-tab-badge[hidden]{display:none}
+.mas-insp-approval-pin{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-bottom:1px solid color-mix(in srgb,var(--warn) 36%,var(--line));background:var(--warn-soft);color:var(--ink);font-size:11.5px}
+.mas-insp-approval-pin[hidden]{display:none}
+.mas-insp-pane{min-width:0}
+.mas-insp-pane[hidden]{display:none!important}
+
+/* ── 右侧「引用上下文」紧凑选择器 (适配 296px 与 1366×768) ── */
+.mas-ctx-picker{display:flex;flex-direction:column;gap:8px;padding:10px;min-width:0}
+.mas-ctx-bar{display:flex;align-items:center;gap:5px;min-width:0}
+.mas-ctx-seg{display:inline-grid;grid-template-columns:1fr 1fr;gap:2px;padding:2px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line);flex:1;min-width:0}
+.mas-ctx-seg-btn{border:0;border-radius:7px;padding:5px 6px;background:transparent;color:var(--ink-2);font:600 11.5px/1.1 var(--sans);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mas-ctx-seg-btn.is-active{background:var(--surface);color:var(--accent);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.mas-ctx-tool-btn{width:28px;height:28px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--ink-2);display:inline-grid;place-items:center;cursor:pointer;flex:0 0 auto}
+.mas-ctx-tool-btn:hover,.mas-ctx-tool-btn.is-active{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.mas-ctx-tool-btn svg{width:13.5px;height:13.5px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.mas-ctx-search-row{display:flex;align-items:center;gap:5px;width:100%}
+.mas-ctx-search-row input{flex:1;min-width:0;height:28px;padding:0 9px;border:1px solid var(--accent);border-radius:8px;background:var(--field-bg,var(--surface));color:var(--ink);font:12px/1 var(--sans)}
+.mas-ctx-filter-box{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);font-size:11.5px}
+.mas-ctx-filter-chips{display:flex;flex-wrap:wrap;gap:4px}
+.mas-ctx-chip{padding:3px 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-2);font:600 10.5px/1.2 var(--sans);cursor:pointer}
+.mas-ctx-chip.is-active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.mas-ctx-proj-toggle{display:flex;align-items:center;gap:6px;color:var(--ink-2);font-size:11px;cursor:pointer}
+.mas-ctx-list{display:flex;flex-direction:column;gap:7px;min-width:0}
+.mas-ctx-card{display:flex;flex-direction:column;gap:5px;padding:9px 10px;border:1px solid var(--line);border-radius:12px;background:var(--glass-card-bg,var(--surface-2));transition:border-color .14s}
+.mas-ctx-card:hover{border-color:var(--line-strong)}
+.mas-ctx-card.is-attached{border-color:var(--accent);background:color-mix(in srgb,var(--accent-soft) 60%,var(--surface))}
+.mas-ctx-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--dim)}
+.mas-ctx-card-title{font:650 12px/1.35 var(--sans);color:var(--ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.mas-ctx-card-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--dim);min-width:0}
+.mas-ctx-card-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mas-ctx-card-acts{display:flex;align-items:center;justify-content:flex-end;gap:5px;margin-top:2px}
+.mas-ctx-pill{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--ink-2);font:600 10px/1.3 var(--mono)}
+.mas-ctx-pill.ok{background:var(--ok-soft);color:var(--ok)}
+.mas-ctx-pill.warn{background:var(--warn-soft);color:var(--warn)}
+.mas-ctx-pager{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:4px;font-size:11px;color:var(--dim)}
+
+/* ── 输入区引用方块栏与精简评审动作条 ── */
+.mas-attach-bar{display:flex;flex-direction:column;gap:6px;padding:6px 2px 8px;border-bottom:1px solid var(--line)}
+.mas-attach-bar[hidden]{display:none!important}
+.mas-attach-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--ink-2)}
+.mas-attach-budget{font:600 11px/1.3 var(--mono);color:var(--ink-2)}
+.mas-attach-budget.is-warn{color:var(--warn)}
+.mas-attach-list{display:flex;flex-direction:column;gap:5px;max-height:190px;overflow:auto}
+.mas-attach-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:2px}
+.mas-quick-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mas-mode-check{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dim);cursor:pointer;user-select:none}
+.mas-ctx-inline-preview{padding:8px 10px;border-top:1px solid var(--line);background:var(--surface-2);font-size:11.5px;line-height:1.5;max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.mas-ctx-inline-note{font-size:10.5px;color:var(--dim);margin-bottom:4px}
+
+/* ── 消息流中的「已引用上下文方块」与快照弹窗 ── */
+.mas-sent-ctx{margin-bottom:8px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--accent-soft) 55%,var(--surface-2));cursor:pointer;transition:border-color .14s}
+.mas-sent-ctx:hover{border-color:var(--accent)}
+.mas-user .mas-sent-ctx{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);color:#FAF8FF}
+.mas-sent-ctx-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:700}
+.mas-sent-ctx-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.mas-sent-ctx-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--ink);font-size:10.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mas-user .mas-sent-ctx-pill{background:rgba(15,23,42,.28);border-color:rgba(255,255,255,.22);color:#F5F3FF}
+.mas-sent-ctx-cov{margin-top:5px;font-size:10.5px;opacity:.9}
+.mas-snap-banner{padding:7px 10px;border-radius:9px;margin-bottom:8px;font-size:11.5px;border:1px solid color-mix(in srgb,var(--warn) 38%,var(--line));background:var(--warn-soft);color:var(--ink)}
+.mas-snap-foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
+
+/* ── 结构化多专家评审结论卡片 ── */
+.mas-review-cov{padding:7px 9px;border-radius:9px;margin-bottom:8px;background:var(--surface);border:1px solid var(--line);font-size:11px;line-height:1.45;color:var(--ink-2)}
+.mas-review-cov.is-warn{border-color:color-mix(in srgb,var(--warn) 40%,var(--line));background:color-mix(in srgb,var(--warn-soft) 55%,var(--surface))}
+.mas-review-cov div+div{margin-top:3px}
+.mas-review-details{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
+.mas-review-details summary{cursor:pointer;font-size:11.5px;font-weight:650;color:var(--ink-2)}
+.mas-finding-blk{color:var(--danger);font-weight:700}
+.mas-finding-adv{color:var(--accent);font-weight:700}
+.mas-review-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.mas-review-actions .btn{border-radius:999px;padding:4px 9px;font-size:11px}
+.mas-wb-form{display:grid;gap:10px}
+.mas-wb-targets{display:flex;flex-direction:column;gap:5px}
+.mas-wb-target{display:flex;align-items:center;gap:7px;padding:6px 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:12px;cursor:pointer}

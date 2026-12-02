@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "all-harness"
-version = "0.2.0"
-description = "AllHarness (All-Harness) — Zero-dependency universal control plane for 36+ AI coding CLIs & IDEs (file-scope locks, cross-harness AI chat handoff, 3-stage reviews over MCP)"
+version = "0.3.0"
+description = "AllHarness (All-Harness) — Zero-dependency universal control plane for 36+ AI coding CLIs & IDEs (MCP remote dev, multi-agent collaboration rooms, file-scope locks, knowledge wiki & 3-stage reviews)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
@@ -71,4 +71,6 @@ agent_board = [
     "cockpit/manifest.json",
     "brand/favicon.ico",
     "brand/agentboard-mark.png",
+    "brand/allharness-mark.png",
+    "brand/allharness-icon.png",
 ]

@@ -809,9 +809,32 @@ function hdPreserveFocus(box, rewrite) {
   }
 }
 
+function loadCachedHarnesses() {
+  try {
+    var raw = localStorage.getItem('flowops.cockpit.harnesses.v1');
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.items) && parsed.items.length) return parsed;
+  } catch (e) {}
+  return null;
+}
+
+function saveCachedHarnesses(h) {
+  try {
+    if (h && Array.isArray(h.items) && h.items.length) {
+      localStorage.setItem('flowops.cockpit.harnesses.v1', JSON.stringify(h));
+    }
+  } catch (e) {}
+}
+
 function renderHarnessCatalog() {
   var items = (state.harnesses && state.harnesses.items) || [];
   $('nb-harnesses').textContent = items.filter(function(x) { return x.available; }).length;
+  var metaEl = $('harness-probe-meta');
+  if (metaEl) {
+    var probedAt = (state.harnesses && state.harnesses.probedAt) || '';
+    metaEl.textContent = probedAt ? t('harness.cachedAt', { time: probedAt }) : '';
+  }
   var box = $('harness-catalog');
   if (!box) return;
   hdEnsureStyles();

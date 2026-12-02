@@ -1,4 +1,4 @@
-"""First-class Harness Capability Matrix & bounded version probing for ScopeBaton."""
+"""First-class Harness Capability Matrix & bounded version probing for AllHarness."""
 from __future__ import annotations
 
 import os
@@ -179,7 +179,7 @@ MATRIX_SPECS: dict[str, dict[str, Any]] = {
         "existingSessionAttach": {"supported": True, "mechanism": "--session-id <id>"},
         "delegate": {"supported": True, "modes": ["handoff", "exec", "chat"]},
         "cancel": {"supported": True, "mechanism": "process-terminate"},
-        "permissionApproval": {"supported": False, "mechanism": "cli-profile"},
+        "permissionApproval": {"supported": True, "mechanism": "DSH_PERMISSION_MODE sandbox preset", "modes": ["plan", "auto"]},
         "resume": {"supported": True, "crossRestart": True, "nativeSessionPersistence": True},
         "minVerifiedVersion": "",
         "versionArgs": ["--version"],
@@ -307,9 +307,28 @@ def entry_for(
     resolved_path: str = "",
     available: bool = False,
     probe_version: bool = False,
+    acp_registry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     hid = str(harness_id or "").strip().lower()
     spec = MATRIX_SPECS.get(hid)
+    if spec is None and acp_registry:
+        return {
+            "id": hid,
+            "label": label or str(acp_registry.get("name") or hid),
+            "tier": "registry-only",
+            "protocol": "acp-registry",
+            "existingSessionAttach": {"supported": False, "mechanism": "unknown-until-acp-initialize"},
+            "delegate": {"supported": True, "modes": ["handoff", "chat", "acp"]},
+            "cancel": {"supported": True, "mechanism": "acp-session-cancel-or-process-terminate"},
+            "permissionApproval": {"supported": False, "mechanism": "unknown-until-acp-initialize"},
+            "resume": {"supported": False, "crossRestart": False, "nativeSessionPersistence": False},
+            "minVerifiedVersion": "",
+            "detectedVersion": str(acp_registry.get("version") or ""),
+            "meetsMinVersion": None,
+            "available": bool(available),
+            "verificationScope": "acp-registry metadata; local handshake not yet verified",
+            "acpRegistry": dict(acp_registry),
+        }
     if spec is None:
         tier = "discovery-only" if hid in _DISCOVERY_ONLY_IDS or kind == "ide" else "supported"
         return {
@@ -369,7 +388,7 @@ def build_capability_matrix(
             ordered_ids.append(hid)
 
     rows: list[dict[str, Any]] = []
-    tiers = {"firstClass": [], "supported": [], "discoveryOnly": []}
+    tiers = {"firstClass": [], "supported": [], "registryOnly": [], "discoveryOnly": []}
     for hid in ordered_ids:
         item = by_id.get(hid) or {}
         row = entry_for(
@@ -379,12 +398,15 @@ def build_capability_matrix(
             resolved_path=str(item.get("resolvedPath") or ""),
             available=bool(item.get("available")),
             probe_version=probe_versions,
+            acp_registry=item.get("acpRegistry") or None,
         )
         rows.append(row)
         if row["tier"] == "first-class":
             tiers["firstClass"].append(hid)
         elif row["tier"] == "supported":
             tiers["supported"].append(hid)
+        elif row["tier"] == "registry-only":
+            tiers["registryOnly"].append(hid)
         else:
             tiers["discoveryOnly"].append(hid)
 
@@ -399,9 +421,9 @@ def build_capability_matrix(
 def render_capability_matrix_md(matrix: dict[str, Any] | None = None) -> str:
     data = matrix or build_capability_matrix()
     lines = [
-        "# ScopeBaton Harness Capability Matrix",
+        "# AllHarness Harness Capability Matrix",
         "",
-        "ScopeBaton separates **discovery** (detecting an installed tool), **launch** (spawning a turn), and **first-class collaboration** (existing-session attach, delegation, cancellation, permission approval, and cross-restart resume).",
+        "AllHarness separates **discovery** (detecting an installed tool), **launch** (spawning a turn), and **first-class collaboration** (existing-session attach, delegation, cancellation, permission approval, and cross-restart resume).",
         "",
         "| Harness | Tier | Protocol | Existing Session Attach | Delegate | Cancel | Permission Approval | Cross-Restart Resume | Min Verified Version |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -422,6 +444,7 @@ def render_capability_matrix_md(matrix: dict[str, Any] | None = None) -> str:
         "",
         "- **Tier 1 (`first-class`)**: `claude-code`, `codex`, and `opencode` are end-to-end verified in CI/local tests with real subprocess protocol drivers (stream-json, exec-jsonl, run-json/ACP, `--resume`/`exec resume`/`--session`, cancellation, and permission flags).",
         "- **Tier 2 (`supported`)**: Command-line & ACP drivers are contract-tested; live vendor behavior depends on local CLI installation and provider credentials.",
+        "- **Registry (`registry-only`)**: ACP Registry entries have curated distribution metadata and can be launched through the generic ACP runtime, but their local initialize/session/permission capabilities are not yet marked verified.",
         "- **Tier 3 (`discovery-only`)**: IDE/utility entries support workspace detection, rule injection, and clipboard/manual Markdown handoff.",
     ])
     return "\n".join(lines) + "\n"

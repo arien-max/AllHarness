@@ -1,14 +1,19 @@
 """Verification provenance ledger (gateway_verified vs self_reported) and 3-stage workflow."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
+from . import security
 from .storage_utils import _iso, _json_dumps, _json_loads
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -36,9 +41,18 @@ CREATE TABLE IF NOT EXISTS task_verifications (
     summary TEXT NOT NULL DEFAULT '',
     output_tail TEXT NOT NULL DEFAULT '',
     actor TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    chain_seq INTEGER NOT NULL DEFAULT 0,
+    prev_hash TEXT NOT NULL DEFAULT '',
+    entry_hash TEXT NOT NULL DEFAULT '',
+    signature TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_task_verif_task ON task_verifications(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS evidence_chain_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS task_workflows (
     task_id INTEGER PRIMARY KEY,
@@ -65,15 +79,243 @@ def _redact(text: str) -> str:
     return out
 
 
+def _read_chain_key(path: Path) -> str:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ""
+        raw = path.read_bytes()
+    except OSError:
+        return ""
+    if not raw or len(raw) > 256:
+        return ""
+    try:
+        text = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return ""
+    if len(text) < 32 or any(ord(ch) < 33 or ord(ch) > 126 for ch in text):
+        return ""
+    return text
+
+
+def _chain_key_path(storage: Any) -> Path:
+    state_dir = Path(getattr(storage, "dir", "") or Path(getattr(storage, "db_path", ".")).parent)
+    return state_dir / "evidence-chain-key"
+
+
+def _load_existing_chain_key(storage: Any) -> str:
+    return _read_chain_key(_chain_key_path(storage))
+
+
+def _load_or_create_chain_key(storage: Any) -> str:
+    """Load or create the local HMAC key for the evidence chain.
+
+    The key lives in the private state directory, not in the database. This is
+    tamper evidence for accidental corruption and casual log editing, not an
+    audit-grade boundary: someone with write access to the same state directory
+    can rotate or recompute the chain. SECURITY.md states that boundary.
+    """
+    path = _chain_key_path(storage)
+    existing = _read_chain_key(path)
+    if existing:
+        return existing
+    if path.exists() or path.is_symlink():
+        raise ValueError("evidence-chain-key exists but is empty, malformed, or unsafe")
+
+    key = secrets.token_urlsafe(36)
+    if security.create_private_text_once(path, key + "\n", encoding="ascii"):
+        return key
+    existing = _read_chain_key(path)
+    if not existing:
+        raise ValueError("evidence-chain-key appeared during initialization but is unreadable")
+    return existing
+
+
+def _row_value(row: Any, name: str, default: Any = "") -> Any:
+    if isinstance(row, dict):
+        return row.get(name, default)
+    try:
+        return row[name]
+    except (IndexError, KeyError):
+        return default
+
+
+def _canonical_entry(row: Any, seq: int, prev_hash: str) -> bytes:
+    payload = {
+        "chainVersion": 1,
+        "seq": int(seq),
+        "prevHash": str(prev_hash or ""),
+        "taskId": int(_row_value(row, "task_id", 0) or 0),
+        "executionId": str(_row_value(row, "execution_id") or ""),
+        "provenance": str(_row_value(row, "provenance") or ""),
+        "command": str(_row_value(row, "command") or ""),
+        "cwd": str(_row_value(row, "cwd") or ""),
+        "passed": bool(_row_value(row, "passed", 0)),
+        "exitCode": _row_value(row, "exit_code", None),
+        "durationMs": int(_row_value(row, "duration_ms", 0) or 0),
+        "gitHead": str(_row_value(row, "git_head") or ""),
+        "summary": str(_row_value(row, "summary") or ""),
+        "outputTail": str(_row_value(row, "output_tail") or ""),
+        "actor": str(_row_value(row, "actor") or ""),
+        "createdAtUnix": float(_row_value(row, "created_at", 0) or 0),
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _chain_parts(row: Any, seq: int, prev_hash: str, key: str) -> tuple[str, str]:
+    entry_hash = hashlib.sha256(_canonical_entry(row, seq, prev_hash)).hexdigest()
+    signature = hmac.new(key.encode("ascii"), entry_hash.encode("ascii"), hashlib.sha256).hexdigest()
+    return entry_hash, signature
+
+
+def _verification_columns(storage: Any) -> set[str]:
+    return {str(r[1]) for r in storage.conn.execute("PRAGMA table_info(task_verifications)").fetchall()}
+
+
+def _rows_have_valid_chain(rows: list[Any], key: str) -> bool:
+    prev_hash = ""
+    for expected_seq, row in enumerate(rows, 1):
+        seq = int(row["chain_seq"] or 0)
+        stored_prev = str(row["prev_hash"] or "")
+        stored_hash = str(row["entry_hash"] or "")
+        stored_sig = str(row["signature"] or "")
+        calc_hash, calc_sig = _chain_parts(row, seq, stored_prev, key)
+        if not hmac.compare_digest(calc_hash, stored_hash) or not hmac.compare_digest(calc_sig, stored_sig):
+            return False
+        if seq != expected_seq or stored_prev != prev_hash:
+            return False
+        prev_hash = stored_hash
+    return True
+
+
+def _write_chain_head(conn: Any, seq: int, head: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO evidence_chain_meta(key, value) VALUES('head', ?), ('count', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (str(head or ""), str(int(seq or 0))),
+    )
+
+
+def _read_chain_head(conn: Any) -> dict[str, Any]:
+    try:
+        rows = conn.execute("SELECT key, value FROM evidence_chain_meta WHERE key IN ('head', 'count')").fetchall()
+    except Exception:
+        return {"head": "", "count": 0}
+    data = {str(r["key"]): str(r["value"]) for r in rows}
+    try:
+        count = int(data.get("count") or 0)
+    except (TypeError, ValueError):
+        count = -1
+    return {"head": data.get("head") or "", "count": count}
+
+
+def _backfill_chain_locked(storage: Any, *, allow_legacy_backfill: bool) -> None:
+    rows = storage.conn.execute("SELECT * FROM task_verifications ORDER BY id ASC").fetchall()
+    if not rows:
+        return
+    missing = int(storage.conn.execute(
+        "SELECT COUNT(*) FROM task_verifications WHERE entry_hash = '' OR chain_seq = 0"
+    ).fetchone()[0])
+    if not missing:
+        # v0.2 chain rows written before the head anchor existed are anchored
+        # once here, but only when their existing links and signatures verify.
+        key = _load_existing_chain_key(storage)
+        if key and not _read_chain_head(storage.conn)["head"] and _rows_have_valid_chain(rows, key):
+            last = rows[-1]
+            with storage.conn:
+                _write_chain_head(storage.conn, int(last["chain_seq"] or len(rows)), str(last["entry_hash"] or ""))
+        return
+    if not allow_legacy_backfill:
+        # Once chain columns exist, empty/zero chain fields are corruption or
+        # tampering, not legacy rows. Never repair them silently on restart.
+        return
+    key = _load_or_create_chain_key(storage)
+    with storage.conn:
+        if not storage.conn.in_transaction:
+            storage.conn.execute("BEGIN IMMEDIATE")
+        prev_hash = ""
+        for seq, row in enumerate(rows, 1):
+            entry_hash, signature = _chain_parts(row, seq, prev_hash, key)
+            storage.conn.execute(
+                "UPDATE task_verifications SET chain_seq = ?, prev_hash = ?, entry_hash = ?, signature = ? WHERE id = ?",
+                (seq, prev_hash, entry_hash, signature, int(row["id"])),
+            )
+            prev_hash = entry_hash
+        _write_chain_head(storage.conn, len(rows), prev_hash)
+
+
 def ensure_schema(storage: Any) -> None:
     if storage is None or getattr(storage, "_evidence_ledger_schema_ready", False):
         return
     with storage._db_lock:
         if getattr(storage, "_evidence_ledger_schema_ready", False):
             return
+        pre_cols = _verification_columns(storage)
+        had_chain_schema = {"chain_seq", "prev_hash", "entry_hash", "signature"} <= pre_cols
         with storage.conn:
             storage.conn.executescript(_SCHEMA_SQL)
+            cols = _verification_columns(storage)
+            for column, ddl in (
+                ("chain_seq", "ALTER TABLE task_verifications ADD COLUMN chain_seq INTEGER NOT NULL DEFAULT 0"),
+                ("prev_hash", "ALTER TABLE task_verifications ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"),
+                ("entry_hash", "ALTER TABLE task_verifications ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''"),
+                ("signature", "ALTER TABLE task_verifications ADD COLUMN signature TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in cols:
+                    storage.conn.execute(ddl)
+        _backfill_chain_locked(storage, allow_legacy_backfill=not had_chain_schema)
+        with storage.conn:
+            storage.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_task_verif_chain_seq ON task_verifications(chain_seq) WHERE chain_seq > 0"
+            )
         storage._evidence_ledger_schema_ready = True
+
+
+def _insert_verification_row(storage: Any, fields: dict[str, Any]) -> Any:
+    key = _load_or_create_chain_key(storage)
+    with storage._db_lock:
+        with storage.conn:
+            if not storage.conn.in_transaction:
+                storage.conn.execute("BEGIN IMMEDIATE")
+            last = storage.conn.execute(
+                "SELECT chain_seq, entry_hash FROM task_verifications ORDER BY chain_seq DESC, id DESC LIMIT 1"
+            ).fetchone()
+            seq = int(last["chain_seq"] if last else 0) + 1
+            prev_hash = str(last["entry_hash"] if last else "")
+            entry_hash, signature = _chain_parts(fields, seq, prev_hash, key)
+            cur = storage.conn.execute(
+                """
+                INSERT INTO task_verifications(
+                    task_id, execution_id, provenance, command, cwd, passed,
+                    exit_code, duration_ms, git_head, summary, output_tail, actor,
+                    created_at, chain_seq, prev_hash, entry_hash, signature
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(fields.get("task_id") or 0),
+                    str(fields.get("execution_id") or "")[:64],
+                    str(fields.get("provenance") or "self_reported"),
+                    str(fields.get("command") or ""),
+                    str(fields.get("cwd") or ""),
+                    1 if fields.get("passed") else 0,
+                    fields.get("exit_code"),
+                    int(fields.get("duration_ms") or 0),
+                    str(fields.get("git_head") or "")[:64],
+                    str(fields.get("summary") or "")[:1000],
+                    str(fields.get("output_tail") or "")[-4000:],
+                    str(fields.get("actor") or "")[:64],
+                    float(fields.get("created_at") or time.time()),
+                    seq,
+                    prev_hash,
+                    entry_hash,
+                    signature,
+                ),
+            )
+            _write_chain_head(storage.conn, seq, entry_hash)
+            return storage.conn.execute(
+                "SELECT * FROM task_verifications WHERE id = ?", (int(cur.lastrowid),)
+            ).fetchone()
 
 
 def _row_to_verification(row) -> dict[str, Any]:
@@ -94,6 +336,13 @@ def _row_to_verification(row) -> dict[str, Any]:
         "outputTail": row["output_tail"],
         "actor": row["actor"],
         "createdAt": _iso(row["created_at"]),
+        "chain": {
+            "scheme": "hmac-sha256-chain-v1",
+            "seq": int(row["chain_seq"] or 0),
+            "prevHash": row["prev_hash"] or "",
+            "entryHash": row["entry_hash"] or "",
+            "signature": row["signature"] or "",
+        },
     }
 
 
@@ -141,31 +390,21 @@ def record_self_reported_verification(
     cmd_text = _redact(str(command or "").strip())[:500]
     if not cmd_text:
         return {"ok": False, "error": "command is required"}
-    now = time.time()
-    with storage._db_lock:
-        with storage.conn:
-            cur = storage.conn.execute(
-                """
-                INSERT INTO task_verifications(
-                    task_id, execution_id, provenance, command, cwd, passed,
-                    exit_code, duration_ms, git_head, summary, output_tail, actor, created_at
-                ) VALUES(?, ?, 'self_reported', ?, '', ?, NULL, 0, ?, ?, ?, ?, ?)
-                """,
-                (
-                    int(task_id),
-                    str(execution_id or "")[:64],
-                    cmd_text,
-                    1 if passed else 0,
-                    str(git_head or "")[:64],
-                    _redact(str(summary or "").strip())[:1000],
-                    _redact(str(output_tail or "").strip())[-4000:],
-                    str(actor or "")[:64],
-                    now,
-                ),
-            )
-            row = storage.conn.execute(
-                "SELECT * FROM task_verifications WHERE id = ?", (int(cur.lastrowid),)
-            ).fetchone()
+    row = _insert_verification_row(storage, {
+        "task_id": int(task_id),
+        "execution_id": str(execution_id or "")[:64],
+        "provenance": "self_reported",
+        "command": cmd_text,
+        "cwd": "",
+        "passed": bool(passed),
+        "exit_code": None,
+        "duration_ms": 0,
+        "git_head": str(git_head or "")[:64],
+        "summary": _redact(str(summary or "").strip())[:1000],
+        "output_tail": _redact(str(output_tail or "").strip())[-4000:],
+        "actor": str(actor or "")[:64],
+        "created_at": time.time(),
+    })
     return {"ok": True, "verification": _row_to_verification(row)}
 
 
@@ -196,6 +435,50 @@ def _git_head(cwd: Path) -> str:
     return ""
 
 
+def _split_windows_command_line(text: str) -> list[str]:
+    args: list[str] = []
+    cur: list[str] = []
+    in_quotes = False
+    backslashes = 0
+    token_started = False
+    for ch in str(text or ""):
+        if ch == "\\":
+            backslashes += 1
+            token_started = True
+            continue
+        if ch == '"':
+            cur.append("\\" * (backslashes // 2))
+            if backslashes % 2:
+                cur.append('"')
+            else:
+                in_quotes = not in_quotes
+            backslashes = 0
+            token_started = True
+            continue
+        if ch in " \t" and not in_quotes:
+            cur.append("\\" * backslashes)
+            backslashes = 0
+            if token_started or cur:
+                args.append("".join(cur))
+                cur = []
+                token_started = False
+            continue
+        cur.append("\\" * backslashes)
+        backslashes = 0
+        cur.append(ch)
+        token_started = True
+    cur.append("\\" * backslashes)
+    if token_started or cur:
+        args.append("".join(cur))
+    return args
+
+
+def _split_command(command: str) -> list[str]:
+    if os.name == "nt":
+        return _split_windows_command_line(command)
+    return shlex.split(command, posix=True)
+
+
 def run_gateway_verification(
     storage: Any,
     *,
@@ -209,7 +492,7 @@ def run_gateway_verification(
 ) -> dict[str, Any]:
     ensure_schema(storage)
     if isinstance(command, str):
-        argv = shlex.split(command, posix=(os.name != "nt"))
+        argv = _split_command(command)
         cmd_display = command.strip()
     else:
         argv = [str(x) for x in (command or []) if str(x)]
@@ -256,35 +539,120 @@ def run_gateway_verification(
         f"gateway_verified {'PASS' if passed else 'FAIL'} (exit={exit_code}, {duration_ms}ms)"
         + (f" @ {head}" if head else "")
     )
-    now = time.time()
-    with storage._db_lock:
-        with storage.conn:
-            cur = storage.conn.execute(
-                """
-                INSERT INTO task_verifications(
-                    task_id, execution_id, provenance, command, cwd, passed,
-                    exit_code, duration_ms, git_head, summary, output_tail, actor, created_at
-                ) VALUES(?, ?, 'gateway_verified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    int(task_id),
-                    str(execution_id or "")[:64],
-                    _redact(cmd_display)[:500],
-                    str(work_dir)[:500],
-                    1 if passed else 0,
-                    exit_code,
-                    duration_ms,
-                    head,
-                    summary[:1000],
-                    tail,
-                    str(actor or "")[:64],
-                    now,
-                ),
-            )
-            row = storage.conn.execute(
-                "SELECT * FROM task_verifications WHERE id = ?", (int(cur.lastrowid),)
-            ).fetchone()
+    row = _insert_verification_row(storage, {
+        "task_id": int(task_id),
+        "execution_id": str(execution_id or "")[:64],
+        "provenance": "gateway_verified",
+        "command": _redact(cmd_display)[:500],
+        "cwd": str(work_dir)[:500],
+        "passed": bool(passed),
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "git_head": head,
+        "summary": summary[:1000],
+        "output_tail": tail,
+        "actor": str(actor or "")[:64],
+        "created_at": time.time(),
+    })
     return {"ok": True, "verification": _row_to_verification(row)}
+
+
+def verify_chain(storage: Any, task_id: int | None = None) -> dict[str, Any]:
+    """Verify hash links, HMAC signatures, and head anchor for the verification ledger.
+
+    Even when ``task_id`` is supplied (partial project-scoped view), the server
+    verifies full hash-chain continuity and anchor integrity so deleted rows
+    within or across tasks are always detected without leaking other tasks' IDs.
+    """
+    ensure_schema(storage)
+    partial = task_id is not None
+    tid_filter = int(task_id) if partial else None
+    with storage._db_lock:
+        all_rows = storage.conn.execute(
+            "SELECT * FROM task_verifications ORDER BY chain_seq ASC, id ASC"
+        ).fetchall()
+        anchor = _read_chain_head(storage.conn)
+    task_rows = [r for r in all_rows if int(r["task_id"]) == tid_filter] if partial else all_rows
+    key_path = _chain_key_path(storage)
+    key_present = key_path.exists() or key_path.is_symlink()
+    key = _load_existing_chain_key(storage) if all_rows or key_present else ""
+    if key_present and not key:
+        raise ValueError("evidence-chain-key exists but is empty, malformed, or unsafe")
+
+    first_mismatch: dict[str, Any] | None = None
+    if all_rows and not key:
+        r0 = task_rows[0] if task_rows else all_rows[0]
+        first_mismatch = {
+            "id": int(r0["id"]) if (not partial or int(r0["task_id"]) == tid_filter) else None,
+            "taskId": int(r0["task_id"]) if (not partial or int(r0["task_id"]) == tid_filter) else None,
+            "seq": int(r0["chain_seq"] or 0),
+            "kind": "key_missing_or_malformed",
+        }
+    prev_hash = ""
+    expected_seq = 1
+    full_head = ""
+    for row in all_rows if key else []:
+        seq = int(row["chain_seq"] or 0)
+        stored_prev = str(row["prev_hash"] or "")
+        stored_hash = str(row["entry_hash"] or "")
+        stored_sig = str(row["signature"] or "")
+        calc_hash, calc_sig = _chain_parts(row, seq, stored_prev, key)
+        mismatch = ""
+        if not hmac.compare_digest(calc_hash, stored_hash):
+            mismatch = "entry_hash"
+        elif not hmac.compare_digest(calc_sig, stored_sig):
+            mismatch = "signature"
+        elif seq != expected_seq or stored_prev != prev_hash:
+            mismatch = "chain_link"
+        if mismatch and first_mismatch is None:
+            same_task = (not partial) or (int(row["task_id"]) == tid_filter)
+            first_mismatch = {
+                "id": int(row["id"]) if same_task else None,
+                "taskId": int(row["task_id"]) if same_task else None,
+                "seq": seq,
+                "kind": mismatch,
+            }
+        expected_seq += 1
+        prev_hash = stored_hash
+        full_head = stored_hash
+
+    if first_mismatch is None:
+        anchor_head = str(anchor.get("head") or "")
+        anchor_count = int(anchor.get("count") or 0)
+        if all_rows and not anchor_head:
+            last = all_rows[-1]
+            same_task = (not partial) or (int(last["task_id"]) == tid_filter)
+            first_mismatch = {
+                "id": int(last["id"]) if same_task else None,
+                "taskId": int(last["task_id"]) if same_task else None,
+                "seq": int(last["chain_seq"] or 0),
+                "kind": "head_missing",
+            }
+        elif all_rows and (anchor_head != full_head or anchor_count != len(all_rows)):
+            last = all_rows[-1]
+            same_task = (not partial) or (int(last["task_id"]) == tid_filter)
+            first_mismatch = {
+                "id": int(last["id"]) if same_task else None,
+                "taskId": int(last["task_id"]) if same_task else None,
+                "seq": int(last["chain_seq"] or 0),
+                "kind": "head_mismatch",
+            }
+        elif not all_rows and (anchor_head or anchor_count > 0):
+            first_mismatch = {"id": None, "taskId": None, "seq": anchor_count, "kind": "chain_empty"}
+
+    head = str(task_rows[-1]["entry_hash"] or "") if (partial and task_rows) else ("" if partial else full_head)
+    return {
+        "valid": first_mismatch is None,
+        "checked": len(task_rows),
+        "empty": len(task_rows) == 0,
+        "partial": bool(partial),
+        "scheme": "hmac-sha256-chain-v1",
+        "head": head,
+        "anchored": bool(str(anchor.get("head") or "")),
+        "anchorCount": int(anchor.get("count") or 0),
+        "firstMismatch": first_mismatch,
+        "boundary": "tamper-evident local ledger; not audit-grade without external anchoring",
+    }
 
 
 def list_verifications(storage: Any, task_id: int, limit: int = 20) -> list[dict[str, Any]]:
@@ -370,10 +738,33 @@ def advance_workflow(
             elif not rework_assignee and author:
                 rework_assignee = author
         elif next_stage == "accepted":
+            actor_name = str(actor or "").strip()
+            if not allow_same_reviewer:
+                if cur["stage"] not in ("independent_review", "rework") or not reviewer:
+                    return {
+                        "ok": False,
+                        "error": "accepted requires passing through independent_review with a designated reviewer first (or pass allowSameReviewer=true)",
+                    }
+                if not actor_name or (author and actor_name == author):
+                    return {
+                        "ok": False,
+                        "error": "accepted requires an independent reviewer distinct from the author (or pass allowSameReviewer=true)",
+                    }
+                if reviewer and actor_name != reviewer:
+                    return {
+                        "ok": False,
+                        "error": f"accepted must be performed by designated reviewer {reviewer!r}, got {actor_name!r} (or pass allowSameReviewer=true)",
+                    }
+                vsum = verification_summary(storage, tid)
+                if not vsum.get("gatewayVerifiedPassed"):
+                    return {
+                        "ok": False,
+                        "error": "accepted requires at least one passing gateway_verified check on record (run `allharness verify` / `--verify-cmd` first, or pass allowSameReviewer=true)",
+                    }
             if target:
                 reviewer = target
-            elif not reviewer and actor:
-                reviewer = str(actor)
+            elif not reviewer and actor_name:
+                reviewer = actor_name
 
         history.append({
             "at": _iso(now),

@@ -1,4 +1,4 @@
-"""Local, stdlib-only MCP stdio bridge to the AgentMux Board API."""
+"""Local, stdlib-only MCP stdio bridge to the AllHarness Board API."""
 from __future__ import annotations
 
 import argparse
@@ -51,31 +51,31 @@ def _input_schema(properties: dict, *required: str) -> dict:
 
 # Client input cannot select an HTTP destination, verb, or route.
 _TOOLS = {
-    "agentmux_list_tasks": (
+    "allharness_list_tasks": (
         "GET", "/tasks", "List Board tasks, optionally filtered by status and page.",
         _input_schema({"status": {**_NONBLANK, "maxLength": 128}, "page": _POSITIVE_INT}),
     ),
-    "agentmux_claim": (
+    "allharness_claim": (
         "POST", "/claim", "Claim a task's scope on the Board (advisory coordination).",
         _input_schema(_CLAIM_FIELDS, "title", "scope"),
     ),
-    "agentmux_acquire": (
+    "allharness_acquire": (
         "POST", "/acquire", "Request an exclusive Board lock; the Board may queue it.",
         _input_schema(_CLAIM_FIELDS, "title", "scope"),
     ),
-    "agentmux_release": (
+    "allharness_release": (
         "POST", "/release", "Close the fixed agent's task and release its Board lock.",
         _input_schema({"id": _POSITIVE_INT}, "id"),
     ),
-    "scopebaton_join_project": (
+    "allharness_join_project": (
         "GET", "/shared/context", "Join project collaboration and read shared rules, skills, and MCP error notes.",
         _input_schema({"harness": {**_NONBLANK, "maxLength": 64}}),
     ),
-    "scopebaton_comment": (
+    "allharness_comment": (
         "POST", "/say", "Post a collaboration comment on a Board task.",
         _input_schema({"id": _POSITIVE_INT, "text": {**_NONBLANK, "maxLength": 2000}}, "id", "text"),
     ),
-    "scopebaton_handoff": (
+    "allharness_handoff": (
         "POST", "/tasks/handoff", "Hand off a task with git/verification evidence and optional workflow stage.",
         _input_schema({
             "id": _POSITIVE_INT,
@@ -87,7 +87,7 @@ _TOOLS = {
             "idempotencyKey": {**_NONBLANK, "maxLength": 120},
         }, "id", "to"),
     ),
-    "scopebaton_verify": (
+    "allharness_verify": (
         "POST", "/tasks/verify", "Record a self-reported verification note for a task (never runs host shell).",
         _input_schema({
             "id": _POSITIVE_INT,
@@ -98,7 +98,11 @@ _TOOLS = {
             "executionId": {**_NONBLANK, "maxLength": 64},
         }, "id", "command", "passed"),
     ),
-    "scopebaton_workflow": (
+    "allharness_evidence_verify": (
+        "GET", "/evidence/verify", "Verify the tamper-evident evidence ledger chain (optionally for one task).",
+        _input_schema({"taskId": _POSITIVE_INT}),
+    ),
+    "allharness_workflow": (
         "POST", "/tasks/workflow", "Advance the 3-stage workflow (implement -> independent_review -> rework -> accepted).",
         _input_schema({
             "id": _POSITIVE_INT,
@@ -109,8 +113,61 @@ _TOOLS = {
             "allowSameReviewer": {"type": "boolean"},
         }, "id", "stage"),
     ),
-    "scopebaton_recovery": (
+    "allharness_recovery": (
         "GET", "/recovery", "Inspect active, resumable, and needs-requeue execution attempts after restart.",
+        _input_schema({}),
+    ),
+    "allharness_context_pack": (
+        "GET", "/context/pack", "Build a token-budgeted repository context pack with ranked code entrypoints, doc line ranges, and live Board scope conflict warnings.",
+        _input_schema({
+            "q": {**_NONBLANK, "maxLength": 200},
+            "budgetTokens": {"type": "integer", "minimum": 300, "maximum": 8000},
+            "filesOnly": {"type": "boolean"},
+        }, "q"),
+    ),
+    "allharness_kb_brief": (
+        "GET", "/kb/brief", "Fetch the ultra-compact L0 project knowledge brief (<=300 tokens: user habits, hotspots, backtest workflows).",
+        _input_schema({"maxTokens": _POSITIVE_INT}),
+    ),
+    "allharness_kb_search": (
+        "GET", "/kb/search", "Hybrid BM25+trigram search over project & global knowledge base (returns L1 summaries only).",
+        _input_schema({
+            "q": {**_NONBLANK, "maxLength": 200},
+            "category": {"type": "string", "enum": ["user_habit", "hotspot", "backtest_workflow", "architecture_rule", "pitfall_fix"]},
+            "includeGlobal": {"type": "boolean"},
+            "limit": _POSITIVE_INT,
+        }),
+    ),
+    "allharness_kb_get": (
+        "GET", "/kb/entry", "Fetch full L2 knowledge card bodies for specific entry IDs returned by kb_search.",
+        _input_schema({
+            "ids": {"type": "array", "minItems": 1, "maxItems": 10, "items": {**_NONBLANK, "maxLength": 64}},
+        }, "ids"),
+    ),
+    "allharness_kb_contribute": (
+        "POST", "/kb/propose", "Contribute a reusable user habit, hotspot, backtest workflow, architecture rule, or pitfall fix as a candidate.",
+        _input_schema({
+            "category": {"type": "string", "enum": ["user_habit", "hotspot", "backtest_workflow", "architecture_rule", "pitfall_fix"]},
+            "title": {**_NONBLANK, "maxLength": 120},
+            "summary": {**_NONBLANK, "maxLength": 240},
+            "body": {**_NONBLANK, "maxLength": 1600},
+            "tags": {"type": "array", "minItems": 0, "maxItems": 15, "items": {**_NONBLANK, "maxLength": 40}},
+            "fileRefs": {"type": "array", "minItems": 0, "maxItems": 15, "items": {**_NONBLANK, "maxLength": 180}},
+            "evidence": {"type": "array", "minItems": 0, "maxItems": 15, "items": {**_NONBLANK, "maxLength": 180}},
+            "harness": {**_NONBLANK, "maxLength": 40},
+        }, "category", "title", "summary"),
+    ),
+    "allharness_kb_feedback": (
+        "POST", "/kb/feedback", "Vote useful or stale/contradicted on a knowledge entry to help self-curation.",
+        _input_schema({
+            "id": {**_NONBLANK, "maxLength": 64},
+            "vote": {"type": "string", "enum": ["useful", "stale", "contradicted"]},
+            "note": {**_NONBLANK, "maxLength": 180},
+            "harness": {**_NONBLANK, "maxLength": 40},
+        }, "id", "vote"),
+    ),
+    "allharness_notices": (
+        "GET", "/notices", "Read active time-limited gateway broadcast notices.",
         _input_schema({}),
     ),
 }
@@ -200,7 +257,7 @@ class BoardClient:
             from . import pairing
             runtime = pairing.discover_local_runtime(args.workspace)
             if not runtime:
-                raise ConfigError("No running ScopeBaton instance or project token found for workspace.")
+                raise ConfigError("No running AllHarness instance or project token found for workspace.")
             if runtime.get("token"):
                 return cls(url or runtime.get("gateway") or DEFAULT_URL, agent, {"X-Maintenance-Key": runtime["token"]})
             if runtime.get("project") and runtime.get("projectToken"):
@@ -240,12 +297,20 @@ class BoardClient:
         headers = {"Accept": "application/json", **self.headers}
         body = None
         if method == "GET":
-            query = {**arguments, "project": self.project} if self.project else arguments
+            raw_query = {**arguments, "project": self.project} if self.project else dict(arguments)
+            query = {}
+            for k, v in raw_query.items():
+                if isinstance(v, list):
+                    query[k] = ",".join(str(x) for x in v)
+                elif isinstance(v, bool):
+                    query[k] = "1" if v else "0"
+                else:
+                    query[k] = v
             if query:
                 url += "?" + urlencode(query)
         else:
             payload = {**arguments, "agent": self.agent}
-            if name == "scopebaton_verify":
+            if name == "allharness_verify":
                 # MCP callers must never execute host shell commands; force self_reported provenance.
                 payload["mode"] = "self_reported"
             if self.project and route != "/release":
@@ -356,7 +421,7 @@ class Session:
             result = {
                 "protocolVersion": self.version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "ScopeBaton", "version": "0.2.0"},
+                "serverInfo": {"name": "AllHarness", "version": "0.2.0"},
             }
         elif method == "ping":
             if params.keys() - {"_meta"}:
@@ -410,7 +475,7 @@ def serve(session: Session, stdin, stdout) -> None:
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, _message):
         # argparse's default error can echo arbitrary command-line values.
-        self.exit(2, "Invalid AgentMux MCP options. See --help.\n")
+        self.exit(2, "Invalid AllHarness MCP options. See --help.\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -420,12 +485,12 @@ def main(argv: list[str] | None = None) -> int:
     auth = parser.add_mutually_exclusive_group(required=True)
     auth.add_argument("--state-dir", help="Private directory with an existing admin-token file")
     auth.add_argument("--project-token-file", help="Explicit project gateway-token file")
-    auth.add_argument("--workspace", help="Workspace directory to auto-pair with a running ScopeBaton instance")
+    auth.add_argument("--workspace", help="Workspace directory to auto-pair with a running AllHarness instance")
     args = parser.parse_args(argv)
     try:
         board = BoardClient.from_args(args)
     except ConfigError as exc:
-        parser.exit(2, f"AgentMux MCP: {exc}\n")
+        parser.exit(2, f"AllHarness MCP: {exc}\n")
     try:
         serve(Session(board), sys.stdin.buffer, sys.stdout.buffer)
     except (BrokenPipeError, KeyboardInterrupt):

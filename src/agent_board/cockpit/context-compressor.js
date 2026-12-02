@@ -19,6 +19,29 @@ var cmpState = {
 
 function cmpText(zh, en) { return state.lang === 'en' ? en : zh; }
 
+var CMP_TOKEN_DEFAULTS = { output: 25000, outputMax: 1048576, context: 1048576, contextMax: 4194304 };
+
+function cmpCompactTokens(value) {
+  var n = Math.max(0, Number(value) || 0);
+  if (n && n % 1048576 === 0) return String(n / 1048576) + 'M';
+  if (n && n % 1024 === 0) return String(n / 1024) + 'K';
+  if (n >= 1000000) return String(parseFloat((n / 1000000).toFixed(2))) + 'M';
+  if (n >= 1000) return String(parseFloat((n / 1000).toFixed(1))) + 'K';
+  return String(n);
+}
+
+function cmpTokenMeta(p) {
+  return cmpText('输出 ', 'out ') + cmpCompactTokens(p && p.maxTokens) + ' · ' + cmpText('上下文 ', 'ctx ') + cmpCompactTokens(p && p.contextTokens);
+}
+
+function cmpKeyMeta(p) {
+  if (p && p.hasApiKey) {
+    return (p.apiKeyMasked || 'Key') + ' · ' + cmpText('永久保存', 'stored permanently');
+  }
+  if (p && p.apiKeyExpired) return cmpText('密钥需重新输入', 'key must be re-entered');
+  return 'No Key';
+}
+
 function cmpLoadProviders(force) {
   if (cmpState.loaded && !force) return Promise.resolve(cmpState.providers);
   return fetchJson('/_board/api/openai-providers', {headers: headers()}, 8000).then(function(res) {
@@ -106,7 +129,18 @@ function cmpRenderPanel() {
               '<span class="cg-cmp-stat">' + num(st.rawChars).toLocaleString() + ' → ' + num(st.compressedChars).toLocaleString() + ' ' + esc(cmpText('字', 'chars')) + '</span>' +
               '<span class="cg-cmp-stat ok">-' + esc(String(st.reductionPct != null ? st.reductionPct : 0)) + '%</span>' +
               (st.elapsedMs ? '<span class="cg-cmp-stat">' + (st.elapsedMs / 1000).toFixed(1) + 's</span>' : '') +
-            '</div>' : '') +
+              (st.validation && st.validation.factCount > 0
+                ? '<span class="cg-cmp-stat ' + (st.validation.status === 'pass' ? 'ok' : (st.validation.status === 'warn' ? 'warn' : 'bad')) + '">' +
+                  esc(cmpText('保真 ' + st.validation.score + '%', 'Fidelity ' + st.validation.score + '%')) + '</span>'
+                : '') +
+            '</div>' +
+            ((st.validation && Array.isArray(st.validation.missingFacts) && st.validation.missingFacts.length)
+              ? '<div class="cg-cmp-missing" style="margin-top:6px;font-size:12px;color:var(--warn,#d97706);display:flex;flex-direction:column;gap:4px">' +
+                  '<div>' + esc(cmpText('疑似遗漏关键事实 (' + st.validation.missingCount + ')：', 'Missing critical facts (' + st.validation.missingCount + '): ')) +
+                  st.validation.missingFacts.slice(0, 5).map(function(f) { return '<code>' + esc(f.text || '') + '</code>'; }).join(' · ') + '</div>' +
+                  '<div><button type="button" class="btn sm" id="cg-cmp-append-missing">' + esc(cmpText('+ 补全缺失事实到交接末尾', '+ Append Missing Facts')) + '</button></div>' +
+                '</div>'
+              : '') : '') +
           '</div>'
         : '') +
 
@@ -276,15 +310,12 @@ function cmpStopStream() {
   cmpRenderPanel();
 }
 
-function cmpAttachToChat(essence, sourceObj) {
+function cmpBuildCompressedAttachment(essence, sourceObj) {
   var text = String(essence || '').trim();
-  if (!text) {
-    logOp(cmpText('请先执行压缩生成精华内容', 'Compress context first'), true);
-    return false;
-  }
   var src = sourceObj || {};
   var baseKey = src.key || (cgState.chatId ? ('board_chat:' + cgState.chatId) : ('compressed:' + Date.now()));
   var attKey = baseKey.indexOf('compressed:') === 0 ? baseKey : ('compressed:' + baseKey);
+  var validation = cmpState.stats && cmpState.stats.validation ? cmpState.stats.validation : null;
   var item = {
     key: attKey,
     sourceType: src.sourceType || 'compressed',
@@ -296,7 +327,18 @@ function cmpAttachToChat(essence, sourceObj) {
     useCompressed: true,
     compressedText: text
   };
-  cgState.attachments = (cgState.attachments || []).filter(function(a) { return a.key !== attKey; });
+  if (validation) item.compressed = {validation: validation};
+  return item;
+}
+
+function cmpAttachToChat(essence, sourceObj) {
+  var text = String(essence || '').trim();
+  if (!text) {
+    logOp(cmpText('请先执行压缩生成精华内容', 'Compress context first'), true);
+    return false;
+  }
+  var item = cmpBuildCompressedAttachment(text, sourceObj);
+  cgState.attachments = (cgState.attachments || []).filter(function(a) { return a.key !== item.key; });
   cgState.attachments.push(item);
   if (typeof switchView === 'function' && (!window.state || state.view !== 'chat')) switchView('chat');
   if (typeof cgRenderAttachBar === 'function') cgRenderAttachBar();
@@ -335,7 +377,14 @@ function cmpHandoffCompressed() {
     var targetH = ($('cg-cmp-target-h') && $('cg-cmp-target-h').value) || curH;
     var inst = ($('cg-cmp-target-inst') && $('cg-cmp-target-inst').value || '').trim();
     var startNew = $('cg-cmp-new-sess') ? $('cg-cmp-new-sess').checked : true;
-    var finalPrompt = '# 压缩精华任务交接\n\n' + essence + (inst ? ('\n\n---\n## 操作员本轮指令\n' + inst) : '');
+    var srcTitle = (cgState.detail && cgState.detail.title) || cmpText('当前会话', 'Current Session');
+    var attItem = cmpBuildCompressedAttachment(essence, {
+      key: cgState.chatId ? ('board_chat:' + cgState.chatId) : '',
+      title: srcTitle,
+      harness: curH,
+      cwd: cgState.cwd || ''
+    });
+    var finalInst = inst || cmpText('请接手以上压缩精华上下文，先核对工作区现状后继续完成剩余工作并运行验证。', 'Take over from the compressed handoff context, verify the workspace state, and continue the remaining work.');
     if (startNew) {
       cgState.chatId = 0;
       cgPersistChatId(0);
@@ -343,7 +392,7 @@ function cmpHandoffCompressed() {
       cgState.harness = targetH;
       if (targetH !== curH) cgState.model = '';
     }
-    cgSendOrStop(finalPrompt, []);
+    cgSendOrStop(finalInst, [attItem]);
     logOp(cmpText('已将压缩精华交接发送给 ' + targetH, 'Sent compressed handoff to ' + targetH));
   }, cmpText('确认交接并发送', 'Send Handoff'));
 }
@@ -379,7 +428,7 @@ function openOpenAiProviderModal(editId) {
           return '<div class="oai-item' + (cur && cur.id === p.id ? ' active' : '') + '">' +
             '<div class="oai-item-main">' +
               '<div class="oai-item-title">' + esc(p.name) + ' ' + badges + '</div>' +
-              '<div class="oai-item-sub">' + esc(p.model + ' · ' + p.baseUrl + (p.hasApiKey ? ' · ' + p.apiKeyMasked : ' · No Key')) + '</div>' +
+              '<div class="oai-item-sub">' + esc(p.model + ' · ' + p.baseUrl + ' · ' + cmpTokenMeta(p) + ' · ' + cmpKeyMeta(p)) + '</div>' +
             '</div>' +
             '<div class="oai-item-acts">' +
               (!p.isDefaultCompressor ? '<button type="button" class="btn sm" data-oai-def="' + esc(p.id) + '">' + esc(cmpText('设为默认压缩', 'Set Default')) + '</button>' : '') +
@@ -401,9 +450,10 @@ function openOpenAiProviderModal(editId) {
         '<div><label>' + esc(cmpText('配置名称', 'Display Name')) + '</label><input id="oai-name" value="' + esc(cur ? cur.name : '') + '" placeholder="DeepSeek V4.1 / GPT-4o"></div>' +
         '<div><label>' + esc(cmpText('模型 ID', 'Model ID')) + '</label><input id="oai-model" value="' + esc(cur ? cur.model : '') + '" placeholder="deepseek-chat / gpt-4o-mini"></div>' +
         '<div class="full"><label>' + esc(cmpText('API Base URL（兼容 OpenAI /v1/chat/completions）', 'API Base URL')) + '</label><input id="oai-url" value="' + esc(cur ? cur.baseUrl : '') + '" placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:8000/v1"></div>' +
-        '<div class="full"><label>' + esc(cmpText('API Key（留空则保持原密钥不变）', 'API Key (leave blank to keep existing)')) + '</label><input id="oai-key" type="password" value="" placeholder="' + esc(cur && cur.hasApiKey ? cur.apiKeyMasked : 'sk-...') + '"></div>' +
+        '<div class="full"><label>' + esc(cmpText('API Key（保存后永久保留在网关本机；留空则继续沿用原密钥）', 'API Key (stored permanently on this gateway; leave blank to keep the existing key)')) + '</label><input id="oai-key" type="password" value="" placeholder="' + esc(cur && cur.hasApiKey ? cur.apiKeyMasked : 'sk-...') + '"></div>' +
         '<div><label>' + esc(cmpText('温度 (Temperature)', 'Temperature')) + '</label><input id="oai-temp" type="number" step="0.1" min="0" max="2" value="' + esc(cur ? cur.temperature : 0.2) + '"></div>' +
-        '<div><label>' + esc(cmpText('最大输出 Token', 'Max Tokens')) + '</label><input id="oai-maxtok" type="number" min="128" max="65536" value="' + esc(cur ? cur.maxTokens : 4096) + '"></div>' +
+        '<div><label>' + esc(cmpText('单次输出 Token 预算（默认 25K）', 'Output Token Budget (default 25K)')) + '</label><input id="oai-maxtok" type="number" min="128" max="' + CMP_TOKEN_DEFAULTS.outputMax + '" step="1" value="' + esc(cur ? cur.maxTokens : CMP_TOKEN_DEFAULTS.output) + '"></div>' +
+        '<div><label>' + esc(cmpText('模型上下文窗口 Token（支持 1M+）', 'Context Window Tokens (1M+ ready)')) + '</label><input id="oai-context" type="number" min="4096" max="' + CMP_TOKEN_DEFAULTS.contextMax + '" step="1" value="' + esc(cur ? cur.contextTokens : CMP_TOKEN_DEFAULTS.context) + '"></div>' +
         '<div class="full oai-checks">' +
           '<label><input type="checkbox" id="oai-stream"' + (!cur || cur.stream !== false ? ' checked' : '') + '> ' + esc(cmpText('启用流式输入/输出 (SSE)', 'Enable Streaming (SSE)')) + '</label>' +
           '<label><input type="checkbox" id="oai-chat"' + (!cur || cur.useForChat !== false ? ' checked' : '') + '> ' + esc(cmpText('用于 AI 对话交接', 'Use in AI Chat')) + '</label>' +
@@ -424,7 +474,8 @@ function openOpenAiProviderModal(editId) {
         baseUrl: ($('oai-url') && $('oai-url').value || '').trim(),
         apiKey: ($('oai-key') && $('oai-key').value || '').trim(),
         temperature: parseFloat(($('oai-temp') && $('oai-temp').value) || '0.2'),
-        maxTokens: parseInt(($('oai-maxtok') && $('oai-maxtok').value) || '4096', 10),
+        maxTokens: parseInt(($('oai-maxtok') && $('oai-maxtok').value) || String(CMP_TOKEN_DEFAULTS.output), 10),
+        contextTokens: parseInt(($('oai-context') && $('oai-context').value) || String(CMP_TOKEN_DEFAULTS.context), 10),
         stream: $('oai-stream') ? $('oai-stream').checked : true,
         useForChat: $('oai-chat') ? $('oai-chat').checked : true,
         useForCompression: $('oai-comp') ? $('oai-comp').checked : true,
@@ -465,6 +516,20 @@ function openOpenAiProviderModal(editId) {
     if (t.closest('#cg-cmp-instant')) { cmpStartStream('instant'); return; }
     if (t.closest('#cg-cmp-start')) { cmpStartStream('api'); return; }
     if (t.closest('#cg-cmp-stop')) { cmpStopStream(); return; }
+    if (t.closest('#cg-cmp-append-missing')) {
+      var missing = (cmpState.stats && cmpState.stats.validation && cmpState.stats.validation.missingFacts) || [];
+      if (missing.length) {
+        var edM = $('cg-cmp-editor');
+        var curTxt = ((edM ? edM.value : cmpState.compressedText) || '').trim();
+        var appendBlock = '\n\n## 补充关键事实（防遗漏）\n' + missing.map(function(f) {
+          return '- [' + (f.kind || 'fact') + '] `' + String(f.text || '') + '`';
+        }).join('\n');
+        cmpState.compressedText = curTxt + appendBlock;
+        if (edM) edM.value = cmpState.compressedText;
+        logOp(cmpText('已将缺失关键事实追加到交接末尾', 'Appended missing critical facts'));
+      }
+      return;
+    }
     if (t.closest('#cg-cmp-attach-chat')) {
       var edEl = $('cg-cmp-editor');
       cmpAttachToChat(edEl ? edEl.value : cmpState.compressedText, {

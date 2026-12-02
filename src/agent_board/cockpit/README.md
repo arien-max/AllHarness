@@ -1,4 +1,4 @@
-# AgentMux Control Hub (`/_board`)
+# AllHarness Control Hub (`/_board`)
 
 Zero-dependency, open-source local multi-agent multiplexer, file-lock coordinator, and cross-CLI handoff control plane (Python stdlib + SQLite WAL + single-file HTML/JS UI).
 

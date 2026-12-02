@@ -8,13 +8,16 @@ var acpChatUi = {
 
 var cgState = {
   mounted: false, chats: [], chatId: 0, detail: null, harness: '', model: '', permissionMode: 'default', effort: '', cwd: '', taskId: 0,
+  projectKey: '', projects: [], projectIndex: Object.create(null), projectOptionsHtml: '', projectRevision: 0,
+  projectsLoading: false, projectUpdating: false, projectRequest: 0, chatListRequest: 0, detailRequest: 0,
   search: '', historyClient: '', chatPage: 1, chatPageSize: 20, chatTotal: 0, chatTimer: 0, modelsByHarness: Object.create(null),
-  diffOpen: false, diffData: null, diffLoading: false, pollTimer: 0, msgSigs: Object.create(null), renderedChatId: 0, sending: false,
+  diffOpen: false, diffData: null, diffLoading: false, pollTimer: 0, sseTimer: 0, lastDetailAt: 0, msgSigs: Object.create(null), renderedChatId: 0, sending: false, sendPhase: '', optimisticUserMsg: null,
   sidebarCollapsed: false, rightCollapsed: false, rightPaneTouched: false, rightTab: 'sources', sources: [], sourcesLoading: false,
   sourceClient: '', sourceProjectOnly: false, sourceMatchesOnly: false, sourceSearch: '', sourcePage: 1, sourcePageSize: 20, sourceTotal: 0,
   sourceClients: [], sourceRequest: 0, sourceTimer: 0, sourceError: '', previewReturn: null, previewSource: null,
   draftKey: 'new', draftText: '', drafts: Object.create(null), attachments: [], lastSentText: '', lastSentChatId: 0, lastSentAttachments: [],
   autoReconnectChatId: 0, reconnectingChatId: 0, reconnectAttemptedChatId: 0, connectPromptDismissed: Object.create(null),
+  cliInstalling: Object.create(null),
   sourceDetailCache: Object.create(null), expandedContextKeys: Object.create(null),
   editingMsgId: ''
 };
@@ -25,8 +28,22 @@ function cgStoredConnectMs(id) { try { return cgTimeMs(localStorage.getItem('flo
 function cgMarkConnectMs(id) { try { if (num(id) > 0) localStorage.setItem('flowops.cockpit.chatConn.' + num(id), String(Date.now())); } catch (e) {} }
 function cgActivityMs(chat) { var msgs = (chat && chat.messages) || [], ts = 0; for (var i = msgs.length - 1; i >= 0; i--) { ts = cgTimeMs(msgs[i] && (msgs[i].updatedAt || msgs[i].createdAt)); if (ts) break; } return Math.max(ts || cgTimeMs(chat && chat.lastMessageAt) || cgTimeMs(chat && chat.createdAt) || cgTimeMs(chat && chat.updatedAt), cgStoredConnectMs(chat && chat.id)); }
 function cgReconnectable(chat) { return !!(chat && (cgNeedsReconnect(chat) || chat.status === 'error') && !chat.running && !chat.booting && chat.status !== 'starting' && chat.status !== 'closed'); }
-function cgShouldAutoReconnect(chat) { var ts = cgActivityMs(chat); return cgReconnectable(chat) && !!ts && (Date.now() - ts) <= CG_AUTO_RECONNECT_MS; }
+function cgShouldAutoReconnect(chat) {
+  if (!cgReconnectable(chat)) return false;
+  if (chat && chat.status === 'error') {
+    var err = String(chat.lastError || '');
+    if (cgIsAuthError(err) || cgIsRateLimitError(err) || cgIsBrokenClientError(err)) return false;
+  }
+  var ts = cgActivityMs(chat);
+  return !!ts && (Date.now() - ts) <= CG_AUTO_RECONNECT_MS;
+}
 function cgCompactTime(v) { var s = String(v || ''); return s.length >= 16 ? s.slice(5, 16) : short(s, 16); }
+function cgClockTime(v) { var t = cgTimeMs(v); if (!t) return ''; var d = new Date(t), p = function(n) { return String(n).padStart(2, '0'); }; return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+function cgFoldTimeHtml(m) {
+  var start = cgClockTime(m && (m.createdAt || m.updatedAt)); if (!start) return '';
+  var end = cgClockTime(m && m.updatedAt), title = end && end !== start ? (start + ' → ' + end) : start;
+  return '<span title="' + esc(title) + '" style="flex:none;font:600 10px/1 var(--mono);color:var(--dim);opacity:.75;font-variant-numeric:tabular-nums">' + esc(start) + '</span>';
+}
 function cgActivityLabel(chat) { var msgs = (chat && chat.messages) || [], m = msgs.length ? msgs[msgs.length - 1] : null; return cgCompactTime((m && (m.updatedAt || m.createdAt)) || (chat && (chat.lastMessageAt || chat.createdAt || chat.updatedAt)) || ''); }
 
 function cgPersistChatId(id) { try { if (num(id) > 0) localStorage.setItem('flowops.cockpit.chatId', String(num(id))); else localStorage.removeItem('flowops.cockpit.chatId'); } catch (e) {} }
@@ -62,6 +79,7 @@ function acpEnsureStyles() {
     '.cg-send-group{display:flex;align-items:center;gap:8px;margin-left:auto}.cg-send-progress{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;border:1px solid rgba(59,130,246,.32);background:rgba(59,130,246,.08);color:var(--accent);font:500 11.5px/1 var(--sans);white-space:nowrap}' +
     '.cg-src-acts .btn.sm,.cg-ctx-box .btn.sm{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.cg-src-acts .btn.sm svg,.cg-ctx-box .btn.sm svg,.acp-actions .btn.sm svg{width:12.5px;height:12.5px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}' +
     '.cg-harness-picker{position:relative;display:inline-flex;min-width:184px;flex:none}.cg-harness-trigger{width:100%;min-height:30px;padding:3px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);font:600 12px/1.2 var(--sans);display:flex;align-items:center;gap:7px;cursor:pointer;text-align:left;transition:border-color .12s,box-shadow .12s,background .12s}.cg-harness-trigger:hover{border-color:var(--line-strong);background:var(--surface-2)}.cg-harness-trigger:focus-visible{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.cg-harness-trigger:disabled{opacity:.55;cursor:not-allowed}.cg-harness-current{display:flex;align-items:center;gap:7px;min-width:0;flex:1}.cg-harness-current .harness-ico,.cg-harness-option .harness-ico{width:20px;height:20px;flex:none}.cg-harness-current .harness-ico svg,.cg-harness-option .harness-ico svg{width:16px;height:16px}.cg-harness-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cg-harness-tag{margin-left:auto;padding:1px 5px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font:700 9.5px/1.4 var(--mono);letter-spacing:.03em;flex:none}.cg-harness-chevron{width:12px;height:12px;color:var(--dim);transition:transform .14s ease;flex:none}.cg-harness-picker.open .cg-harness-chevron{transform:rotate(90deg)}.cg-harness-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:80;width:max(100%,248px);max-height:326px;overflow:auto;padding:5px;border:1px solid var(--glass-rim,var(--line));border-radius:12px;background:var(--glass-bg,var(--surface));box-shadow:0 14px 36px rgba(2,8,23,.24);backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.cg-harness-option{width:100%;padding:7px 8px;border:0;border-radius:8px;background:transparent;color:var(--ink);font:600 12px/1.25 var(--sans);display:flex;align-items:center;gap:8px;cursor:pointer;text-align:left}.cg-harness-option:hover,.cg-harness-option:focus-visible{background:var(--surface-2);outline:none}.cg-harness-option.active{background:var(--accent-soft);color:var(--accent)}.cg-harness-option.active .cg-harness-tag{background:var(--accent);color:var(--accent-contrast,#fff)}' +
+    '.cg-file-upload-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px dashed color-mix(in srgb,var(--violet,#8B5CF6) 38%,var(--line-strong));border-radius:9px;background:color-mix(in srgb,var(--violet-soft,rgba(139,92,246,.12)) 55%,var(--surface));color:var(--ink);font:600 11.5px/1.2 var(--sans);cursor:pointer;transition:border-color .14s,background .14s,color .14s,transform .12s}.cg-file-upload-btn:hover{border-style:solid;border-color:var(--violet,#8B5CF6);background:var(--violet-soft,rgba(139,92,246,.16));color:var(--ink);transform:translateY(-1px)}.cg-file-upload-btn.has-files{border-style:solid;border-color:var(--violet,#8B5CF6);color:var(--violet,#8B5CF6)}' +
     '@media(max-width:720px){.acp-shell{width:calc(100vw - 16px);height:calc(100vh - 16px);border-radius:16px}.acp-head{padding:13px 14px;flex-wrap:wrap}.acp-actions{width:100%;justify-content:flex-start}.acp-body{padding:13px 14px 16px}.cg-context-toolbar{padding:8px 14px}.cg-context-search{flex:1 1 170px;width:auto}.cg-assign-grid{grid-template-columns:1fr}.cg-assign-footer{justify-content:flex-start}.cg-msg-col.user{max-width:92%}.cg-msg-foot{opacity:1}}';
   document.head.appendChild(st);
 }
@@ -261,6 +279,7 @@ function acpConnectChat(withContext) {
     taskId: acpChatUi.taskId,
     harness: acpChatUi.harness,
     cwd: ($('wb-cwd') && $('wb-cwd').value) || cgState.cwd || '',
+    projectKey: ((acpChatUi.taskDetail || {}).task || {}).project || '',
     permissionMode: ($('wb-perm') && $('wb-perm').value) || cgState.permissionMode || 'default'
   };
   if (withContext) {
@@ -409,6 +428,19 @@ function cgChatHarnesses() {
   return items.filter(function(h) { return h.supportsChat || h.supportsAcp || (h.supportsExec && h.kind === 'cli'); });
 }
 
+// 目标客户端下拉只列「已安装/可用」的客户端；当前会话绑定的客户端即使后来
+// 被卸载也保留一项（tag 显示未安装），否则打开旧会话时下拉为空、看不出目标。
+function cgAvailableChatHarnesses() {
+  var all = cgChatHarnesses();
+  var list = all.filter(function(h) { return h.available; });
+  var cur = (cgState.detail && cgState.detail.harness) || cgState.harness || '';
+  if (cur && !list.some(function(h) { return h.id === cur; })) {
+    var missing = all.find(function(h) { return h.id === cur; });
+    list.push(missing || {id: cur, label: cur, available: false});
+  }
+  return list;
+}
+
 function cgHarnessTag(h) {
   return h.supportsApiStream ? 'API' : (h.available ? (h.supportsAcp ? 'ACP' : 'CLI') : acpText('未安装', 'N/A'));
 }
@@ -420,6 +452,15 @@ function cgHarnessIconHtml(id, label) {
 function cgRenderHarnessPicker(items, selected) {
   var trigger = $('cg-harness-trigger'), menu = $('cg-harness-menu');
   if (!trigger || !menu) return;
+  if (!items.length) {
+    trigger.innerHTML = '<span class="cg-harness-current"><span class="cg-harness-name">' + esc(acpText('无可用客户端', 'No client')) + '</span></span>';
+    trigger.disabled = true;
+    trigger.title = acpText('没有已安装且可对话的客户端——请到 Harness 中心安装或配置', 'No installed chat-capable client — install or configure one in Harness Center');
+    menu.innerHTML = '<div class="cg-harness-empty" style="padding:10px 12px;font-size:12px;color:var(--dim)">' +
+      esc(acpText('尚未安装任何可对话客户端。请到「Harness 中心」安装后回到这里。', 'No chat-capable client installed yet. Install one from Harness Center, then come back.')) + '</div>';
+    return;
+  }
+  trigger.disabled = false;
   var active = items.find(function(h) { return h.id === selected; }) || items[0] || {id: selected || 'unknown', label: selected || 'CLI'};
   var tag = cgHarnessTag(active);
   trigger.innerHTML = '<span class="cg-harness-current">' + cgHarnessIconHtml(active.id, active.label) +
@@ -479,13 +520,13 @@ function cgHarnessAvatarHtml(harness) {
 }
 
 function cgPickDefaultHarness() {
-  var list = cgChatHarnesses();
+  var list = cgChatHarnesses().filter(function(h) { return h.available; });
   var preferred = ['codex', 'claude-code', 'devin', 'codebuddy', 'agy', 'opencode', 'gemini-cli', 'aider'];
   for (var i = 0; i < preferred.length; i++) {
-    var h = list.find(function(x) { return x.id === preferred[i] && x.available; });
+    var h = list.find(function(x) { return x.id === preferred[i]; });
     if (h) return h.id;
   }
-  return (list[0] && list[0].id) || 'codex';
+  return (list[0] && list[0].id) || '';
 }
 
 function cgBypassModeFor(harness) {
@@ -514,7 +555,8 @@ function cgIconSvg(name) {
     check: '<path d="M3.5 8.5 6.5 11.5 12.5 4.8"/>',
     edit: '<path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4l-2.9.7.7-2.9z"/>',
     resend: '<path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7"/>',
-    toInput: '<path d="M7.5 4.5 4 8l3.5 3.5M4.5 8H11a2.5 2.5 0 0 1 2.5 2.5v2"/>'
+    toInput: '<path d="M7.5 4.5 4 8l3.5 3.5M4.5 8H11a2.5 2.5 0 0 1 2.5 2.5v2"/>',
+    file: '<path d="M9.2 2.6H5.4a1.2 1.2 0 0 0-1.2 1.2v8.4a1.2 1.2 0 0 0 1.2 1.2h5.2a1.2 1.2 0 0 0 1.2-1.2V5.4z"/><path d="M9.2 2.6v2.8h2.8"/>'
   };
   return '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">' + (paths[name] || '') + '</svg>';
 }
@@ -542,6 +584,7 @@ function cgMountWorkspace() {
   if (!root.querySelector('.cg-main')) {
     cgBuildShell(root);
   }
+  cgLoadProjects(false);
   cgLoadModels(cgState.harness);
   cgRenderSelectors();
   cgRenderHeader();
@@ -559,6 +602,84 @@ function cgMountWorkspace() {
 function cgUnmountWorkspace() {
   cgState.mounted = false; clearTimeout(cgState.pollTimer); cgState.pollTimer = 0;
   clearInterval(acpChatUi.timer); clearTimeout(acpChatUi.previewTimer); acpChatUi.timer = 0;
+}
+
+function cgLoadProjects(force) {
+  if (cgState.projectsLoading || (cgState.projects.length && !force)) return;
+  var request = ++cgState.projectRequest, items = [];
+  cgState.projectsLoading = true;
+  function loadPage(n) {
+    return fetchJson('/_board/api/projects?page=' + n + '&pageSize=100', {headers:headers()}, 7000).then(function(res) {
+      if (request !== cgState.projectRequest) return;
+      if (!res.ok || !res.body || !res.body.ok) throw new Error((res.body && res.body.error) || res.error || acpText('项目列表加载失败', 'Could not load projects'));
+      var batch = Array.isArray(res.body.items) ? res.body.items : (Array.isArray(res.body.projects) ? res.body.projects : []);
+      batch.forEach(function(p) { if (p && p.key && p.status !== 'archived') items.push(p); });
+      var pages = Math.max(1, num(res.body.pages || 1));
+      if (n < pages && n < 8) return loadPage(n + 1);
+      cgState.projects = items;
+      cgState.projectIndex = Object.create(null);
+      items.forEach(function(project) { if (project.key) cgState.projectIndex[project.key] = project; });
+      cgState.projectOptionsHtml = items.map(function(project) {
+        return '<option value="' + esc(project.key) + '" title="' + esc(project.rootPath || '') + '">' + esc(project.label || project.key) + '</option>';
+      }).join('');
+      cgState.projectRevision++;
+      cgState.projectsLoading = false;
+      cgRenderProjectSelect();
+      cgRenderSelectors();
+    });
+  }
+  loadPage(1).catch(function(err) {
+    if (request !== cgState.projectRequest) return;
+    cgState.projectsLoading = false;
+    logOp((err && err.message) || acpText('项目列表加载失败', 'Could not load projects'), true);
+    cgRenderProjectSelect();
+  });
+}
+
+function cgRenderProjectSelect() {
+  var sel = $('cg-project-sel'); if (!sel) return;
+  var locked = typeof gpIsLocked === 'function' && gpIsLocked();
+  if (locked) cgState.projectKey = gpGetProject();
+  var selected = cgState.projectKey || '';
+  var unknownKey = selected && !cgState.projectIndex[selected] ? selected : '';
+  var lang = document.documentElement.lang || '';
+  if (sel.dataset.projectRevision !== String(cgState.projectRevision) || sel.dataset.unknownKey !== unknownKey || sel.dataset.lang !== lang) {
+    var opts = '<option value="">' + esc(acpText('自动判断项目', 'Detect from request')) + '</option>' + cgState.projectOptionsHtml;
+    if (unknownKey) opts += '<option value="' + esc(unknownKey) + '">' + esc(unknownKey) + '</option>';
+    sel.innerHTML = opts;
+    sel.dataset.projectRevision = String(cgState.projectRevision);
+    sel.dataset.unknownKey = unknownKey;
+    sel.dataset.lang = lang;
+  }
+  sel.value = selected;
+  sel.classList.toggle('pinned', !!selected);
+  var baseDisabled = !!(cgState.sending || cgState.projectUpdating || (cgState.chatId && !cgState.detail) || (cgState.detail && (cgState.detail.running || cgState.detail.booting || cgState.detail.status === 'starting')));
+  var proj = selected && cgState.projectIndex[selected];
+  var unlockedTitle = selected
+    ? acpText('已绑定项目：' + ((proj && proj.label) || selected) + (proj && proj.rootPath ? (' (' + proj.rootPath + ')') : '') + ' — 本会话仅修改该项目，节约 Token', 'Pinned project: ' + selected)
+    : acpText('不绑定项目；按对话内容自动匹配网关注册项目', 'No pinned project; auto-detect from request');
+  if (typeof gpApplyLockState === 'function') {
+    gpApplyLockState(sel, { value: selected, baseDisabled: baseDisabled, unlockedTitle: unlockedTitle });
+  } else {
+    sel.disabled = baseDisabled;
+    sel.title = unlockedTitle;
+  }
+}
+
+function cgSyncSendBtnState() {
+  var btn = $('cg-send-btn'); if (!btn) return;
+  var chat = cgState.detail;
+  var isRun = !!(chat && chat.running);
+  var isBooting = !!(chat && (chat.booting || chat.status === 'starting'));
+  var isStoppable = isRun || isBooting;
+  var inp = $('cg-input');
+  var hasContent = !!(
+    (inp && inp.value && inp.value.trim()) ||
+    (cgState.attachments && cgState.attachments.length) ||
+    cgStateInitFiles().some(function(a) { return a.id && !a.uploading; })
+  );
+  btn.classList.toggle('has-draft', !isStoppable && !cgState.sending && hasContent);
+  btn.classList.toggle('is-sending', !!cgState.sending && !isStoppable);
 }
 
 function cgBuildShell(root) {
@@ -580,6 +701,7 @@ function cgBuildShell(root) {
         '<div class="cg-head-left">' +
           '<button type="button" class="btn sm" id="cg-toggle-side" title="' + esc(acpText('折叠会话列表', 'Toggle sessions')) + '">' + gatewayIcon('panel-left') + '</button>' +
           '<span class="cg-target-label" id="cg-target-label">' + esc(acpText('目标客户端', 'Destination')) + '</span><div class="cg-harness-picker" id="cg-harness-picker"><button type="button" class="cg-harness-trigger" id="cg-harness-trigger" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="cg-target-label cg-harness-trigger"></button><div class="cg-harness-menu" id="cg-harness-menu" role="listbox" hidden></div></div><select id="cg-harness-sel" class="cg-cli-select" hidden tabindex="-1" aria-hidden="true"></select>' +
+          '<label for="cg-project-sel" class="cg-target-label">' + esc(acpText('项目', 'Project')) + '</label><select id="cg-project-sel" class="cg-project-picker" aria-label="' + esc(acpText('绑定网关项目', 'Bind gateway project')) + '"></select>' +
           '<span id="cg-task-pill"></span>' +
           '<span id="cg-status-pill"></span>' +
           '<span id="cg-usage-pill" class="chip" style="display:none"></span>' +
@@ -604,7 +726,9 @@ function cgBuildShell(root) {
       '<div class="cg-composer-wrap">' +
         '<div class="cg-composer">' +
           '<div id="cg-attach-bar" class="cg-attach-bar" style="display:none"></div>' +
-          '<textarea id="cg-input" rows="2" placeholder="' + esc(acpText('输入交接意图或追问给目标 CLI… Enter 发送，Shift+Enter 换行', 'Describe handoff intent or message the CLI… Enter to send')) + '"></textarea>' +
+          '<div id="cg-file-bar" class="cg-attach-bar" style="display:none"></div>' +
+          '<textarea id="cg-input" rows="2" placeholder="' + esc(acpText('输入交接意图或追问给目标 CLI… Enter 发送，Shift+Enter 换行（支持粘贴截图、拖拽或点击上传附件）', 'Describe handoff intent or message the CLI… Enter to send (paste, drag & drop, or click Attach)')) + '"></textarea>' +
+          '<input type="file" id="cg-file-input" hidden multiple accept="image/*,.pdf,.txt,.md,.markdown,.json,.csv,.tsv,.yaml,.yml,.xml,.html,.htm,.css,.js,.ts,.tsx,.jsx,.vue,.py,.java,.go,.rs,.c,.cpp,.h,.hpp,.sh,.bat,.ps1,.sql,.log,.conf,.ini,.env,.toml,.docx,.xlsx,.pptx,.zip">' +
           '<div class="cg-composer-bar">' +
             '<div class="cg-controls">' +
               '<select id="cg-model-sel" title="Model"></select>' +
@@ -612,6 +736,7 @@ function cgBuildShell(root) {
               '<select id="cg-perm-sel" title="Permission / Sandbox"></select>' +
               '<button type="button" class="btn sm cg-bypass-btn off" id="cg-bypass-toggle" aria-pressed="false" title="' + esc(acpText('Bypass 当前已关闭（需确认权限）。点击一键开启免确认自动放行', 'Bypass is OFF (approval required). Click to enable auto-approve')) + '">' + cgIconSvg('bolt') + '<span class="cg-bypass-dot"></span><span>' + esc(acpText('Bypass 已关闭', 'Bypass OFF')) + '</span></button>' +
               '<select id="cg-cwd-sel" title="Worktree / CWD"></select>' +
+              '<button type="button" class="cg-file-upload-btn" id="cg-file-btn" title="' + esc(acpText('选择上传多种格式附件（图片自动无损压缩，PDF/文档/代码/日志/压缩包等直接随消息解析）', 'Attach files (images, PDF, docs, code, logs, archives)')) + '"><svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 7.5 7.9 11.1a2.6 2.6 0 0 1-3.7-3.7l4.5-4.5a1.75 1.75 0 0 1 2.5 2.5l-4.4 4.4a.9.9 0 0 1-1.3-1.3l4-4"/></svg><span id="cg-file-btn-label">' + esc(acpText('上传附件', 'Attach')) + '</span></button>' +
             '</div>' +
             '<div class="cg-send-group">' +
               '<span id="cg-send-progress" class="cg-send-progress" style="display:none"></span>' +
@@ -673,7 +798,7 @@ function cgSyncChromeButtons() {
 function cgRenderSelectors() {
   var hSel = $('cg-harness-sel');
   if (hSel) {
-    var items = cgChatHarnesses();
+    var items = cgAvailableChatHarnesses();
     var hVal = cgState.harness || cgPickDefaultHarness();
     hSel.innerHTML = items.map(function(h) {
       var tag = cgHarnessTag(h);
@@ -728,12 +853,14 @@ function cgRenderSelectors() {
     var byBtn = $('cg-bypass-toggle');
     if (byBtn) {
       var on = cgIsBypass(curP, cgState.harness);
+      var appliedP = (cgState.detail && cgState.detail.meta && cgState.detail.meta.appliedPermissionMode) || '';
+      var appliedHint = appliedP ? acpText(' · CLI 实测生效: ' + appliedP, ' · CLI applied: ' + appliedP) : '';
       byBtn.classList.toggle('on', on);
       byBtn.classList.toggle('off', !on);
       byBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      byBtn.title = on
+      byBtn.title = (on
         ? acpText('Bypass 免确认自动放行已开启：CLI 将自动执行文件修改与命令。点击切回默认权限', 'Bypass auto-approve is ON. Click to switch back to default permissions')
-        : acpText('Bypass 当前已关闭（需确认权限）。点击一键开启免确认自动放行', 'Bypass is OFF (approval required). Click to enable auto-approve');
+        : acpText('Bypass 当前已关闭（需确认权限）。点击一键开启免确认自动放行', 'Bypass is OFF (approval required). Click to enable auto-approve')) + appliedHint;
       byBtn.innerHTML = cgIconSvg('bolt') + '<span class="cg-bypass-dot"></span><span>' + esc(on ? acpText('Bypass 已开启', 'Bypass ON') : acpText('Bypass 已关闭', 'Bypass OFF')) + '</span>';
     }
     var compEl = document.querySelector('.cg-composer');
@@ -741,15 +868,53 @@ function cgRenderSelectors() {
   }
   var cSel = $('cg-cwd-sel');
   if (cSel) {
+    var locked = typeof gpIsLocked === 'function' && gpIsLocked();
+    if (locked) {
+      cgState.projectKey = gpGetProject();
+      var gpInfo = cgState.projectIndex[cgState.projectKey];
+      if (gpInfo && gpInfo.rootPath) cgState.cwd = gpInfo.rootPath;
+    }
     var wts = (state.harnesses && state.harnesses.worktrees) || [];
-    var html = wts.map(function(w) {
-      return '<option value="' + esc(w.path) + '"' + (w.path === cgState.cwd ? ' selected' : '') + '>' + esc(w.name) + '</option>';
+    var projs = cgState.projects || [];
+    var pinnedProj = cgState.projectKey || '';
+    var html = '';
+    if (projs.length) {
+      html += '<optgroup label="' + esc(acpText('网关注册项目（绑定省 Token）', 'Registered Projects')) + '">';
+      projs.forEach(function(p) {
+        var val = 'project:' + p.key;
+        html += '<option value="' + esc(val) + '"' + (pinnedProj === p.key ? ' selected' : '') + ' title="' + esc(p.rootPath || '') + '">' + esc('[' + acpText('项目', 'Proj') + '] ' + (p.label || p.key)) + '</option>';
+      });
+      html += '</optgroup>';
+    }
+    var wtOpts = wts.map(function(w) {
+      var selAttr = (!pinnedProj && w.path === cgState.cwd) ? ' selected' : '';
+      return '<option value="' + esc(w.path) + '"' + selAttr + '>' + esc(w.name) + '</option>';
     }).join('');
-    if (cgState.cwd && !wts.some(function(w) { return w.path === cgState.cwd; })) {
-      html = '<option value="' + esc(cgState.cwd) + '" selected>' + esc(short(cgState.cwd, 26)) + '</option>' + html;
+    if (!pinnedProj && cgState.cwd && !wts.some(function(w) { return w.path === cgState.cwd; })) {
+      wtOpts = '<option value="' + esc(cgState.cwd) + '" selected>' + esc(short(cgState.cwd, 26)) + '</option>' + wtOpts;
+    }
+    if (wtOpts) {
+      html += projs.length ? ('<optgroup label="' + esc(acpText('工作区目录', 'Worktrees')) + '">' + wtOpts + '</optgroup>') : wtOpts;
     }
     cSel.innerHTML = html;
+    var cwdDisabled = !!(cgState.sending || cgState.projectUpdating || (cgState.detail && (cgState.detail.running || cgState.detail.booting)));
+    if (typeof gpApplyLockState === 'function') {
+      gpApplyLockState(cSel, locked ? { value: 'project:' + pinnedProj, label: '[' + acpText('项目', 'Proj') + '] ' + pinnedProj } : { baseDisabled: cwdDisabled, unlockedTitle: 'Worktree / CWD' });
+    } else {
+      cSel.disabled = cwdDisabled;
+    }
   }
+  var srcProjEl = $('cg-src-proj');
+  if (srcProjEl) {
+    var srcLocked = typeof gpIsLocked === 'function' && gpIsLocked();
+    srcProjEl.checked = srcLocked ? true : !!cgState.sourceProjectOnly;
+    if (typeof gpApplyLockState === 'function') {
+      gpApplyLockState(srcProjEl, { baseDisabled: false, unlockedTitle: '' });
+    } else {
+      srcProjEl.disabled = srcLocked;
+    }
+  }
+  cgRenderProjectSelect();
 }
 
 function cgLoadModels(harness) {
@@ -775,10 +940,14 @@ function cgRenderPager(el, page, pageSize, total, attr) {
 }
 
 function cgRefreshList(autoSelect) {
+  var reqId = ++cgState.chatListRequest;
   var q = new URLSearchParams({limit: cgState.chatPageSize, offset: (cgState.chatPage - 1) * cgState.chatPageSize});
   if (cgState.search.trim()) q.set('q', cgState.search.trim());
   if (cgState.historyClient) q.set('client', cgState.historyClient);
+  var gp = typeof gpGetProject === 'function' ? gpGetProject() : '';
+  if (gp) q.set('project', gp);
   fetchJson('/_board/api/chat/list?' + q.toString(), {headers:headers()}, 7000).then(function(res) {
+    if (reqId !== cgState.chatListRequest) return;
     if (!res.ok || !res.body || !res.body.ok) return;
     cgState.chats = (res.body.items || []).sort(cgRecentFirst);
     cgState.chatTotal = num(res.body.total != null ? res.body.total : cgState.chats.length);
@@ -811,12 +980,13 @@ function cgRenderSidebar() {
     var preview = String(c.lastMessage || '').replace(/\s+/g, ' ').trim() || acpText('还没有消息，点击继续这次交接', 'No messages yet — open to continue this handoff');
     var pulse = c.running ? '<span class="cg-pulse"></span>' : '';
     var tag = client + (c.taskId ? (' · #' + c.taskId) : '');
+    var projBadge = c.projectKey ? ('<span class="cg-sess-proj" title="' + esc(c.projectKey) + '">' + esc((cgState.projectIndex[c.projectKey] && cgState.projectIndex[c.projectKey].label) || c.projectKey) + '</span>') : '';
     var state = c.running ? acpText('进行中', 'live') : ((c.disconnected || c.status === 'interrupted') ? acpText('待连接', 'offline') : (c.status === 'error' ? acpText('错误', 'error') : ''));
     return '<div class="cg-sess' + active + '" data-cg-sess="' + c.id + '">' +
       harnessIconTileHtml(clientFamilyOf(c.harness) === 'other' ? 'unknown' : clientFamilyOf(c.harness)) +
       '<div class="cg-sess-body"><div class="cg-sess-top"><div class="cg-sess-title" title="' + esc(client + ' · ' + title) + '">' + esc(title) + '</div><span class="cg-sess-time">' + esc(cgCompactTime(c.lastMessageAt || c.updatedAt)) + '</span></div>' +
       '<div class="cg-sess-preview" title="' + esc(preview) + '">' + esc(preview) + '</div>' +
-      '<div class="cg-sess-meta">' + pulse + '<span class="cg-sess-tag">' + esc(tag) + '</span><span class="cg-sess-count">' + num(c.messageCount) + acpText(' 条', ' msgs') + '</span>' + (state ? '<span class="cg-sess-state">' + esc(state) + '</span>' : '') + '</div></div>' +
+      '<div class="cg-sess-meta">' + pulse + '<span class="cg-sess-tag">' + esc(tag) + '</span>' + projBadge + '<span class="cg-sess-count">' + num(c.messageCount) + acpText(' 条', ' msgs') + '</span>' + (state ? '<span class="cg-sess-state">' + esc(state) + '</span>' : '') + '</div></div>' +
       '<button type="button" class="cg-sess-del" data-cg-del="' + c.id + '" title="' + esc(acpText('关闭会话', 'Close session')) + '">' + gatewayIcon('close') + '</button></div>';
   }).join('');
 }
@@ -826,24 +996,35 @@ function cgRecentFirst(a, b) { return String(b.updatedAt || '').localeCompare(St
 function cgSwitchDraft(key) {
   if (key === cgState.draftKey) return;
   var input = $('cg-input');
-  cgState.drafts[cgState.draftKey] = {text: input ? input.value : cgState.draftText, attachments: cgState.attachments};
+  cgState.drafts[cgState.draftKey] = {text: input ? input.value : cgState.draftText, attachments: cgState.attachments, fileAttachments: cgStateInitFiles(), projectKey: cgState.projectKey || ''};
   cgState.draftKey = key;
   var next = cgState.drafts[key] || {};
   cgState.draftText = next.text || '';
   cgState.attachments = next.attachments || [];
+  cgState.fileAttachments = next.fileAttachments || [];
+  var defProj = (typeof gpIsLocked === 'function' && gpIsLocked()) ? gpGetProject() : '';
+  cgState.projectKey = next.projectKey || defProj;
+  cgState.optimisticUserMsg = null;
   if (input) { input.value = cgState.draftText; input.style.height = 'auto'; }
   cgRenderAttachBar();
+  cgRenderFileBar();
+  cgSyncSendBtnState();
 }
 
 function cgSelectSession(chatId, harness, taskId) {
   var selected = cgState.chats.find(function(c) { return num(c.id) === num(chatId); }) || {};
+  var nextChatId = num(chatId);
   var nextTask = num(taskId == null ? selected.taskId : taskId);
   var taskChanged = cgState.taskId !== nextTask;
+  var promptHost = $('cg-connect-overlay');
+  var promptChatId = promptHost && !promptHost.hidden ? num(promptHost.dataset.chatKey) : 0;
+  if (promptChatId && promptChatId !== nextChatId) cgState.connectPromptDismissed[promptChatId] = true;
   cgSwitchDraft('chat:' + chatId);
-  cgState.chatId = num(chatId);
+  cgState.chatId = nextChatId;
   cgPersistChatId(cgState.chatId);
-  cgState.autoReconnectChatId = cgState.chatId; delete cgState.connectPromptDismissed[cgState.chatId];
+  cgState.autoReconnectChatId = cgState.chatId;
   cgState.harness = harness || selected.harness || cgState.harness;
+  cgState.projectKey = selected.projectKey || '';
   cgState.taskId = nextTask;
   cgState.detail = num((cgState.detail || {}).id) === cgState.chatId ? cgState.detail : null;
   cgState.msgSigs = Object.create(null);
@@ -880,6 +1061,7 @@ function cgOpenTaskDraft(taskId, source) {
   cgState.permissionMode = 'default';
   cgState.effort = '';
   cgState.cwd = task.worktree || '';
+  cgState.projectKey = task.project || '';
   [cgTaskSource(taskId, task), source].forEach(function(item) {
     if (item && !cgState.attachments.some(function(a) { return a.key === item.key; })) cgState.attachments.push(item);
   });
@@ -893,8 +1075,10 @@ function cgOpenTaskDraft(taskId, source) {
 function cgRefreshDetail() {
   if (!cgState.chatId) return;
   var reqChatId = num(cgState.chatId);
+  var reqSeq = ++cgState.detailRequest;
+  cgState.lastDetailAt = Date.now();
   fetchJson('/_board/api/chat/detail?id=' + encodeURIComponent(reqChatId), {headers:headers()}, 6000).then(function(res) {
-    if (num(cgState.chatId) !== reqChatId) return;
+    if (reqSeq !== cgState.detailRequest || num(cgState.chatId) !== reqChatId) return;
     if (!res.ok || !res.body || !res.body.ok || !res.body.chat) {
       if (res.status === 404 || (res.body && res.body.ok === false)) {
         cgState.chatId = 0;
@@ -910,18 +1094,26 @@ function cgRefreshDetail() {
       return;
     }
     var chat = res.body.chat;
+    var selectorsChanged = cgState.harness !== (chat.harness || cgState.harness) ||
+      cgState.model !== (chat.model || '') ||
+      cgState.permissionMode !== (chat.permissionMode || 'default') ||
+      cgState.effort !== (chat.effort || '') ||
+      cgState.cwd !== (chat.cwd || cgState.cwd) ||
+      cgState.projectKey !== (chat.projectKey || '');
     cgState.detail = chat;
     cgState.harness = chat.harness || cgState.harness;
     cgState.model = chat.model || '';
     cgState.permissionMode = chat.permissionMode || 'default';
     cgState.effort = chat.effort || '';
     cgState.cwd = chat.cwd || cgState.cwd;
+    cgState.projectKey = chat.projectKey || '';
     if (cgState.taskId !== num(chat.taskId)) {
       cgState.taskId = num(chat.taskId);
       cgRefreshSources(false);
     }
     cgLoadModels(cgState.harness);
-    cgRenderSelectors();
+    if (selectorsChanged) cgRenderSelectors();
+    else cgRenderProjectSelect();
     cgRenderHeader();
     cgRenderThread();
     cgRenderContextAudit();
@@ -939,12 +1131,24 @@ function cgSchedulePoll(overrideMs) {
   if (!cgState.mounted || document.hidden) return;
   var ps = cgState.detail && cgState.detail.meta && cgState.detail.meta.pendingSeed && cgState.detail.meta.pendingSeed.status;
   var running = !!(cgState.detail && (cgState.detail.running || cgState.detail.booting || cgState.detail.status === 'starting' || ps === 'pending' || ps === 'sending'));
-  var delay = typeof overrideMs === 'number' ? overrideMs : (running ? 450 : 4000);
+  var delay = typeof overrideMs === 'number' ? overrideMs : (running ? 350 : 5000);
   cgState.pollTimer = setTimeout(function() {
     if (!cgState.mounted || document.hidden) return;
     if (cgState.chatId) cgRefreshDetail();
     if (running) cgRefreshList(false);
   }, delay);
+}
+
+function cgOnSseChange() {
+  if (!cgState.mounted || document.hidden || !cgState.chatId) return;
+  clearTimeout(cgState.sseTimer);
+  cgState.sseTimer = setTimeout(function() {
+    if (!cgState.mounted || document.hidden || !cgState.chatId) return;
+    var active = !!(cgState.detail && (cgState.detail.running || cgState.detail.booting || cgState.detail.status === 'starting'));
+    if (active || (Date.now() - (cgState.lastDetailAt || 0)) >= 180) {
+      cgRefreshDetail();
+    }
+  }, 70);
 }
 
 function cgReconnectSession(chatId, isAuto) {
@@ -956,6 +1160,7 @@ function cgReconnectSession(chatId, isAuto) {
   cgRenderHeader();
   acpPost('chat/open', {
     chatId: id, taskId: cgState.taskId || 0, harness: cgState.harness, cwd: cgState.cwd || '',
+    projectKey: cgState.projectKey || '',
     model: cgState.model || '', permissionMode: cgState.permissionMode || 'default', effort: cgState.effort || ''
   }, 20000).then(function(res) {
     if (cgState.reconnectingChatId === id) cgState.reconnectingChatId = 0;
@@ -984,24 +1189,74 @@ function cgConnectPromptHtml(chat) {
     '<div class="cg-connect-orb" aria-hidden="true"><i></i><b></b></div>' +
     '<div class="cg-connect-kicker">' + esc(acpText('连接休眠', 'Connection paused')) + '</div>' +
     '<h3>' + esc(acpText('会话还在，连接已休眠', 'The session is intact, but offline')) + '</h3>' +
-    '<p>' + esc(acpText('历史对话已保留。超过 30 分钟未活动，为避免误唤醒后台客户端，这次不会自动重连。', 'History is preserved. After 30 minutes of inactivity the client is not auto-restarted.')) + '</p>' +
+    '<p>' + esc(acpText('历史对话已保留。超过 30 分钟未活动，为避免误唤醒后台客户端，这次不会自动重连；点击其它会话也会关闭此提示。', 'History is preserved. After 30 minutes of inactivity the client is not auto-restarted; selecting another chat closes this notice.')) + '</p>' +
     '<div class="cg-connect-meta">' + esc(acpText('最近活跃 ', 'Last active ') + last + acpText(' · 30 分钟内再次打开会自动连接', ' · reopening within 30m auto-connects')) + '</div>' +
     '<div class="cg-connect-actions"><button type="button" class="btn primary" data-cg-reconnect>' + esc(acpText('立即快速连接', 'Connect now')) + '</button><button type="button" class="btn" data-cg-connect-dismiss>' + esc(acpText('先看看记录', 'Review history')) + '</button></div></div>';
 }
 
 function cgRenderConnectPrompt() {
+  // 断联时不再弹出居中遮罩阻断阅读或输入；直接输入发送即可自动重连并发送。
   var host = $('cg-connect-overlay'); if (!host) return;
-  var chat = cgState.detail, id = num(chat && chat.id);
-  var busy = !!(chat && (chat.running || chat.booting || chat.status === 'starting')) || (id && cgState.reconnectingChatId === id);
-  var show = !!(id && cgReconnectable(chat) && !busy && !cgState.connectPromptDismissed[id] && (!cgShouldAutoReconnect(chat) || cgState.reconnectAttemptedChatId === id));
-  if (!show) { host.hidden = true; host.innerHTML = ''; delete host.dataset.chatKey; return; }
-  if (host.dataset.chatKey !== String(id)) { host.dataset.chatKey = String(id); host.innerHTML = cgConnectPromptHtml(chat); } host.hidden = false;
+  host.hidden = true;
+  host.innerHTML = '';
+  delete host.dataset.chatKey;
 }
 
 function cgIsAuthError(msg) {
   var s = String(msg || '').toLowerCase();
   if (!s) return false;
   return /not logged in|auth login|requires login|unauthorized|invalid api key|api_key|api key|401|未登录|请先登录|认证|登录/.test(s);
+}
+
+function cgIsRateLimitError(msg) {
+  var s = String(msg || '').toLowerCase();
+  if (!s) return false;
+  return /\b429\b|rate[\s_-]*limit|too many requests|quota exceeded|overloaded|resource_exhausted|请求过于频繁|限流|配额/.test(s);
+}
+
+// CLI shim 能解析到，但进程一启动就崩：典型的「入口模块缺失 / 安装已损坏」，
+// 不是登录态问题——应引导一键重装（官方包会覆盖损坏的 shim），而不是让用户去登一个起不来的 CLI。
+function cgIsBrokenClientError(msg) {
+  var s = String(msg || '').toLowerCase();
+  if (!s) return false;
+  return /module_not_found|cannot find module|enoent|no such file or directory|spawn\s+\S+\s+enoent|not recognized as an internal|is not recognized/.test(s);
+}
+
+function cgCliInstall(harness) {
+  if (!harness || cgState.cliInstalling[harness]) return;
+  cgState.cliInstalling[harness] = true;
+  cgRenderHeader();
+  var finish = function(err) {
+    delete cgState.cliInstalling[harness];
+    if (err) logOp(err, true);
+    cgRenderHeader();
+  };
+  var poll = function(attempt) {
+    acpPost('harnesses/install', {harness: harness, statusOnly: true}, 15000).then(function(res) {
+      var st = res.body && res.body.status;
+      if (st === 'succeeded') {
+        finish('');
+        logOp(acpText('客户端已修复安装，正在重连会话…', 'Client reinstalled; reconnecting…'));
+        cgReconnectSession(cgState.chatId, false);
+        if (cgState.lastSentChatId === num(cgState.chatId) && (cgState.lastSentText || cgState.lastSentAttachments.length)) {
+          var t = cgState.lastSentText, a = cgState.lastSentAttachments.slice();
+          setTimeout(function() { cgSendOrStop(t, a); }, 1200);
+        }
+        return;
+      }
+      if (st === 'failed') { finish((res.body && res.body.error) || acpText('自动修复安装失败', 'Repair install failed')); return; }
+      if (attempt < 120) setTimeout(function() { poll(attempt + 1); }, 2000);
+      else finish(acpText('修复安装超时，请在终端检查安装状态', 'Repair timed out; check install in a terminal'));
+    }).catch(function(err) {
+      finish((err && err.message) || acpText('修复安装状态查询失败', 'Failed to poll install status'));
+    });
+  };
+  acpPost('harnesses/install', {harness: harness}, 15000).then(function(res) {
+    if (!res.ok || !res.body || !res.body.ok) { finish((res.body && res.body.error) || acpText('自动发起修复安装失败', 'Failed to start repair install')); return; }
+    poll(0);
+  }).catch(function(err) {
+    finish((err && err.message) || acpText('自动发起修复安装失败', 'Failed to start repair install'));
+  });
 }
 
 function cgRenderHeader() {
@@ -1023,7 +1278,13 @@ function cgRenderHeader() {
       var cls = (chat.disconnected || chat.status === 'interrupted') ? 'warn' : (chat.status === 'ready' ? 'green' : ((chat.status === 'running' || chat.status === 'starting') ? 'blue' : (chat.status === 'error' ? 'red' : '')));
       var sidShort = chat.acpSessionId ? (' · ' + short(chat.acpSessionId, 10)) : '';
       var stLabel = (chat.disconnected && chat.status === 'ready') ? acpText('已断联（可续接）', 'Disconnected (resumable)') : (chat.status === 'interrupted' ? acpText('已中断（可续接）', 'Interrupted (resumable)') : acpStatusLabel(chat));
-      sp.innerHTML = '<span class="chip ' + cls + '" title="' + esc(chat.lastError || '') + '">' + esc(stLabel + sidShort) + '</span>';
+      var appliedPerm = (chat.meta && chat.meta.appliedPermissionMode) || '';
+      var permChip = '';
+      if (appliedPerm) {
+        var permWarn = cgIsBypass(appliedPerm, chat.harness);
+        permChip = ' <span class="chip' + (permWarn ? ' warn' : '') + '" title="' + esc(permWarn ? acpText('CLI 启动回报 (system/init) 实测已生效，覆盖默认配置文件', 'Verified via CLI startup (system/init), overriding default config') : acpText('CLI 启动回报 (system/init) 实测生效权限', 'Verified via CLI startup (system/init)')) + '">' + esc(acpText(permWarn ? 'CLI实测: ' : '权限实测: ', 'CLI: ') + appliedPerm) + '</span>';
+      }
+      sp.innerHTML = '<span class="chip ' + cls + '" title="' + esc(chat.lastError || '') + '">' + esc(stLabel + sidShort) + '</span>' + permChip;
     }
   }
   var bannerHost = $('cg-banner-host');
@@ -1033,18 +1294,47 @@ function cgRenderHeader() {
       var errMsg = chat.lastError || acpText('会话连接异常或进程已退出', 'Session connection failed');
       var seedErr = pendingSeed && pendingSeed.status === 'error' && pendingSeed.error && pendingSeed.error !== errMsg ? (' · ' + pendingSeed.error) : '';
       var retryLastBtn = cgState.lastSentChatId === cgState.chatId && (cgState.lastSentText || cgState.lastSentAttachments.length) ? '<button type="button" class="btn sm" data-cg-retry-last>' + esc(acpText('重试上一条', 'Retry last')) + '</button>' : '';
-      var loginBtn = (cgIsAuthError(errMsg + seedErr) && state.role === 'operator' && chat.harness)
-        ? '<button type="button" class="btn sm primary" data-cg-cli-login="' + esc(chat.harness) + '">' + esc(acpText('立即登录并接入', 'Login & Connect')) + '</button>'
+      var errFull = errMsg + seedErr;
+      var brokenClient = cgIsBrokenClientError(errFull);
+      var hInfo = (((state.harnesses && state.harnesses.items) || []).find(function(h) { return h.id === chat.harness; })) || null;
+      var canInstall = brokenClient && hInfo && hInfo.install && hInfo.install.canInstall;
+      var installUrl = brokenClient && hInfo && hInfo.install ? (hInfo.install.download || hInfo.install.docs || '') : '';
+      var canLogin = state.role === 'operator' && chat.harness && (!hInfo || !hInfo.login || hInfo.login.supported !== false);
+      var installBtn = '';
+      if (brokenClient && state.role === 'operator' && chat.harness) {
+        if (canInstall || !hInfo) {
+          var installing = !!cgState.cliInstalling[chat.harness];
+          installBtn = '<button type="button" class="btn sm primary" data-cg-cli-install="' + esc(chat.harness) + '"' + (installing ? ' disabled' : '') + '>' +
+            esc(installing ? acpText('正在修复安装…', 'Repairing install…') : acpText('一键修复安装', 'Repair install')) + '</button>';
+        } else if (installUrl) {
+          installBtn = '<a class="btn sm primary" target="_blank" rel="noopener noreferrer" href="' + esc(installUrl) + '">' +
+            esc(acpText('官方安装入口', 'Official installer')) + '</a>';
+        }
+      }
+      var loginBtn = ((cgIsAuthError(errFull) || brokenClient) && canLogin)
+        ? '<button type="button" class="btn sm' + (installBtn ? '' : ' primary') + '" data-cg-cli-login="' + esc(chat.harness) + '">' +
+          esc(brokenClient ? acpText('仍要发起登录', 'Login anyway') : acpText('立即登录并接入', 'Login & Connect')) + '</button>'
         : '';
-      bannerHost.innerHTML = '<div class="cg-banner err"><div class="cg-banner-text"><b>' + esc(acpText('会话连接失败：', 'Connection error: ')) + '</b>' + esc(errMsg + seedErr) + '</div><div class="cg-banner-actions">' + loginBtn + retryLastBtn + '<button type="button" class="btn sm' + (loginBtn ? '' : ' primary') + '" data-cg-reconnect>' + esc(acpText('重新连接并继续', 'Reconnect & continue')) + '</button></div></div>';
+      var rateLimited = !brokenClient && cgIsRateLimitError(errFull);
+      var errTitle = brokenClient
+        ? acpText('客户端不可用：', 'Client unavailable: ')
+        : (rateLimited ? acpText('上游限流/配额受限：', 'Upstream rate limited: ') : acpText('会话连接失败：', 'Connection error: '));
+      var errHint = brokenClient
+        ? ' ' + (canInstall || !hInfo
+            ? acpText('（CLI 入口文件缺失或已损坏——一键修复会重装官方包；若它提示未登录再点登录）', '(CLI entry module missing or broken — repair reinstalls the official package; login after if prompted)')
+            : acpText('（CLI 入口文件缺失或已损坏，网关无法自动修复——请走官方安装入口重装后再试）', '(CLI entry module missing or broken; gateway cannot auto-repair — reinstall via the official installer)'))
+        : '';
+      var errLogCount = (Array.isArray(chat.errorLog) ? chat.errorLog.length : 0) || (Array.isArray(chat.stderrTail) ? chat.stderrTail.length : 0);
+      var errLogBtn = errLogCount ? '<button type="button" class="btn sm" data-cg-show-errlog>' + esc(acpText('异常日志 (' + errLogCount + ')', 'Error log (' + errLogCount + ')')) + '</button>' : '';
+      bannerHost.innerHTML = '<div class="cg-banner err"><div class="cg-banner-text"><b>' + esc(errTitle) + '</b>' + esc(errMsg + seedErr + errHint) + '</div><div class="cg-banner-actions">' + errLogBtn + installBtn + loginBtn + retryLastBtn + '<button type="button" class="btn sm' + ((installBtn || loginBtn) ? '' : ' primary') + '" data-cg-reconnect>' + esc(acpText('重新连接并继续', 'Reconnect & continue')) + '</button></div></div>';
     } else if (chat && cgNeedsReconnect(chat)) {
       var interrupted = chat.status === 'interrupted';
       var title = interrupted ? acpText('CLI 会话已中断：', 'CLI session interrupted: ') : acpText('底层 CLI 已断联：', 'CLI disconnected: ');
-      var body = interrupted ? acpText('历史对话已保留；重连后可继续发送，不会新开空白会话。', 'History is preserved; reconnect to continue in this same session.') : acpText('历史对话已保留，可一键重连后继续交接。', 'History is preserved; reconnect to continue.');
-      bannerHost.innerHTML = '<div class="cg-banner warn"><div class="cg-banner-text"><b>' + esc(title) + '</b>' + esc(body) + '</div><div class="cg-banner-actions"><button type="button" class="btn sm primary" data-cg-reconnect>' + esc(acpText('重新连接并继续', 'Reconnect & continue')) + '</button></div></div>';
+      var body = acpText('历史对话已保留，直接输入内容发送即可自动重连并继续。', 'History is preserved; send any message to auto-reconnect and continue.');
+      bannerHost.innerHTML = '<div class="cg-banner warn"><div class="cg-banner-text"><b>' + esc(title) + '</b>' + esc(body) + '</div><div class="cg-banner-actions"><button type="button" class="btn sm" data-cg-reconnect>' + esc(acpText('立即重连', 'Reconnect')) + '</button></div></div>';
     } else if (chat && (chat.status === 'starting' || chat.booting || (pendingSeed && (pendingSeed.status === 'pending' || pendingSeed.status === 'sending')))) {
-      var actLbl = (chat.liveActivity && chat.liveActivity.label) || acpText('正在连接 CLI 会话并注入任务上下文，请稍候…', 'Connecting CLI session and injecting task context…');
-      bannerHost.innerHTML = '<div class="cg-banner info"><div class="cg-banner-text">' + esc(actLbl) + '</div></div>';
+      var actLbl = (chat.liveActivity && chat.liveActivity.label) || acpText('正在连接 CLI 会话并准备发送，请稍候…', 'Connecting CLI session…');
+      bannerHost.innerHTML = '<div class="cg-banner info"><div class="cg-banner-text">' + esc(actLbl) + '</div><div class="cg-banner-actions"><button type="button" class="btn sm" data-cg-cancel-boot>' + esc(acpText('取消连接', 'Cancel')) + '</button></div></div>';
     } else {
       bannerHost.innerHTML = '';
     }
@@ -1064,22 +1354,27 @@ function cgRenderHeader() {
   }
   if (btn) {
     var isRun = !!(chat && chat.running);
+    var isBooting = !!(chat && (chat.booting || chat.status === 'starting'));
+    var isStoppable = isRun || isBooting;
     var ps2 = chat && chat.meta && chat.meta.pendingSeed && chat.meta.pendingSeed.status;
-    var isBusy = !!(cgState.sending || isRun || (chat && (chat.booting || chat.status === 'starting' || ps2 === 'pending' || ps2 === 'sending')));
-    btn.classList.toggle('stop', isRun);
-    btn.innerHTML = cgIconSvg(isRun ? 'stop' : 'send');
+    var isBusy = !!(cgState.sending || isStoppable || (ps2 === 'pending' || ps2 === 'sending'));
+    btn.classList.toggle('stop', isStoppable);
+    btn.innerHTML = cgIconSvg(isStoppable ? 'stop' : 'send');
     var destination = chat && chat.harness || cgState.harness || cgPickDefaultHarness();
-    btn.title = isRun ? acpText('停止生成', 'Stop') : acpText('发送给 ' + harnessShortLabel(destination), 'Send to ' + harnessShortLabel(destination));
+    btn.title = isRun
+      ? acpText('停止生成', 'Stop')
+      : (isBooting ? acpText('取消连接', 'Cancel connection') : acpText('发送给 ' + harnessShortLabel(destination) + '（断联时自动重连）', 'Send to ' + harnessShortLabel(destination)));
     btn.setAttribute('aria-label', btn.title);
-    btn.disabled = cgState.sending || (!!cgState.chatId && !chat);
+    btn.disabled = (cgState.sending && !isStoppable) || (!!cgState.chatId && !chat);
+    cgSyncSendBtnState();
     var prog = $('cg-send-progress');
     if (prog) {
       if (isBusy) {
         var act2 = (chat && chat.liveActivity) || {};
         var sec = act2.elapsedSec != null ? (' ' + act2.elapsedSec + 's') : '';
         var pLabel = cgState.sending
-          ? acpText('发送中…', 'Sending…')
-          : ((chat && (chat.booting || chat.status === 'starting'))
+          ? (cgState.sendPhase === 'connecting' ? acpText('连接并发送中…', 'Connecting & sending…') : acpText('发送中…', 'Sending…'))
+          : (isBooting
               ? acpText('连接中…', 'Connecting…')
               : (isRun ? acpText('回复中' + sec, 'Replying' + sec) : acpText('处理中…', 'Working…')));
         prog.innerHTML = '<i class="cg-spin"></i><span>' + esc(pLabel) + '</span>';
@@ -1090,6 +1385,7 @@ function cgRenderHeader() {
       }
     }
   }
+  cgRenderProjectSelect();
   var rBtn = $('cg-btn-reconnect');
   if (rBtn) {
     var reconnecting = cgState.chatId && cgState.reconnectingChatId === num(cgState.chatId);
@@ -1108,8 +1404,8 @@ function cgRenderHeader() {
 }
 
 function cgIsAgentLaneMsg(m) { return !!(m && (m.role === 'assistant' || m.role === 'tool') && !(m.meta && m.meta.contextTransfer)); }
-function cgThoughtFoldHtml(item) { return '<details class="cg-thought-fold"><summary><span class="cg-fold-ico thought" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.2 9.3 5.7 12.8 7 9.3 8.3 8 11.8 6.7 8.3 3.2 7 6.7 5.7z"/></svg></span><span class="cg-fold-tag thought">' + esc(acpText('思考过程', 'Thinking')) + '</span><span class="cg-fold-title">' + esc(short((item.content || '').replace(/\s+/g, ' ').trim(), 56)) + '</span><span class="cg-fold-chev" aria-hidden="true">›</span></summary><div class="cg-thought-body">' + cgRenderMarkdown(item.content || '', item.status === 'streaming') + '</div></details>'; }
-function cgToolFoldHtml(item) { return '<details class="cg-tool-fold"><summary><span class="cg-fold-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4.5 5.5 7 8l-2.5 2.5M8.5 10.5h3"/></svg></span><span class="cg-fold-tag">' + esc(acpText('工具调用', 'Tool')) + '</span><span class="cg-fold-title">' + esc(short((item.content || '').split('\n')[0], 68)) + '</span><span class="cg-fold-chev" aria-hidden="true">›</span></summary><pre class="cg-tool-pre">' + esc(item.content || '') + '</pre></details>'; }
+function cgThoughtFoldHtml(item) { return '<details class="cg-thought-fold"><summary><span class="cg-fold-ico thought" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.2 9.3 5.7 12.8 7 9.3 8.3 8 11.8 6.7 8.3 3.2 7 6.7 5.7z"/></svg></span><span class="cg-fold-tag thought">' + esc(acpText('思考过程', 'Thinking')) + '</span><span class="cg-fold-title">' + esc(short((item.content || '').replace(/\s+/g, ' ').trim(), 56)) + '</span>' + cgFoldTimeHtml(item) + '<span class="cg-fold-chev" aria-hidden="true">›</span></summary><div class="cg-thought-body">' + cgRenderMarkdown(item.content || '', item.status === 'streaming') + '</div></details>'; }
+function cgToolFoldHtml(item) { return '<details class="cg-tool-fold"><summary><span class="cg-fold-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4.5 5.5 7 8l-2.5 2.5M8.5 10.5h3"/></svg></span><span class="cg-fold-tag">' + esc(acpText('工具调用', 'Tool')) + '</span><span class="cg-fold-title">' + esc(short((item.content || '').split('\n')[0], 68)) + '</span>' + cgFoldTimeHtml(item) + '<span class="cg-fold-chev" aria-hidden="true">›</span></summary><pre class="cg-tool-pre">' + esc(item.content || '') + '</pre></details>'; }
 function cgPlanIcon(status) { var inner = status === 'completed' ? '<path d="M4 8.4 6.8 11 12 5.2"/>' : (status === 'in_progress' ? '<circle cx="8" cy="8" r="5"/><path d="M8 4.8v3.3l2.2 1.4"/>' : (status === 'cancelled' ? '<path d="M5 5l6 6M11 5l-6 6"/>' : '<circle cx="8" cy="8" r="3.7"/>')); return '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">' + inner + '</svg>'; }
 function cgPlanEntries(item) {
   var meta = (item.meta || {}).plan || {}, raw = meta.entries || meta.plan || [];
@@ -1145,6 +1441,10 @@ function cgMessageNodeHtml(m, harness, opts) {
   opts = opts || {};
   var meta = m.meta || {};
   if (meta.contextTransfer) {
+    var tInfo = typeof cgExtractMessageContextInfo === 'function' ? cgExtractMessageContextInfo(m) : null;
+    if (tInfo && typeof cgSentContextCardHtml === 'function') {
+      return '<div class="cg-bubble">' + cgSentContextCardHtml(m, tInfo) + '</div>';
+    }
     var evd = meta.transferEvidence || {};
     var summary = acpText('上下文已注入', 'Context injected') + ' · ' + acpEvidenceLabel(evd.level) + (evd.sourceHarness ? ' · ' + evd.sourceHarness : '') + (evd.messageCount ? ' · ' + evd.messageCount + ' messages' : '');
     return '<div class="cg-bubble"><details><summary class="acp-transfer-summary">' + esc(summary) + '</summary><div style="margin:6px 0"><span class="chip green">' + esc(evd.level || 'transfer') + '</span></div><pre style="max-height:220px;overflow:auto;font:11px/1.5 var(--mono);white-space:pre-wrap">' + esc(m.content || '') + '</pre></details></div>';
@@ -1164,34 +1464,9 @@ function cgMessageNodeHtml(m, harness, opts) {
         '</div>' +
       '</div></div>';
     }
-    var atts = meta.handoffAttachments || [];
-    var attHtml = '';
-    if (atts.length) {
-      var pills = atts.map(function(a) {
-        var coverage = cgContextCoverage(a.messageCount, a.totalMessageCount, a.truncated);
-        var warnCls = (a.warning || a.truncated) ? ' warn' : '';
-        return '<span class="cg-sent-ctx-pill' + warnCls + '" title="' + esc([a.harnessLabel || a.harness, a.title, coverage, a.warning].filter(Boolean).join(' · ')) + '">' +
-          harnessBadgeHtml(a.harness, {compact:true}) +
-          '<span class="cg-sent-ctx-pill-tit">' + esc(a.title || a.key || '') + '</span>' +
-          (coverage ? '<span class="cg-sent-ctx-pill-cov">' + esc(coverage) + '</span>' : '') +
-        '</span>';
-      }).join('');
-      var covSummary = atts.map(function(a) {
-        return (a.harnessLabel || a.harness || 'CLI') + ' ' + (cgContextCoverage(a.messageCount, a.totalMessageCount, a.truncated) || '');
-      }).filter(Boolean).join(' · ');
-      var payloadBody = meta.handoffPayload
-        ? '<div class="cg-sent-ctx-body">' +
-            '<div class="cg-sent-ctx-toolbar"><span>' + esc(covSummary || acpText('已随本轮消息发送给目标客户端', 'Injected into target client prompt')) + '</span>' +
-            '<button type="button" class="cg-ctx-block-btn" data-cg-copy-handoff="' + esc(m.id) + '">' + esc(acpText('复制交接原文', 'Copy context')) + '</button></div>' +
-            '<pre class="cg-sent-ctx-pre">' + esc(meta.handoffPayload) + '</pre>' +
-          '</div>'
-        : '';
-      attHtml = '<div class="cg-sent-ctx-card"><details class="cg-sent-ctx-details">' +
-        '<summary class="cg-sent-ctx-summary">' +
-          '<div class="cg-sent-ctx-summary-left"><span class="cg-sent-ctx-badge">' + esc(acpText('交接上下文 · ' + atts.length, 'Handoff Context · ' + atts.length)) + '</span>' + pills + '</div>' +
-          (meta.handoffPayload ? '<span class="cg-sent-ctx-toggle"><span>' + esc(acpText('展开查看', 'Inspect')) + '</span><span class="cg-sent-ctx-chev" aria-hidden="true">›</span></span>' : '') +
-        '</summary>' + payloadBody + '</details></div>';
-    }
+    var ctxInfo = typeof cgExtractMessageContextInfo === 'function' ? cgExtractMessageContextInfo(m) : null;
+    var attHtml = ctxInfo && typeof cgSentContextCardHtml === 'function' ? cgSentContextCardHtml(m, ctxInfo) : '';
+    var displayContent = ctxInfo ? ctxInfo.userText : (m.content || '');
     var statusBadge = '';
     if (opts.isLastUser && (cgState.sending || opts.isActive)) {
       statusBadge = '<span class="cg-msg-status running"><i class="cg-spin"></i>' + esc(acpText('等待回复…', 'Waiting…')) + '</span>';
@@ -1204,7 +1479,7 @@ function cgMessageNodeHtml(m, harness, opts) {
       '<button type="button" class="cg-act-btn" data-cg-fill-input="' + esc(mid) + '" title="' + esc(acpText('复制到输入框', 'Put into input')) + '">' + cgIconSvg('toInput') + '<span>' + esc(acpText('填入输入', 'To input')) + '</span></button>' +
       '<button type="button" class="cg-act-btn" data-cg-copy-msg="' + esc(mid) + '" title="' + esc(acpText('复制消息内容', 'Copy message')) + '">' + cgIconSvg('copy') + '<span>' + esc(acpText('复制', 'Copy')) + '</span></button>' +
     '</div>';
-    return '<div class="cg-msg-col user"><div class="cg-bubble">' + attHtml + esc(m.content || '') + '</div>' + userFoot + '</div>';
+    return '<div class="cg-msg-col user"><div class="cg-bubble' + (attHtml && !displayContent ? ' has-only-ctx' : '') + '">' + attHtml + cgFileAttachmentHtml(meta.fileAttachments) + (displayContent ? esc(displayContent) : '') + '</div>' + userFoot + '</div>';
   }
   if (role === 'system') {
     return '<div class="cg-bubble">' + esc(m.content || '') + '</div>';
@@ -1264,9 +1539,13 @@ function cgRenderThread() {
   var box = $('cg-thread'), wrap = $('cg-thread-wrap');
   if (!box || !wrap) return;
   var nearBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 120;
+  var switchedChat = cgState.renderedChatId !== cgState.chatId;
   var chat = cgState.detail;
-  var msgs = (chat && chat.messages) || [];
-  if (cgState.renderedChatId !== cgState.chatId) {
+  var msgs = ((chat && chat.messages) || []).slice();
+  if (cgState.optimisticUserMsg && (!msgs.length || msgs[msgs.length - 1].role !== 'user' || msgs[msgs.length - 1].content !== cgState.optimisticUserMsg.content)) {
+    msgs.push(cgState.optimisticUserMsg);
+  }
+  if (switchedChat) {
     box.innerHTML = '';
     cgState.msgSigs = Object.create(null);
     cgState.renderedChatId = cgState.chatId;
@@ -1319,11 +1598,12 @@ function cgRenderThread() {
     var node = box.querySelector('.cg-msg[data-msg-id="' + mid + '"]');
     var roleCls = item.roleCls;
     var payload = item.group || m;
+    var chatHarness = (chat && chat.harness) || cgState.harness || '';
     if (!node) {
       node = document.createElement('div');
       node.className = 'cg-msg ' + roleCls + (isLastMsg ? ' is-last' : '') + (isEditing ? ' is-editing' : '');
       node.setAttribute('data-msg-id', mid);
-      node.innerHTML = cgMessageNodeHtml(payload, chat.harness, opts);
+      node.innerHTML = cgMessageNodeHtml(payload, chatHarness, opts);
       box.appendChild(node);
       cgState.msgSigs[mid] = sig;
     } else {
@@ -1332,8 +1612,20 @@ function cgRenderThread() {
       if (cgState.msgSigs[mid] !== sig) {
         var detailsOpen = [];
         node.querySelectorAll('details').forEach(function(d, idx) { if (d.open) detailsOpen.push(idx); });
-        node.innerHTML = cgMessageNodeHtml(payload, chat.harness, opts);
-        node.querySelectorAll('details').forEach(function(d, idx) { if (detailsOpen.indexOf(idx) >= 0) d.open = true; });
+        node.innerHTML = cgMessageNodeHtml(payload, chatHarness, opts);
+        node.querySelectorAll('details').forEach(function(d, idx) {
+          if (detailsOpen.indexOf(idx) >= 0) {
+            d.open = true;
+            // 活动折叠展开时保持钉在最新条目；用户在折叠体内上翻时(pin=false)不抢滚动
+            if (d.classList.contains('cg-activity-fold')) {
+              var pinKey = mid + ':' + idx;
+              if ((cgState.activityPin || {})[pinKey] !== false) {
+                var body = d.querySelector('.cg-activity-body');
+                if (body) body.scrollTop = body.scrollHeight;
+              }
+            }
+          }
+        });
         cgState.msgSigs[mid] = sig;
       }
     }
@@ -1342,11 +1634,11 @@ function cgRenderThread() {
     if (!seen[el.getAttribute('data-msg-id')]) el.remove();
   });
   var liveEl = $('cg-live-card');
-  if (isActive) {
-    var act = chat.liveActivity || {};
-    var lbl = act.label || (chat.booting || chat.status === 'starting' ? acpText('正在连接客户端会话…', 'Connecting client session…') : acpText('正在等待客户端响应…', 'Waiting for client response…'));
+  if (isActive || (cgState.sending && lastUserId)) {
+    var act = (chat && chat.liveActivity) || {};
+    var lbl = act.label || (cgState.sendPhase === 'connecting' || (chat && (chat.booting || chat.status === 'starting')) ? acpText('正在自动连接客户端并发送…', 'Auto-connecting client and sending…') : acpText('正在等待客户端响应…', 'Waiting for client response…'));
     var elapsed = act.elapsedSec != null ? (act.elapsedSec + 's') : '';
-    var tailLog = act.lastLog || ((chat.stderrTail && chat.stderrTail.length) ? chat.stderrTail[chat.stderrTail.length - 1] : '');
+    var tailLog = act.lastLog || ((chat && chat.stderrTail && chat.stderrTail.length) ? chat.stderrTail[chat.stderrTail.length - 1] : '');
     if (!liveEl) {
       liveEl = document.createElement('div');
       liveEl.id = 'cg-live-card';
@@ -1355,62 +1647,102 @@ function cgRenderThread() {
     } else if (liveEl.parentNode !== box || liveEl.nextSibling) {
       box.appendChild(liveEl);
     }
+    var pendPerms = (chat && chat.pendingPermissions) || [];
+    var idleSec = num(act.idleSec || 0);
+    var stallTxt = '';
+    if (pendPerms.length) {
+      stallTxt = acpText('等待权限确认 — 请在上方权限卡片中放行或拒绝，超时将自动取消', 'Waiting for permission approval — approve or deny above; auto-cancels on timeout');
+    } else if (act.stalled || idleSec >= 120) {
+      var idleTxt = idleSec >= 3600 ? (idleSec / 3600).toFixed(1) + 'h' : (idleSec >= 60 ? Math.floor(idleSec / 60) + 'm' + (idleSec % 60) + 's' : idleSec + 's');
+      stallTxt = acpText('已 ' + idleTxt + ' 无新事件，疑似卡死；可点停止后重试或重连', 'No events for ' + idleTxt + ' — possibly stalled; stop and retry or reconnect');
+    }
     liveEl.innerHTML =
       '<div class="cg-live-head">' +
         '<div class="cg-live-title"><span class="cg-live-orb"></span><span>' + esc(lbl) + '</span></div>' +
         '<div style="display:flex;align-items:center;gap:6px"><span class="chip blue">' + esc(elapsed || 'LIVE') + '</span>' +
-        (chat.running ? '<button type="button" class="btn sm red" id="cg-live-stop">' + esc(acpText('停止', 'Stop')) + '</button>' : '') + '</div>' +
+        ((chat && (chat.running || chat.booting || chat.status === 'starting')) ? '<button type="button" class="btn sm red" id="cg-live-stop">' + esc(acpText('停止', 'Stop')) + '</button>' : '') + '</div>' +
       '</div>' +
       '<div class="cg-live-bar"><i></i></div>' +
-      (tailLog ? '<div class="cg-live-log" title="' + esc(tailLog) + '">' + esc(tailLog) + '</div>' : '');
+      (tailLog ? '<div class="cg-live-log" title="' + esc(tailLog) + '">' + esc(tailLog) + '</div>' : '') +
+      (stallTxt ? '<div class="cg-live-log" style="color:var(--warn,#c8871e)">' + esc(stallTxt) + '</div>' : '');
   } else if (liveEl) {
     liveEl.remove();
   }
-  if (nearBottom || isActive) {
+  // 执行中不再强制钉底：用户向上翻历史时不抢滚动；切会话/刚发消息时才回到底部。
+  if (nearBottom || switchedChat || cgState.forceScrollBottom) {
     wrap.scrollTop = wrap.scrollHeight;
+    cgState.forceScrollBottom = false;
   }
 }
 
 function cgNewChat() {
-  cgSwitchDraft('new'); cgState.chatId = 0; cgPersistChatId(0); cgState.detail = null; cgState.taskId = 0; cgState.model = ''; cgState.effort = ''; cgState.permissionMode = 'default';
+  cgSwitchDraft('new'); cgClearFileAttachments(); cgState.chatId = 0; cgPersistChatId(0); cgState.detail = null; cgState.taskId = 0; cgState.model = ''; cgState.effort = ''; cgState.permissionMode = 'default'; cgState.projectKey = ''; cgState.optimisticUserMsg = null;
   cgRenderSelectors(); cgRenderHeader(); cgRenderSidebar(); cgRenderThread(); cgRefreshSources(false);
   var input = $('cg-input'); if (input) input.focus();
 }
 
 function cgSendOrStop(overrideText, overrideAttachments) {
   if (cgState.chatId && !cgState.detail) return;
-  if (cgState.detail && cgState.detail.running) {
+  if (cgState.detail && (cgState.detail.running || cgState.detail.booting || cgState.detail.status === 'starting')) {
     acpPost('chat/cancel', {chatId: cgState.chatId}, 10000).then(function() { cgRefreshDetail(); });
     return;
   }
   var inp = $('cg-input');
+  var prevInput = inp ? inp.value : '';
   var text = overrideText != null ? String(overrideText).trim() : (inp ? inp.value.trim() : '');
   var atts = overrideAttachments != null ? overrideAttachments.slice() : cgState.attachments.slice();
-  if ((!text && !atts.length) || cgState.sending) return;
+  var fileAtts = cgStateInitFiles().filter(function(a) { return a.id && !a.uploading; });
+  if (cgStateInitFiles().some(function(a) { return a.uploading; })) { logOp(acpText('附件仍在上传，请稍候', 'Attachments still uploading'), true); return; }
+  if ((!text && !atts.length && !fileAtts.length) || cgState.sending) return;
+  var curDetail = cgState.detail;
+  var needsConnect = !cgState.chatId || !curDetail || cgNeedsReconnect(curDetail) || curDetail.status === 'error' || curDetail.status === 'closed';
+  if (cgState.chatId) cgState.connectPromptDismissed[num(cgState.chatId)] = true;
   cgState.sending = true;
+  cgState.sendPhase = needsConnect ? 'connecting' : 'sending';
   var draftKey = cgState.draftKey;
   var model = cgState.model || '', permission = cgState.permissionMode || 'default', effort = cgState.effort || '';
-  cgRenderHeader();
-  var targetHarness = (cgState.detail && cgState.detail.harness) || cgState.harness || cgPickDefaultHarness();
-  var targetCwd = (cgState.detail && cgState.detail.cwd) || cgState.cwd || '';
+  var targetHarness = (curDetail && curDetail.harness) || cgState.harness || cgPickDefaultHarness();
+  var targetCwd = (curDetail && curDetail.cwd) || cgState.cwd || '';
+  var targetProject = cgState.projectKey || '';
   cgState.lastSentChatId = num(cgState.chatId);
   cgState.lastSentText = text;
   cgState.lastSentAttachments = atts.slice();
+  // 乐观即时响应：点击发送后零延迟清输入框、展示用户消息气泡与连接/发送进度，失败时自动回滚输入。
+  if (inp && overrideText == null) { inp.value = ''; inp.style.height = 'auto'; }
+  cgState.optimisticUserMsg = {
+    id: 'opt-' + Date.now(),
+    role: 'user',
+    kind: 'text',
+    content: text || acpText('（随消息附带上下文/附件）', '(Attached context / files)'),
+    status: 'complete',
+    createdAt: '',
+    meta: {}
+  };
+  cgState.forceScrollBottom = true;
+  cgRenderHeader();
+  cgRenderThread();
   acpPost('chat/send', {
     chatId: cgState.chatId || 0,
     taskId: cgState.taskId || 0,
     harness: targetHarness,
     cwd: targetCwd,
+    projectKey: targetProject,
     text: text,
     model: model,
     permissionMode: permission,
     effort: effort,
-    handoffSources: atts.map(function(a) { return {key: a.key, sourceType: a.sourceType, sourceId: a.sourceId, harness: a.harness, title: a.title, useCompressed: !!a.useCompressed, compressedText: a.compressedText || ''}; })
+    handoffSources: atts.map(function(a) { return {key: a.key, sourceType: a.sourceType, sourceId: a.sourceId, harness: a.harness, title: a.title, useCompressed: !!a.useCompressed, compressedText: a.compressedText || ''}; }),
+    fileAttachments: fileAtts.map(function(a) { return {id: a.id}; })
   }, 25000).then(function(res) {
     cgState.sending = false;
+    cgState.sendPhase = '';
+    cgState.optimisticUserMsg = null;
     if (!res.ok || !res.body || !res.body.ok) {
+      if (inp && overrideText == null && !inp.value.trim()) { inp.value = prevInput; inp.style.height = 'auto'; }
       logOp((res.body && res.body.error) || res.error || acpText('发送失败', 'Send failed'), true);
       cgRenderHeader();
+      cgRenderThread();
+      if (cgState.chatId) { cgRefreshDetail(); cgSchedulePoll(400); }
       return;
     }
     var chat = res.body.chat || {};
@@ -1423,6 +1755,7 @@ function cgSendOrStop(overrideText, overrideAttachments) {
       cgState.renderedChatId = 0;
     }
     cgState.lastSentChatId = cid;
+    cgMarkConnectMs(cid);
     cgRefreshList(false);
     if (num(cgState.chatId) !== cid || cgState.draftKey !== draftKey) {
       if (overrideText == null && cgState.drafts[draftKey]) cgState.drafts[draftKey].text = '';
@@ -1430,24 +1763,154 @@ function cgSendOrStop(overrideText, overrideAttachments) {
       cgRenderHeader();
       return;
     }
-    if (inp && overrideText == null && inp.value.trim() === text) { inp.value = ''; inp.style.height = 'auto'; }
     if (overrideAttachments == null) {
       var sent = new Set(atts.map(function(a) { return a.key; }));
       cgState.attachments = cgState.attachments.filter(function(a) { return !sent.has(a.key); });
       cgRenderAttachBar();
       cgRenderSources();
     }
+    if (fileAtts.length) cgClearFileAttachments();
     cgState.detail = chat;
+    cgState.projectKey = chat.projectKey || '';
+    cgState.cwd = chat.cwd || cgState.cwd;
+    cgState.forceScrollBottom = true;
     cgRenderSelectors();
     cgRenderHeader();
     cgRenderThread();
     cgRenderContextAudit();
-    cgSchedulePoll();
+    cgSchedulePoll(300);
   }).catch(function(err) {
     cgState.sending = false;
+    cgState.sendPhase = '';
+    cgState.optimisticUserMsg = null;
+    if (inp && overrideText == null && !inp.value.trim()) { inp.value = prevInput; inp.style.height = 'auto'; }
     cgRenderHeader();
+    cgRenderThread();
     logOp((err && err.message) || acpText('发送失败', 'Send failed'), true);
+    if (cgState.chatId) { cgRefreshDetail(); cgSchedulePoll(400); }
   });
+}
+
+// ---- 对话附件：图片无损重编码/降采样 + base64 上传 + ACP 内容块 ----
+var CG_IMG_MAX_DIM = 2048;          // 超过即降采样，控制模型推理压力
+var CG_IMG_RAW_MAX = 1536 * 1024;   // 小而清晰的原图直接透传，不折腾重编码
+var CG_FILE_MAX = 12 * 1024 * 1024;
+
+function cgStateInitFiles() { if (!Array.isArray(cgState.fileAttachments)) cgState.fileAttachments = []; return cgState.fileAttachments; }
+
+function cgFileSizeLabel(n) { n = num(n); return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
+
+function cgReadBlobAsDataURL(blob) {
+  return new Promise(function(res, rej) {
+    var r = new FileReader();
+    r.onload = function() { res(String(r.result || '')); };
+    r.onerror = function() { rej(new Error('读取文件失败')); };
+    r.readAsDataURL(blob);
+  });
+}
+
+// 无损压缩：>2048px 的图先等比降采样，再统一以 PNG 重编码（无质量损失）；
+// 小图直接透传原始字节，避免无谓体积膨胀。
+function cgCompressImage(file) {
+  return new Promise(function(res) {
+    if (!/^image\//.test(file.type) || file.size <= CG_IMG_RAW_MAX) { res(file); return; }
+    var url = URL.createObjectURL(file), img = new Image();
+    var done = function(blob) { URL.revokeObjectURL(url); res(blob || file); };
+    img.onload = function() {
+      var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      var scale = Math.min(1, CG_IMG_MAX_DIM / Math.max(w, h, 1));
+      if (scale >= 1 && file.type === 'image/png') { done(file); return; }
+      var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+      var cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+      var ctx = cv.getContext('2d');
+      if (!ctx) { done(file); return; }
+      ctx.drawImage(img, 0, 0, cw, ch);
+      cv.toBlob(function(b) {
+        if (b && b.size < file.size) {
+          done(new File([b], file.name.replace(/\.[a-z0-9]+$/i, '') + '.png', {type: 'image/png'}));
+        } else {
+          done(file);
+        }
+      }, 'image/png');
+    };
+    img.onerror = function() { done(file); };
+    img.src = url;
+  });
+}
+
+function cgUploadFileBlob(file) {
+  return cgReadBlobAsDataURL(file).then(function(dataUrl) {
+    var b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    return acpPost('chat/upload', {chatId: cgState.chatId || 0, name: file.name, mime: file.type || '', data: b64}, 60000);
+  }).then(function(res) {
+    if (!res.ok || !res.body || !res.body.ok) throw new Error((res.body && res.body.error) || res.error || '上传失败');
+    return res.body.attachment;
+  });
+}
+
+function cgAddFiles(list) {
+  var files = Array.prototype.slice.call(list || []); if (!files.length) return;
+  var pending = cgStateInitFiles();
+  if (pending.length + files.length > 8) { logOp(acpText('一次最多附带 8 个文件', 'Up to 8 files per message'), true); files = files.slice(0, Math.max(0, 8 - pending.length)); }
+  files.forEach(function(f) {
+    if (f.size > CG_FILE_MAX && !/^image\//.test(f.type)) { logOp(esc(f.name) + ' ' + acpText('超过 12MB 上限', 'exceeds 12MB'), true); return; }
+    var stub = {id: '', name: f.name, mime: f.type || '', kind: /^image\//.test(f.type) ? 'image' : 'file', size: f.size, uploading: true, previewUrl: ''};
+    if (/^image\//.test(f.type)) stub.previewUrl = URL.createObjectURL(f);
+    pending.push(stub);
+    cgRenderFileBar();
+    cgCompressImage(f).then(function(blob) {
+      if (blob.size > CG_FILE_MAX) throw new Error(acpText('压缩后仍超过 12MB 上限', 'still over 12MB after compression'));
+      stub.size = blob.size;
+      return cgUploadFileBlob(blob);
+    }).then(function(att) {
+      stub.id = att.id; stub.mime = att.mime || stub.mime; stub.kind = att.kind || stub.kind;
+      stub.size = att.size; stub.sha256 = att.sha256; stub.uploading = false;
+      cgRenderFileBar();
+    }).catch(function(err) {
+      var i = pending.indexOf(stub); if (i >= 0) pending.splice(i, 1);
+      if (stub.previewUrl) URL.revokeObjectURL(stub.previewUrl);
+      logOp(esc(f.name) + '：' + ((err && err.message) || acpText('上传失败', 'upload failed')), true);
+      cgRenderFileBar();
+    });
+  });
+}
+
+function cgRenderFileBar() {
+  var btn = $('cg-file-btn'), lbl = $('cg-file-btn-label');
+  var items = cgStateInitFiles();
+  if (btn) btn.classList.toggle('has-files', items.length > 0);
+  if (lbl) lbl.textContent = items.length ? acpText('上传附件 (' + items.length + ')', 'Attach (' + items.length + ')') : acpText('上传附件', 'Attach');
+  var bar = $('cg-file-bar'); if (!bar) return;
+  if (!items.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  bar.style.display = 'flex';
+  bar.innerHTML = '<div class="cg-attach-bar-head"><span class="cg-list-label">' + esc(acpText('附件 (' + items.length + ') · 随消息发送给客户端解析', 'Attachments (' + items.length + ') · sent to the CLI')) + '</span></div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:7px">' + items.map(function(a, i) {
+      var thumb = a.previewUrl
+        ? '<img src="' + esc(a.previewUrl) + '" alt="" style="width:34px;height:34px;object-fit:cover;border-radius:7px;flex:none">'
+        : '<span style="width:34px;height:34px;display:grid;place-items:center;border-radius:7px;background:var(--surface-3);flex:none">' + cgIconSvg('file') + '</span>';
+      return '<span style="display:inline-flex;align-items:center;gap:7px;padding:4px 8px 4px 4px;border:1px solid var(--line);border-radius:10px;background:var(--surface);max-width:260px">' + thumb +
+        '<span style="min-width:0"><span style="display:block;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px" title="' + esc(a.name) + '">' + esc(a.name) + '</span>' +
+        '<span style="display:block;font:600 10px/1.3 var(--mono);color:var(--dim)">' + (a.uploading ? esc(acpText('上传中…', 'uploading…')) : esc(cgFileSizeLabel(a.size))) + '</span></span>' +
+        '<button type="button" class="cg-ctx-block-btn rm" data-cg-rmfile="' + i + '" title="' + esc(acpText('移除', 'Remove')) + '" ' + (a.uploading ? 'disabled' : '') + '>×</button></span>';
+    }).join('') + '</div>';
+}
+
+function cgFileAttachmentHtml(atts) {
+  if (!atts || !atts.length) return '';
+  return '<div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:7px">' + atts.map(function(a) {
+    var url = '/_board/api/chat/file?id=' + encodeURIComponent(a.id || '');
+    if (a.kind === 'image') {
+      return '<a href="' + esc(url) + '" target="_blank" rel="noopener" title="' + esc(a.name) + '"><img src="' + esc(url) + '" alt="' + esc(a.name) + '" loading="lazy" style="max-width:220px;max-height:160px;border-radius:10px;border:1px solid var(--line);display:block;object-fit:cover"></a>';
+    }
+    return '<a href="' + esc(url) + '" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:11.5px;color:var(--ink-2);text-decoration:none" title="' + esc(a.name) + '">' + cgIconSvg('file') + '<span>' + esc(short(a.name, 30)) + '</span><span style="color:var(--dim);font:600 10px/1 var(--mono)">' + esc(cgFileSizeLabel(a.size)) + '</span></a>';
+  }).join('') + '</div>';
+}
+
+function cgClearFileAttachments(sentOnly) {
+  var items = cgStateInitFiles();
+  items.forEach(function(a) { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl); });
+  cgState.fileAttachments = [];
+  cgRenderFileBar();
 }
 
 function cgFlashCopied(btn) {
@@ -1492,10 +1955,12 @@ function cgRollbackAndResend(messageId, newText) {
       logOp((res.body && res.body.error) || res.error || acpText('回退重发失败', 'Rollback & resend failed'), true);
       cgRenderHeader();
       cgRenderThread();
+      if (cgState.chatId) { cgRefreshDetail(); cgSchedulePoll(400); }
       return;
     }
     cgState.detail = res.body.chat || cgState.detail;
     cgState.msgSigs = Object.create(null);
+    cgState.forceScrollBottom = true;
     cgRenderSelectors();
     cgRenderHeader();
     cgRenderThread();
@@ -1507,6 +1972,7 @@ function cgRollbackAndResend(messageId, newText) {
     cgRenderHeader();
     cgRenderThread();
     logOp((err && err.message) || acpText('回退重发失败', 'Rollback & resend failed'), true);
+    if (cgState.chatId) { cgRefreshDetail(); cgSchedulePoll(400); }
   });
 }
 
@@ -1555,759 +2021,29 @@ function cgLoadDiff() {
   });
 }
 
-function cgOpenForkModal() {
-  if (!cgState.chatId) { logOp(acpText('请先选择或新建一个对话', 'Select or start a chat first'), true); return; }
-  var opts = cgChatHarnesses().filter(function(h) { return h.available; }).map(function(h) {
-    return '<option value="' + esc(h.id) + '"' + (h.id === cgState.harness ? ' selected' : '') + '>' + esc(h.label || h.id) + '</option>';
-  }).join('');
-  openModal(acpText('分叉当前对话 / 切换 CLI', 'Fork chat / Switch CLI'),
-    '<div class="field"><label>' + esc(acpText('目标 CLI', 'Target CLI')) + '</label><select id="cg-fork-harness">' + opts + '</select></div>' +
-    '<div class="field" style="margin-top:10px"><label>' + esc(acpText('附加新目标（可选）', 'Additional instruction (optional)')) + '</label><textarea id="cg-fork-inst" rows="3" placeholder="' + esc(acpText('例如：换个思路或只做严格代码审查', 'Example: try a different approach or run a strict code review')) + '"></textarea></div>',
-    function() {
-      var target = ($('cg-fork-harness') && $('cg-fork-harness').value) || cgState.harness;
-      var inst = ($('cg-fork-inst') && $('cg-fork-inst').value) || '';
-      acpPost('chat/fork', {chatId: cgState.chatId, harness: target, instruction: inst}, 20000).then(function(res) {
-        if (!res.ok || !res.body || !res.body.ok) {
-          logOp((res.body && res.body.error) || res.error || 'Fork failed', true);
-          return;
-        }
-        cgRefreshList(false);
-        cgSelectSession(res.body.chat.id);
-        logOp(acpText('已分叉到新会话 #' + res.body.chat.id, 'Forked to session #' + res.body.chat.id));
-      });
-    }, acpText('创建分叉会话', 'Create fork'));
-}
-
-function cgOpenSwitchHarnessModal(targetHarness) {
-  var sourceChatId = num(cgState.chatId);
-  if (!sourceChatId) return;
-  var chat = cgState.detail || {};
-  var fromHarness = chat.harness || cgState.harness;
-  var harnesses = cgChatHarnesses();
-  var fromSpec = harnesses.find(function(h) { return h.id === fromHarness; }) || {};
-  var toSpec = harnesses.find(function(h) { return h.id === targetHarness; }) || {};
-  var fromLabel = fromSpec.label || fromHarness;
-  var toLabel = toSpec.label || targetHarness;
-  var available = toSpec.available !== false;
-  var msgCount = Array.isArray(chat.messages) ? chat.messages.length : 0;
-  var tid = num(cgState.taskId || chat.taskId);
-  var inp = $('cg-input');
-  var draftText = inp ? inp.value : (cgState.draftText || '');
-  var draftAtts = (cgState.attachments || []).slice();
-  var hasDraft = !!(String(draftText || '').trim() || draftAtts.length);
-  var statusBits = [
-    msgCount > 0 ? acpText('当前会话已有 ' + msgCount + ' 条消息', msgCount + ' messages in current session') : acpText('当前会话暂无消息', 'No messages yet')
-  ];
-  if (tid > 0) statusBits.push(acpText('关联任务 #' + tid, 'Task #' + tid));
-  if (hasDraft) statusBits.push(acpText('含未发送草稿/附件', 'Has unsent draft/attachments'));
-  var html =
-    '<div class="notice">' +
-      '<div>' + esc(acpText('原会话 #' + sourceChatId + '（' + fromLabel + '）的当前进度与状态将完整保留在左侧列表，可随时切回继续。', 'Session #' + sourceChatId + ' (' + fromLabel + ') and its progress will be preserved in the sidebar.')) + '</div>' +
-      '<div class="dim" style="margin-top:4px;font-size:12px">' + esc(statusBits.join(' · ')) + '</div>' +
-    '</div>' +
-    (!available ? '<div class="notice" style="margin-top:8px;border-color:var(--red,#e55);color:var(--red,#e55)">' + esc(acpText('目标客户端「' + toLabel + '」尚未安装或未就绪，无法切换。', 'Target client "' + toLabel + '" is not installed or unavailable.')) + '</div>' : '') +
-    '<label class="cg-src-check" style="display:flex;align-items:flex-start;gap:8px;margin-top:12px;cursor:pointer">' +
-      '<input type="checkbox" id="cg-switch-carry-ctx" checked style="margin-top:3px">' +
-      '<span><b>' + esc(acpText('连带当前上下文切换过去', 'Carry over current conversation context')) + '</b>' +
-      '<div class="dim" style="font-size:12px;margin-top:2px">' + esc(acpText('默认勾选：自动提取当前会话的进展与上下文作为首轮交接内容带入 ' + toLabel + '；取消勾选则在 ' + toLabel + ' 开启全新空白会话（原会话进度仍保留）。', 'Checked by default: carries current progress & context into ' + toLabel + '. Uncheck to start a clean session there while keeping this one.')) + '</div></span>' +
-    '</label>' +
-    (hasDraft ? '<label class="cg-src-check" style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer"><input type="checkbox" id="cg-switch-carry-draft" checked style="margin-top:3px"><span><b>' + esc(acpText('同时保留当前输入框草稿与附件', 'Keep current input draft & attachments')) + '</b></span></label>' : '') +
-    '<div class="field" id="cg-switch-inst-wrap" style="margin-top:10px"><label for="cg-switch-inst">' + esc(acpText('交接补充指令（可选）', 'Handoff instruction (optional)')) + '</label>' +
-      '<textarea id="cg-switch-inst" rows="2" placeholder="' + esc(acpText('例如：基于以上进展继续排查，或换个思路做严格代码审查…', 'Example: continue from current progress or review with a fresh angle…')) + '"></textarea></div>';
-  openModal(acpText('切换客户端 · ' + fromLabel + ' → ' + toLabel, 'Switch Client · ' + fromLabel + ' → ' + toLabel), html, function() {
-    if (!available) return false;
-    var carryCtx = !!($('cg-switch-carry-ctx') && $('cg-switch-carry-ctx').checked);
-    var carryDraft = !!($('cg-switch-carry-draft') && $('cg-switch-carry-draft').checked);
-    var inst = ($('cg-switch-inst') && $('cg-switch-inst').value || '').trim();
-    var req = carryCtx
-      ? acpPost('chat/fork', {chatId: sourceChatId, harness: targetHarness, cwd: cgState.cwd || '', permissionMode: 'default', instruction: inst}, 20000)
-      : acpPost('chat/open', {taskId: tid, harness: targetHarness, cwd: cgState.cwd || '', permissionMode: 'default', newSession: true, title: (!tid && chat.title && chat.title !== '新对话') ? chat.title : ''}, 20000);
-    req.then(function(res) {
-      if (!res.ok || !res.body || !res.body.ok || !res.body.chat) {
-        logOp((res.body && res.body.error) || res.error || acpText('切换客户端失败', 'Switch client failed'), true);
-        return;
-      }
-      var nextChat = res.body.chat;
-      cgRefreshList(false);
-      cgSelectSession(nextChat.id, targetHarness, nextChat.taskId);
-      if (carryDraft && hasDraft) {
-        cgState.draftText = draftText;
-        cgState.attachments = draftAtts;
-        var curInp = $('cg-input');
-        if (curInp) { curInp.value = draftText; curInp.style.height = 'auto'; }
-        cgRenderAttachBar();
-      }
-      logOp(acpText('已保留 #' + sourceChatId + ' 进度并切换到 ' + toLabel + (carryCtx ? '（已连带上下文）' : '（全新会话）'), 'Preserved #' + sourceChatId + ' and switched to ' + toLabel + (carryCtx ? ' (with context)' : ' (fresh session)')));
-    });
-  }, acpText('立即切换', 'Switch Now'));
-  var okBtn = $('m-ok'), carryEl = $('cg-switch-carry-ctx'), instEl = $('cg-switch-inst'), instWrap = $('cg-switch-inst-wrap');
-  if (okBtn && !available) okBtn.disabled = true;
-  if (carryEl && instEl && instWrap) {
-    carryEl.addEventListener('change', function() {
-      instEl.disabled = !carryEl.checked;
-      instWrap.style.opacity = carryEl.checked ? '1' : '0.5';
-    });
-  }
-}
-
-function ccRenderWorkbench() {
-  acpEnsureStyles();
-  var d = state.selectedDetail;
-  state.workbenchDirty = false;
-  if (!d || !d.task) {
-    $('wb-meta').textContent = t('workbench.noSelection');
-    $('wb-body').innerHTML = '<div class="empty">' + esc(t('workbench.emptyInstructions')) + '</div>';
-    return;
-  }
-  var task = d.task, id = num(task.id), msgs = d.messages || [], runs = d.runs || [];
-  var harnesses = (state.harnesses && state.harnesses.items) || [];
-  var worktrees = (state.harnesses && state.harnesses.worktrees) || [];
-  var chats = d.chats || [];
-  var firstChat = harnesses.find(function(h) { return (h.supportsChat || h.supportsAcp) && h.available; });
-  var activeH = state.targetHarness || task.activeHarness || (task.client && task.client.harness) || (chats[0] && chats[0].harness) || (firstChat && firstChat.id) || (harnesses[0] && harnesses[0].id) || 'codex';
-  state.targetHarness = activeH;
-  if (typeof riAutoSelectExecMode === 'function') riAutoSelectExecMode(activeH);
-  var chat = chats.find(function(c) { return c.harness === activeH; }) || chats[0] || null;
-  var activeRun = runs.find(function(r) { return num(r.id) === num(state.selectedRunId); }) || runs[0] || null;
-  if (activeRun) state.selectedRunId = activeRun.id;
-  $('wb-meta').textContent = '#' + id + ' · ' + (task.status || '').toUpperCase();
-  var fullScope = task.fullScope || task.scope || [];
-  var scopeItemsHtml = fullScope.length
-    ? fullScope.map(function(s) { return '<span class="wb-scope-item">' + esc(s) + '</span>'; }).join('')
-    : '<span class="wb-subtle">' + esc(t('workbench.scopeUndeclared')) + '</span>';
-  var hpills = harnesses.map(function(h) {
-    var sel = h.id === activeH ? ' active' : '';
-    var cap = h.supportsAcp ? 'ACP' : ((h.supportsChat && h.available) ? 'Chat' : (h.supportsExec ? (h.available ? 'CLI' : 'N/A') : (h.kind === 'ide' ? 'IDE' : 'API')));
-    return '<button type="button" class="cc-hpill' + sel + '" data-pick-harness="' + esc(h.id) + '" title="' + esc(harnessModelTitle(h)) + '"><span>' + esc(h.label || h.id) + '</span><span class="mini">' + esc(cap) + '</span></button>';
-  }).join('');
-  var activeSpec = harnesses.find(function(h) { return h.id === activeH; }) || {};
-  var canChat = !!(activeSpec.supportsAcp || (activeSpec.supportsChat && activeSpec.available));
-  var evidence = chat ? (acpEvidenceLabel('acp-transcript') + ' · #' + chat.id + ' · ' + (chat.messageCount || 0) + acpText(' 条消息', ' messages') + ' · ' + (chat.status || '')) : (runs.length ? acpEvidenceLabel('run-log') + ' · #' + runs[0].id + ' · ' + (runs[0].harness || '') : acpEvidenceLabel('board-thread'));
-  var wtOpts = worktrees.map(function(w) { return '<option value="' + esc(w.path) + '">' + esc(w.name) + ' (' + esc(short(w.path, 28)) + ')</option>'; }).join('');
-  var runPills = runs.slice(0, 6).map(function(r) {
-    var act = activeRun && num(activeRun.id) === num(r.id) ? ' primary' : '';
-    return '<button type="button" class="btn sm' + act + '" data-pick-run="' + r.id + '">#' + r.id + ' ' + esc(r.harness) + ' (' + esc(r.status) + ')</button>';
-  }).join('');
-  var logContent = state.logText || (activeRun ? (activeRun.outputTail || activeRun.error || t('workbench.waitingOutput')) : t('workbench.noRun'));
-  var isRunning = activeRun && (activeRun.status === 'running' || activeRun.status === 'queued');
-  var msgHtml = msgs.slice(-10).map(function(m) {
-    var own = (m.from || '') === operator();
-    return '<div class="wb-bubble' + (own ? ' own' : '') + '"><div class="wb-bubble-meta">' + esc(m.at || '') + ' · ' + esc(m.from || '?') + (m.to ? ' → ' + esc(m.to) : '') + '</div><div>' + esc(m.text || '') + '</div></div>';
-  }).join('') || '<div class="wb-subtle">' + esc(t('workbench.noMessages')) + '</div>';
-
-  var wbBody = $('wb-body');
-  var sameTask = wbLastTaskId === id;
-  var prevScroll = (sameTask && wbBody) ? wbBody.scrollTop : 0;
-  wbLastTaskId = id;
-
-  var scopeOpen = wbSectionState.scope !== undefined ? wbSectionState.scope : fullScope.length > 0;
-  var msgOpen = wbSectionState.messages !== undefined ? wbSectionState.messages : msgs.length > 0;
-  var advOpen = wbSectionState.advanced !== undefined ? wbSectionState.advanced : false;
-  var conOpen = isRunning ? true : (wbSectionState.console !== undefined ? wbSectionState.console : false);
-  var modeLabel = state.execMode === 'exec' ? t('mode.exec') : (state.execMode === 'dry_run' ? t('mode.dryRun') : t('mode.handoff'));
-  var runStatus = activeRun ? (activeRun.status || '') : '';
-  var runChipCls = runStatus === 'succeeded' ? ' green' : ((runStatus === 'running' || runStatus === 'queued') ? ' blue' : (runStatus === 'failed' ? ' red' : ''));
-
-  wbBody.innerHTML = '<div class="wb-stack">' +
-    '<section class="wb-card wb-overview-card">' +
-      '<div class="wb-overview-head">' +
-        '<div class="wb-overview-title-wrap"><span class="wb-task-id">#' + id + '</span><div class="wb-task-title">' + esc(task.title || '') + '</div></div>' +
-        '<div class="actions">' +
-          '<button class="btn sm" type="button" data-cg-task-ctx="' + id + '">' + esc(acpText('查看上下文', 'Context')) + '</button>' +
-          '<button class="btn sm" type="button" data-act="beat" data-id="' + id + '">' + t('action.renew') + '</button>' +
-          '<button class="btn sm" type="button" data-act="assign" data-id="' + id + '">' + t('action.assign') + '</button>' +
-          (task.status === 'active' ? '<button class="btn sm ok" type="button" data-act="done" data-id="' + id + '">' + t('action.done') + '</button>' : '<button class="btn sm red" type="button" data-act="take" data-id="' + id + '">' + t('action.takeover') + '</button>') +
-        '</div>' +
-      '</div>' +
-      '<div class="wb-overview-body">' +
-        '<div class="wb-meta-row"><span>' + t('workbench.owner') + ': <b>' + esc(task.agent) + '</b></span>' + statusChip(task) + '</div>' +
-        leaseBar(task) +
-        '<div class="wb-info-grid">' +
-          '<div class="wb-info-tile"><span class="wb-tile-lab">' + esc(acpText('执行客户端', 'Client')) + '</span><div class="client-strip wb-client-strip">' + clientLineHtml(task) + '</div></div>' +
-          '<div class="wb-info-tile"><span class="wb-tile-lab">' + esc(acpText('任务摘要', 'Summary')) + '</span><div class="detail-summary wb-summary-text">' + esc(detailSummary(task)) + '</div></div>' +
-        '</div>' +
-      '</div>' +
-    '</section>' +
-    '<section class="wb-card wb-chat-card cc-hero">' +
-      '<div class="cc-hero-head"><div><div class="cc-hero-title">' + esc(acpText('AI 对话交接 · 跨客户端多轮接管', 'AI Chat Handoff · Cross-Client Takeover')) + '</div><div class="cc-hero-copy">' + esc(acpText('支持 Codex / Claude Code / Devin / CodeBuddy / AGY CLI / OpenCode / DeepSeek Harness (dsh) 原生多轮会话，支持直接引入本机任意客户端会话上下文、实时状态回显与 Diff 审查。', 'Supports Codex / Claude Code / Devin / CodeBuddy / AGY CLI / OpenCode / DeepSeek Harness (dsh) native multi-turn sessions with local client session import, live status, and diff review.')) + '</div></div>' + (canChat ? '<button type="button" class="btn primary" data-open-chat-harness="' + esc(activeH) + '">' + esc(chat ? acpText('继续对话交接', 'Continue handoff') : acpText('发起对话交接', 'Start handoff')) + '</button>' : '<button type="button" class="btn primary" data-cg-assign-task="' + id + '">' + esc(acpText('指派并转入对话交接 →', 'Assign & Handoff →')) + '</button>') + '</div>' +
-      '<div class="cc-harness-pills">' + hpills + '</div>' +
-      '<div class="wb-chat-foot">' +
-        '<div class="cc-evidence-line"><span class="chip green">' + esc(acpText('证据', 'evidence')) + '</span><span>' + esc(evidence) + '</span><button type="button" class="btn sm" data-cg-task-ctx="' + id + '">' + esc(acpText('查看任务上下文', 'View task context')) + '</button></div>' +
-        '<div class="cc-actions"><button type="button" class="btn sm" data-open-context="' + id + '">' + esc(acpText('高级交接', 'Advanced handoff')) + '</button><button type="button" class="btn sm" data-act="copy" data-id="' + id + '">' + t('common.copy') + '</button><button type="button" class="btn sm" data-act="preview" data-id="' + id + '">' + t('ctx.preview') + '</button></div>' +
-      '</div>' +
-      (chats.length ? ('<div class="wb-chat-links">' + chats.slice(0, 3).map(function(c) {
-        return '<div class="wb-chat-link-row"><div class="wb-chat-link-info">' + harnessBadgeHtml(c.harness, {compact:true}) + '<span class="chip">' + esc(acpStatusLabel(c)) + '</span><span class="wb-chat-link-title">' + esc(c.title || ('Chat #' + c.id)) + ' (' + num(c.messageCount) + ')</span></div><div style="display:flex;gap:5px"><button type="button" class="btn sm" data-cg-preview-src="board_chat:' + c.id + '">' + esc(acpText('上下文', 'Context')) + '</button><button type="button" class="btn sm primary" data-cg-open-chat="' + c.id + '" data-cg-open-harness="' + esc(c.harness) + '" data-cg-open-task="' + id + '">' + esc(acpText('进入交接', 'Open')) + '</button></div></div>';
-      }).join('') + '</div>') : '') +
-    '</section>' +
-    (typeof wtRenderTaskCard === 'function' ? wtRenderTaskCard(task) : '') +
-    '<details class="wb-card wb-sec" data-wb-sec="scope"' + (scopeOpen ? ' open' : '') + '>' +
-      '<summary class="wb-sec-head"><span class="wb-sec-title">' + wbChevronSvg() + '<span>' + esc(acpText('作用范围 (Scope)', 'Scope')) + '</span></span><span class="wb-sec-meta"><span class="chip' + (fullScope.length ? ' blue' : '') + '">' + (fullScope.length ? esc(acpText(fullScope.length + ' 项', String(fullScope.length))) : '0') + '</span></span></summary>' +
-      '<div class="wb-sec-body"><div class="task-scope wb-scope wb-scope-list">' + scopeItemsHtml + '</div></div>' +
-    '</details>' +
-    '<details class="wb-card wb-sec" data-wb-sec="messages"' + (msgOpen ? ' open' : '') + '>' +
-      '<summary class="wb-sec-head"><span class="wb-sec-title">' + wbChevronSvg() + '<span>' + esc(acpText('协作留言', 'Collaboration thread')) + '</span></span><span class="wb-sec-meta"><span class="chip' + (msgs.length ? ' blue' : '') + '">' + (msgs.length ? esc(acpText(msgs.length + ' 条', String(msgs.length))) : '0') + '</span></span></summary>' +
-      '<div class="wb-sec-body"><div class="wb-chat-list">' + msgHtml + '</div><div class="wb-compose"><input id="wb-say-input" placeholder="' + esc(t('workbench.messagePlaceholder')) + '"><button class="btn" type="button" id="wb-say-send">' + t('common.send') + '</button></div></div>' +
-    '</details>' +
-    '<details class="wb-card wb-sec" data-wb-sec="advanced"' + (advOpen ? ' open' : '') + '>' +
-      '<summary class="wb-sec-head"><span class="wb-sec-title">' + wbChevronSvg() + '<span>' + esc(acpText('高级：一次性执行 / 手动接管', 'Advanced: one-shot execution / manual handoff')) + '</span></span><span class="wb-sec-meta"><span class="chip">' + esc(modeLabel) + '</span><span class="chip blue">' + esc(activeH) + '</span></span></summary>' +
-      '<div class="wb-sec-body"><div class="form-grid">' +
-        '<div class="field"><label>' + t('workbench.executionMode') + '</label><div class="mode-pills"><button type="button" class="mpill' + (state.execMode === 'handoff' ? ' active' : '') + '" data-exec-mode="handoff">' + t('mode.handoff') + '</button><button type="button" class="mpill' + (state.execMode === 'dry_run' ? ' active' : '') + '" data-exec-mode="dry_run">' + t('mode.dryRun') + '</button><button type="button" class="mpill' + (state.execMode === 'exec' ? ' active' : '') + '" data-exec-mode="exec">' + t('mode.exec') + '</button></div></div>' +
-        '<div class="field">' + (cliSetupAvailable ? cliModelControls() : '<label for="wb-model">' + t('workbench.modelOverride') + '</label><input id="wb-model" placeholder="' + esc(t('workbench.modelPlaceholder')) + '">') + '<button class="btn sm" type="button" id="wb-save-model" style="margin-top:5px">' + (cliSetupAvailable ? cliText('保存为默认模型', 'Save as default model') : t('workbench.saveModel')) + '</button></div>' +
-        '<div class="field"><label>' + t('workbench.worktree') + '</label><select id="wb-cwd">' + wtOpts + '</select></div>' +
-        '<div class="field"><label>' + esc(acpText('隔离模式', 'Isolation')) + '</label><select id="wb-isolation"><option value="shared">' + esc(acpText('共享工作区（锁协调）', 'Shared repo (lock-coordinated)')) + '</option><option value="worktree"' + (task.worktree ? ' selected' : '') + '>' + esc(acpText('自动独立 Worktree（物理无冲突）', 'Auto isolated Worktree (zero-conflict)')) + '</option></select></div>' +
-        (cliSetupAvailable ? cliPermissionControls() : '') +
-        '<div class="field full"><label>' + t('workbench.instructions') + '</label><input id="wb-inst" placeholder="' + esc(t('workbench.instructionPlaceholder')) + '"></div></div>' +
-        '<div class="actions" style="margin-top:10px"><button class="btn primary" type="button" id="wb-dispatch">' + t('workbench.dispatch') + '</button><button class="btn" type="button" id="wb-copy-prompt">' + t('workbench.copyContext') + '</button>' + (isRunning ? '<button class="btn red" type="button" data-cancel-run="' + activeRun.id + '">' + t('workbench.cancelRun', {id: activeRun.id}) + '</button>' : '') + '</div>' +
-      '</div>' +
-    '</details>' +
-    '<details class="wb-card wb-sec" data-wb-sec="console"' + (conOpen ? ' open' : '') + '>' +
-      '<summary class="wb-sec-head"><span class="wb-sec-title">' + wbChevronSvg() + '<span>' + esc(t('workbench.liveConsole')) + '</span></span><span class="wb-sec-meta"><span class="chip' + runChipCls + '">' + (activeRun ? esc('#' + activeRun.id + ' · ' + runStatus) : 'IDLE') + '</span>' + (runs.length > 1 ? '<span class="chip">' + runs.length + ' runs</span>' : '') + '</span></summary>' +
-      '<div class="wb-sec-body"><div class="task-top" style="margin-bottom:8px"><span class="mono dim" style="font-size:11px">' + (activeRun ? ('#' + activeRun.id + ' · ' + activeRun.status) : 'IDLE') + '</span>' + (typeof riConsoleToolbar === 'function' ? riConsoleToolbar(activeRun) : '') + '<label class="mono dim" style="font-size:11px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="wb-follow" checked> ' + esc(t('workbench.follow')) + '</label></div>' + (runPills ? '<div class="actions" style="margin-bottom:8px">' + runPills + '</div>' : '') + '<pre class="term" id="wb-term">' + esc(logContent) + '</pre></div>' +
-    '</details>' +
-  '</div>';
-
-  if (wbBody) wbBody.scrollTop = sameTask ? prevScroll : 0;
-  if (cliSetupAvailable) { restoreCliWorktree(); cliRenderModels(); if (state.view === 'tasks') cliLoadModels(false); }
-}
-
-document.addEventListener('click', function(ev) {
-  var target = ev.target;
-  if (!target || !target.closest) return;
-  var open = target.closest('[data-open-chat-harness]');
-  if (open) {
-    ev.preventDefault();
-    ev.stopImmediatePropagation();
-    var chatTaskId = state.selectedTaskId;
-    var nestedContext = open.closest('.cg-context-shell');
-    var nestedAssign = open.closest('.cg-assign-shell');
-    if ((nestedContext || nestedAssign) && typeof uiModalPush === 'function') {
-      uiModalPush(nestedAssign ? acpText('指派交接', 'Assign handoff') : acpText('任务上下文', 'Task context'), function() {
-        if (nestedAssign) cgOpenAssignHandoffModal(chatTaskId, {preserveNav: true});
-        else cgOpenTaskContextModal(chatTaskId, {preserveNav: true});
-      });
+window.addEventListener('cockpit:projectchange', function(ev) {
+  var gp = (ev && ev.detail && ev.detail.project) || '';
+  cgState.chatPage = 1;
+  cgState.sourcePage = 1;
+  if (gp) {
+    if (cgState.chatId && (cgState.projectKey || '') !== gp) {
+      cgSwitchDraft('new');
+      cgState.chatId = 0;
+      cgState.detail = null;
+      cgState.taskId = 0;
+      cgState.renderedChatId = 0;
     }
-    acpOpenChat(chatTaskId, open.getAttribute('data-open-chat-harness'));
-    return;
+    cgState.projectKey = gp;
+    var gpInfo = cgState.projectIndex && cgState.projectIndex[gp];
+    if (gpInfo && gpInfo.rootPath) cgState.cwd = gpInfo.rootPath;
+  } else {
+    cgState.sourceProjectOnly = false;
+    if (!cgState.chatId) cgState.projectKey = '';
   }
-  if (!target.closest('.cg-harness-picker')) cgCloseHarnessPicker();
-  if (target.closest('#cg-harness-trigger')) {
-    ev.preventDefault();
-    cgToggleHarnessPicker();
-    return;
-  }
-  var harnessChoice = target.closest('[data-cg-harness-choice]');
-  if (harnessChoice) {
-    ev.preventDefault();
-    var nextHarnessChoice = harnessChoice.getAttribute('data-cg-harness-choice') || '';
-    cgCloseHarnessPicker();
-    var hSelHidden = $('cg-harness-sel');
-    if (hSelHidden) hSelHidden.value = nextHarnessChoice;
-    cgApplyHarnessChoice(nextHarnessChoice);
-    var triggerBtn = $('cg-harness-trigger');
-    if (triggerBtn) triggerBtn.focus();
-    return;
-  }
-  if (target.closest('[data-cg-back-preview]')) {
-    ev.preventDefault();
-    if (cgState.previewReturn) cgState.previewReturn();
-    return;
-  }
-  if (target.closest('[data-acp-close]')) { ev.preventDefault(); acpClose(); return; }
-  if (target.closest('[data-acp-retry]')) { ev.preventDefault(); acpChatUi.phase = 'transfer'; acpRenderTransfer(); acpPreviewContext(); return; }
-  if (target.closest('[data-acp-start-transfer]')) { ev.preventDefault(); acpConnectChat(true); return; }
-  if (target.closest('[data-acp-start-empty]')) { ev.preventDefault(); acpConnectChat(false); return; }
-  var perm = target.closest('[data-acp-permission]');
-  if (perm) {
-    ev.preventDefault();
-    acpPost('chat/permission', {permissionId: num(perm.getAttribute('data-acp-permission')), optionId: perm.getAttribute('data-acp-option') || ''}, 10000).then(function() { cgRefreshDetail(); });
-    return;
-  }
-  if (target.id === 'cg-new-chat') { cgNewChat(); return; }
-  if (target.id === 'cg-toggle-side') {
-    cgState.sidebarCollapsed = !cgState.sidebarCollapsed;
-    var root = $('chat-workspace-root'); if (root) root.classList.toggle('sidebar-collapsed', cgState.sidebarCollapsed);
-    cgSyncChromeButtons(); return;
-  }
-  if (target.id === 'cg-toggle-right') {
-    cgState.rightPaneTouched = true; cgState.rightCollapsed = !cgState.rightCollapsed;
-    var rootR = $('chat-workspace-root'); if (rootR) rootR.classList.toggle('right-collapsed', cgState.rightCollapsed);
-    cgSyncChromeButtons(); return;
-  }
-  if (target.id === 'cg-close-right') {
-    cgState.rightPaneTouched = true; cgState.rightCollapsed = true;
-    var rootC = $('chat-workspace-root'); if (rootC) rootC.classList.add('right-collapsed');
-    cgSyncChromeButtons(); return;
-  }
-  var rtabEl = target.closest('[data-cg-rtab]');
-  if (rtabEl) {
-    cgState.rightTab = rtabEl.getAttribute('data-cg-rtab') || 'sources';
-    cgState.rightPaneTouched = true; cgState.rightCollapsed = false;
-    var rootT = $('chat-workspace-root'); if (rootT) rootT.classList.remove('right-collapsed');
-    cgRenderRightTabs(); return;
-  }
-  if (target.id === 'cg-src-refresh') { cgState.sourcePage = 1; cgRefreshSources(true); return; }
-  var chatPageBtn = target.closest('[data-cg-chat-page]');
-  if (chatPageBtn) { cgState.chatPage = Math.max(1, num(chatPageBtn.getAttribute('data-cg-chat-page'))); cgRefreshList(false); return; }
-  var srcPageBtn = target.closest('[data-cg-src-page]');
-  if (srcPageBtn) { cgState.sourcePage = Math.max(1, num(srcPageBtn.getAttribute('data-cg-src-page'))); cgRefreshSources(false); return; }
-  var clientBtn = target.closest('#cg-history-clients [data-client-filter], #cg-source-clients [data-client-filter]');
-  if (clientBtn) {
-    var family = clientBtn.getAttribute('data-client-filter');
-    if (clientBtn.closest('#cg-history-clients')) { cgState.historyClient = family; cgState.chatPage = 1; cgRefreshList(false); }
-    else { cgState.sourceClient = family; cgState.sourcePage = 1; cgRefreshSources(false); }
-    return;
-  }
-  var attachBtn = target.closest('[data-cg-attach-src]');
-  if (attachBtn) { cgAttachSource(attachBtn.getAttribute('data-cg-attach-src')); return; }
-  var detachBtn = target.closest('[data-cg-detach-src]');
-  if (detachBtn) { ev.stopPropagation(); cgAttachSource(detachBtn.getAttribute('data-cg-detach-src')); return; }
-  if (target.id === 'cg-clear-ctx') {
-    cgState.attachments = [];
-    cgState.expandedContextKeys = Object.create(null);
-    cgRenderAttachBar();
-    cgRenderSources();
-    return;
-  }
-  var copyHandoffBtn = target.closest('[data-cg-copy-handoff]');
-  if (copyHandoffBtn) {
-    ev.stopPropagation();
-    var hMid = copyHandoffBtn.getAttribute('data-cg-copy-handoff');
-    var hMsg = ((cgState.detail && cgState.detail.messages) || []).find(function(x) { return String(x.id) === String(hMid); });
-    if (hMsg && hMsg.meta && hMsg.meta.handoffPayload) {
-      copyText(hMsg.meta.handoffPayload, acpText('交接上下文原文', 'Handoff context'));
-    }
-    return;
-  }
-  var parentPreview = target.closest('[data-cg-assign-preview], [data-cg-task-preview]');
-  if (parentPreview) {
-    cgOpenSourcePreviewModal(parentPreview.getAttribute('data-cg-assign-preview') || parentPreview.getAttribute('data-cg-task-preview'), true);
-    return;
-  }
-  var prevSrcBtn = target.closest('[data-cg-preview-src]');
-  if (prevSrcBtn) {
-    ev.stopPropagation();
-    cgOpenSourcePreviewModal(prevSrcBtn.getAttribute('data-cg-preview-src'), false, state.view === 'tasks' ? state.selectedTaskId : 0);
-    return;
-  }
-  var cmpSrcBtn = target.closest('[data-cg-compress-src]');
-  if (cmpSrcBtn && typeof openCardCompressModal === 'function') {
-    ev.stopPropagation();
-    var sk = cmpSrcBtn.getAttribute('data-cg-compress-src');
-    var kind = cmpSrcBtn.getAttribute('data-cg-compress-kind') || 'handoff';
-    var srcObj = (cgState.sources || []).find(function(x) { return x.key === sk; }) || {key: sk, title: sk};
-    openCardCompressModal(srcObj, kind);
-    return;
-  }
-  var copyCompBtn = target.closest('[data-cg-copy-comp]');
-  if (copyCompBtn) {
-    ev.stopPropagation();
-    var csk = copyCompBtn.getAttribute('data-cg-copy-comp');
-    var csrc = (cgState.sources || []).find(function(x) { return x.key === csk; });
-    if (csrc && csrc.compressed && csrc.compressed.compressedText) {
-      copyText(csrc.compressed.compressedText, acpText('已绑定压缩上下文', 'Compressed context'));
-    }
-    return;
-  }
-  var viewCompBtn = target.closest('[data-cg-view-comp]');
-  if (viewCompBtn && typeof openModal === 'function') {
-    ev.stopPropagation();
-    var vsk = viewCompBtn.getAttribute('data-cg-view-comp');
-    var vsrc = (cgState.sources || []).find(function(x) { return x.key === vsk; });
-    if (vsrc && vsrc.compressed && vsrc.compressed.compressedText) {
-      openModal(acpText('已绑定压缩上下文', 'Bound Compressed Context') + ' · ' + (vsrc.title || vsk),
-        '<pre style="white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto;font-size:12.5px;line-height:1.6">' + esc(vsrc.compressed.compressedText) + '</pre>',
-        function() { copyText(vsrc.compressed.compressedText, acpText('已绑定压缩上下文', 'Compressed context')); return true; },
-        acpText('复制内容', 'Copy'));
-    }
-    return;
-  }
-  var toggleCtxBlock = target.closest('[data-cg-toggle-ctx-block]');
-  if (toggleCtxBlock) {
-    cgToggleComposerContextBlock(toggleCtxBlock.getAttribute('data-cg-toggle-ctx-block'));
-    return;
-  }
-  var attachModalBtn = target.closest('[data-cg-attach-modal]');
-  if (attachModalBtn) {
-    var mkey = attachModalBtn.getAttribute('data-cg-attach-modal');
-    var pendingTask = num(attachModalBtn.getAttribute('data-cg-attach-task'));
-    var source = cgState.previewSource && cgState.previewSource.key === mkey ? cgState.previewSource : null;
-    if (pendingTask) cgOpenTaskDraft(pendingTask, source || {key: mkey, title: attachModalBtn.getAttribute('data-cg-attach-title') || mkey, harness: attachModalBtn.getAttribute('data-cg-attach-harness') || ''});
-    else {
-      if (!cgState.attachments.some(function(a) { return a.key === mkey; })) cgAttachSource(mkey, source);
-      acpClose();
-      if (typeof switchView === 'function' && state.view !== 'chat') switchView('chat');
-    }
-    return;
-  }
-  var taskCtxBtn = target.closest('[data-cg-task-ctx]');
-  if (taskCtxBtn) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    cgOpenTaskContextModal(num(taskCtxBtn.getAttribute('data-cg-task-ctx')));
-    return;
-  }
-  var assignTaskBtn = target.closest('[data-cg-assign-task]');
-  if (assignTaskBtn) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    var assignId = num(assignTaskBtn.getAttribute('data-cg-assign-task'));
-    var nestedInContext = !!assignTaskBtn.closest('.cg-context-shell');
-    if (nestedInContext && typeof uiModalPush === 'function') {
-      uiModalPush(acpText('任务上下文', 'Task context'), function() {
-        cgOpenTaskContextModal(assignId, {preserveNav: true});
-      });
-    }
-    cgOpenAssignHandoffModal(assignId, {preserveNav: nestedInContext});
-    return;
-  }
-  var handoffTaskBtn = target.closest('[data-cg-handoff-task]');
-  if (handoffTaskBtn) {
-    ev.preventDefault();
-    cgOpenTaskDraft(num(handoffTaskBtn.getAttribute('data-cg-handoff-task')));
-    return;
-  }
-  var openChatBtn = target.closest('[data-cg-open-chat]');
-  if (openChatBtn) {
-    acpClose();
-    cgOpenSessionInView(num(openChatBtn.getAttribute('data-cg-open-chat')), openChatBtn.getAttribute('data-cg-open-harness') || '', num(openChatBtn.getAttribute('data-cg-open-task')));
-    return;
-  }
-  if (target.closest('#cg-bypass-toggle')) {
-    var nextBy = cgIsBypass(cgState.permissionMode, cgState.harness) ? 'default' : cgBypassModeFor(cgState.harness);
-    cgState.permissionMode = nextBy;
-    cgRenderSelectors();
-    if (cgState.chatId) {
-      acpPost('chat/update', {chatId: cgState.chatId, permissionMode: nextBy}, 10000).then(function(res) {
-        if (res.ok && res.body && res.body.chat) {
-          cgState.detail = res.body.chat;
-          cgRenderHeader();
-          cgRenderSelectors();
-        }
-        logOp(cgIsBypass(nextBy, cgState.harness) ? acpText('已开启 Bypass 自动放行（无需反复点击确认）', 'Bypass auto-approve enabled') : acpText('已切回默认权限模式', 'Switched back to default permission mode'));
-      });
-    } else {
-      logOp(cgIsBypass(nextBy, cgState.harness) ? acpText('已预设 Bypass 自动放行模式', 'Bypass mode pre-selected') : acpText('已切回默认权限模式', 'Default permission mode selected'));
-    }
-    return;
-  }
-  if (target.id === 'cg-live-stop' || target.id === 'cg-send-btn') { cgSendOrStop(); return; }
-  if (target.closest('[data-cg-retry-last]')) {
-    if (cgState.lastSentChatId === cgState.chatId && (cgState.lastSentText || cgState.lastSentAttachments.length)) {
-      cgSendOrStop(cgState.lastSentText, cgState.lastSentAttachments);
-    }
-    return;
-  }
-  if (target.id === 'cg-btn-diff') { cgToggleDiff(); return; }
-  if (target.id === 'cg-diff-refresh') { cgLoadDiff(); return; }
-  if (target.id === 'cg-diff-ask') {
-    var inp = $('cg-input');
-    if (inp && cgState.diffData) {
-      var files = (cgState.diffData.files || []).slice(0, 12).join('\n');
-      inp.value = (inp.value ? inp.value + '\n\n' : '') + acpText('请检查以下工作区改动：\n', 'Please review these workspace changes:\n') + files;
-      inp.focus();
-    }
-    return;
-  }
-  if (target.closest('[data-cg-connect-dismiss]')) {
-    cgState.connectPromptDismissed[num(cgState.chatId)] = true;
-    cgRenderConnectPrompt();
-    return;
-  }
-  var cliLoginBtn = target.closest('[data-cg-cli-login]');
-  if (cliLoginBtn) {
-    var lHarness = cliLoginBtn.getAttribute('data-cg-cli-login') || cgState.harness || '';
-    acpPost('harnesses/login', {harness: lHarness, cwd: cgState.cwd || ''}, 15000).then(function(res) {
-      if (res.ok && res.body && res.body.ok) logOp(res.body.message || acpText('已拉起登录终端', 'Login terminal launched'));
-      else logOp((res.body && res.body.error) || acpText('自动发起登录失败', 'Failed to launch login terminal'), true);
-    });
-    return;
-  }
-  if (target.closest('[data-cg-reconnect]')) {
-    cgReconnectSession(cgState.chatId, false);
-    return;
-  }
-  if (target.id === 'cg-btn-fork') { cgOpenForkModal(); return; }
-  if (target.id === 'cg-btn-inject') { cgOpenTaskInjectModal(); return; }
-  if (target.id === 'cg-btn-term') {
-    if (!cgState.chatId) { logOp(acpText('请先选择或创建对话', 'Select a chat first'), true); return; }
-    acpPost('chat/open-terminal', {chatId: cgState.chatId}, 10000).then(function(res) {
-      if (res.ok && res.body && res.body.ok) logOp(res.body.message || acpText('已在独立终端打开', 'Opened in terminal'));
-      else logOp((res.body && res.body.error) || 'Failed to open terminal', true);
-    });
-    return;
-  }
-  if (target.id === 'cg-btn-copy' || target.closest('[data-cg-copy-chat]')) {
-    var msgs = (cgState.detail && cgState.detail.messages) || [];
-    if (!msgs.length) return;
-    copyText(msgs.map(function(m) { return '### ' + m.role + '\n' + (m.content || ''); }).join('\n\n'), acpText('对话记录', 'Chat transcript'));
-    cgFlashCopied(target.closest('[data-cg-copy-chat]') || target);
-    return;
-  }
-  var copySrcBtn = target.closest('[data-cg-copy-src]');
-  if (copySrcBtn) {
-    ev.stopPropagation();
-    cgCopySourceContext(copySrcBtn.getAttribute('data-cg-copy-src'), copySrcBtn);
-    return;
-  }
-  var copyHandoffTextBtn = target.closest('[data-cg-copy-handoff-text]');
-  if (copyHandoffTextBtn) {
-    var idxH = num(copyHandoffTextBtn.getAttribute('data-cg-copy-handoff-text'));
-    var hList = [];
-    ((cgState.detail && cgState.detail.messages) || []).forEach(function(m) {
-      var mm = m.meta || {};
-      if (mm.contextTransfer) hList.push(m.content || '');
-      (mm.handoffAttachments || []).forEach(function() { hList.push(mm.handoffPayload || ''); });
-    });
-    if (hList[idxH]) {
-      copyText(hList[idxH], acpText('交接上下文', 'Handoff context'));
-      cgFlashCopied(copyHandoffTextBtn);
-    }
-    return;
-  }
-  if (target.id === 'cg-scroll-bottom') {
-    var wrap = $('cg-thread-wrap');
-    if (wrap) wrap.scrollTop = wrap.scrollHeight;
-    return;
-  }
-  var delBtn = target.closest('[data-cg-del]');
-  if (delBtn) {
-    ev.stopPropagation();
-    var did = num(delBtn.getAttribute('data-cg-del'));
-    acpPost('chat/close', {chatId: did}, 10000).then(function() {
-      if (num(cgState.chatId) === did) cgNewChat();
-      cgRefreshList(true);
-    });
-    return;
-  }
-  var sessEl = target.closest('[data-cg-sess]');
-  if (sessEl) {
-    cgSelectSession(num(sessEl.getAttribute('data-cg-sess')));
-    return;
-  }
-  var starterEl = target.closest('[data-cg-starter]');
-  if (starterEl) {
-    var inp2 = $('cg-input');
-    if (inp2) { inp2.value = starterEl.getAttribute('data-cg-starter') || ''; inp2.focus(); }
-    return;
-  }
-  var copyCode = target.closest('[data-cg-copy-code]');
-  if (copyCode) {
-    var pre = copyCode.closest('.cg-code-wrap').querySelector('pre');
-    if (pre) copyText(pre.textContent || '', acpText('代码', 'Code'));
-    return;
-  }
-  var copyMsg = target.closest('[data-cg-copy-msg]');
-  if (copyMsg) {
-    var mid = copyMsg.getAttribute('data-cg-copy-msg');
-    var found = ((cgState.detail && cgState.detail.messages) || []).find(function(x) { return String(x.id) === String(mid); });
-    if (found) {
-      copyText(found.content || '', acpText('消息', 'Message'));
-      cgFlashCopied(copyMsg);
-    }
-    return;
-  }
-  var fillInputBtn = target.closest('[data-cg-fill-input]');
-  if (fillInputBtn) {
-    var fMid = fillInputBtn.getAttribute('data-cg-fill-input');
-    var fFound = ((cgState.detail && cgState.detail.messages) || []).find(function(x) { return String(x.id) === String(fMid); });
-    var inpFill = $('cg-input');
-    if (fFound && inpFill) {
-      var val = String(fFound.content || '');
-      inpFill.value = inpFill.value.trim() ? (inpFill.value.replace(/\s+$/, '') + '\n\n' + val) : val;
-      inpFill.style.height = 'auto';
-      inpFill.style.height = Math.min(200, Math.max(46, inpFill.scrollHeight)) + 'px';
-      inpFill.focus();
-      cgFlashCopied(fillInputBtn);
-    }
-    return;
-  }
-  var editMsgBtn = target.closest('[data-cg-edit-msg]');
-  if (editMsgBtn) {
-    cgState.editingMsgId = String(editMsgBtn.getAttribute('data-cg-edit-msg') || '');
-    cgRenderThread();
-    var ta = document.querySelector('[data-cg-edit-ta="' + cgState.editingMsgId + '"]');
-    if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
-    return;
-  }
-  if (target.closest('[data-cg-edit-cancel]')) {
-    cgState.editingMsgId = '';
-    cgRenderThread();
-    return;
-  }
-  var editSubmitBtn = target.closest('[data-cg-edit-submit]');
-  if (editSubmitBtn) {
-    var eMid = editSubmitBtn.getAttribute('data-cg-edit-submit');
-    var eTa = document.querySelector('[data-cg-edit-ta="' + eMid + '"]');
-    cgRollbackAndResend(eMid, eTa ? eTa.value : '');
-    return;
-  }
-  var resendBtn = target.closest('[data-cg-resend-msg]');
-  if (resendBtn) {
-    cgRollbackAndResend(resendBtn.getAttribute('data-cg-resend-msg'));
-    return;
-  }
-  var regenBtn = target.closest('[data-cg-regen-msg]');
-  if (regenBtn) {
-    var prevUid = cgFindPrecedingUserMsgId(regenBtn.getAttribute('data-cg-regen-msg'));
-    if (prevUid) cgRollbackAndResend(prevUid);
-    else logOp(acpText('未找到对应的前序用户消息', 'No preceding user message found'), true);
-    return;
-  }
-}, true);
-
-document.addEventListener('change', function(ev) {
-  var target = ev.target;
-  if (!target || !target.matches) return;
-  if (target.matches('[data-acp-source]')) {
-    acpChatUi.selectedSource = target.value || 'auto';
-    acpPreviewContext();
-    return;
-  }
-  if (target.id === 'cg-src-match') {
-    cgState.sourceMatchesOnly = target.checked;
-    cgState.sourcePage = 1;
-    cgRefreshSources(false);
-    return;
-  }
-  if (target.id === 'cg-src-proj') {
-    cgState.sourceProjectOnly = !!target.checked;
-    cgState.sourcePage = 1;
-    cgRefreshSources(false);
-    return;
-  }
-  if (target.id === 'cg-harness-sel') {
-    var nextHarness = target.value;
-    var curHarness = (cgState.detail && cgState.detail.harness) || cgState.harness;
-    if (cgState.chatId) {
-      target.value = curHarness;
-      if (nextHarness && nextHarness !== curHarness) {
-        cgOpenSwitchHarnessModal(nextHarness);
-      }
-      return;
-    }
-    cgState.harness = nextHarness;
-    cgState.model = '';
-    cgState.effort = '';
-    cgState.permissionMode = 'default';
-    cgLoadModels(cgState.harness);
-    cgRenderSelectors();
-    cgRenderHeader();
-    return;
-  }
-  if (target.id === 'cg-model-sel' || target.id === 'cg-perm-sel' || target.id === 'cg-effort-sel' || target.id === 'cg-cwd-sel') {
-    if (target.id === 'cg-perm-sel') {
-      var prevPerm = cgState.permissionMode || 'default';
-      var nextPerm = target.value;
-      if (cgIsBypass(nextPerm, cgState.harness) && prevPerm !== nextPerm) {
-        openModal(
-          acpText('确认开启高危权限模式', 'Confirm high-risk permission mode'),
-          '<div class="notice">' + esc(acpText('所选模式（' + nextPerm + '）将跳过部分或全部沙箱/审批保护，CLI 可直接执行文件修改与终端命令。确认继续？', 'Mode "' + nextPerm + '" bypasses approval/sandbox protections. Continue?')) + '</div>',
-          function() {
-            cgState.permissionMode = nextPerm;
-            target.value = nextPerm;
-            cgRenderSelectors();
-            if (cgState.chatId) {
-              acpPost('chat/update', {chatId: cgState.chatId, permissionMode: nextPerm}, 10000).then(function() { cgRefreshDetail(); });
-            }
-          },
-          acpText('确认启用', 'Enable')
-        );
-        target.value = prevPerm;
-        return;
-      }
-      cgState.permissionMode = nextPerm;
-      cgRenderSelectors();
-    }
-    if (target.id === 'cg-model-sel') cgState.model = target.value;
-    if (target.id === 'cg-effort-sel') cgState.effort = target.value;
-    if (target.id === 'cg-cwd-sel') cgState.cwd = target.value;
-    if (cgState.chatId) {
-      acpPost('chat/update', {
-        chatId: cgState.chatId,
-        model: cgState.model,
-        permissionMode: cgState.permissionMode,
-        effort: cgState.effort,
-        cwd: cgState.cwd
-      }, 10000);
-    }
-  }
-}, true);
-
-document.addEventListener('input', function(ev) {
-  var target = ev.target;
-  if (!target) return;
-  if (target.id === 'acp-transfer-instruction') {
-    acpChatUi.instruction = target.value;
-    acpSchedulePreview();
-  }
-  if (target.id === 'cg-src-q') {
-    cgState.sourceSearch = target.value.trim();
-    cgState.sourcePage = 1;
-    clearTimeout(cgState.sourceTimer);
-    cgState.sourceTimer = setTimeout(function() { cgRefreshSources(false); }, 180);
-  }
-  if (target.id === 'cg-sess-search') {
-    cgState.search = target.value || '';
-    cgState.chatPage = 1;
-    clearTimeout(cgState.chatTimer);
-    cgState.chatTimer = setTimeout(function() { cgRefreshList(false); }, 180);
-  }
-  if (target.id === 'cg-input') {
-    target.style.height = 'auto';
-    target.style.height = Math.min(200, Math.max(46, target.scrollHeight)) + 'px';
-  }
-}, true);
-
-document.addEventListener('scroll', function(ev) {
-  if (ev.target && ev.target.id === 'cg-thread-wrap') {
-    var w = ev.target, btn = $('cg-scroll-bottom');
-    if (btn) btn.style.display = (w.scrollHeight - w.scrollTop - w.clientHeight > 140) ? '' : 'none';
-  }
-}, true);
-
-document.addEventListener('keydown', function(ev) {
-  if (ev.target && ev.target.id === 'cg-harness-trigger' && ev.key === 'ArrowDown') {
-    ev.preventDefault();
-    cgToggleHarnessPicker(true);
-    return;
-  }
-  if (ev.key === 'Escape' && $('cg-harness-menu') && !$('cg-harness-menu').hidden) {
-    ev.preventDefault();
-    cgCloseHarnessPicker();
-    var hpTrigger = $('cg-harness-trigger');
-    if (hpTrigger) hpTrigger.focus();
-    return;
-  }
-  if (ev.target && ev.target.matches && ev.target.matches('[data-cg-edit-ta]')) {
-    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
-      ev.preventDefault();
-      cgRollbackAndResend(ev.target.getAttribute('data-cg-edit-ta'), ev.target.value);
-      return;
-    }
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      cgState.editingMsgId = '';
-      cgRenderThread();
-      return;
-    }
-  }
-  if (ev.target && ev.target.id === 'cg-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
-    ev.preventDefault();
-    cgSendOrStop();
-  }
-  if (ev.key === 'Escape' && cgState.previewReturn) cgState.previewReturn();
-  else if (ev.key === 'Escape' && acpChatUi.phase === 'transfer') acpClose();
-}, true);
-
-document.addEventListener('toggle', function(ev) {
-  var d = ev.target;
-  if (d && d.matches && d.matches('details[data-wb-sec]')) {
-    wbSectionState[d.getAttribute('data-wb-sec')] = !!d.open;
-  }
-}, true);
-document.addEventListener('visibilitychange', function() {
-  if (!document.hidden && cgState.mounted) { if (cgState.chatId) cgRefreshDetail(); else cgSchedulePoll(); }
+  cgRenderSelectors();
+  cgRenderHeader();
+  cgRenderThread();
+  cgRefreshList(!!gp);
+  if (cgState.mounted) cgRefreshSources(false);
 });
-window.addEventListener('online', function() {
-  if (cgState.mounted && cgState.chatId) { cgRefreshDetail(); cgRefreshList(false); }
-});
+

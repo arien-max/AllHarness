@@ -1,0 +1,322 @@
+/* AllHarness Managed Deploy Pipeline · Stage Cards, Hero & Auto-Detect UX */
+#view-ops .card,
+.md-managed-slot,
+.md-flowops-slot {
+  min-width: 0;
+}
+
+.md-ops-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.md-ops-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* Overview Hero */
+.md-hero {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--item-bg));
+  margin-bottom: 12px;
+}
+
+.md-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.md-hero-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.md-hero-title b {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.md-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.md-run-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.md-run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 700 12px/1.3 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+.md-run-pct {
+  font: 800 18px/1.1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.md-run-msg {
+  margin-top: 7px;
+  font: 500 12px/1.45 var(--sans);
+  color: var(--ink-2, var(--dim));
+  word-break: break-word;
+}
+
+/* Stage Progress Cards — decoupled from .row grid */
+.md-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.md-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--item-bg));
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.md-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.md-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 600 10.5px/1.2 var(--sans);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  background: color-mix(in srgb, var(--dim) 14%, transparent);
+  color: var(--dim);
+}
+
+.md-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.md-stage-dur {
+  font: 600 10.5px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.md-stage-name {
+  font: 650 13px/1.35 var(--sans);
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.md-stage.is-done {
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--line));
+  background: color-mix(in srgb, var(--ok) 7%, var(--surface-2, var(--item-bg)));
+}
+
+.md-stage.is-done .md-stage-badge {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+
+.md-stage.is-running {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2, var(--item-bg)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.md-stage.is-running .md-stage-badge {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.md-stage.is-running .md-stage-dot {
+  animation: mdPulse 1.3s ease-in-out infinite;
+}
+
+.md-stage.is-failed {
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--line));
+  background: color-mix(in srgb, var(--danger, #ef4444) 9%, var(--surface-2, var(--item-bg)));
+}
+
+.md-stage.is-failed .md-stage-badge {
+  background: color-mix(in srgb, var(--danger, #ef4444) 16%, transparent);
+  color: var(--danger, #ef4444);
+}
+
+.md-stage.is-skipped {
+  border-style: dashed;
+  opacity: 0.62;
+}
+
+@keyframes mdPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.78); }
+}
+
+html[data-perf="eco"] .md-stage.is-running .md-stage-dot {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-stage.is-running .md-stage-dot {
+    animation: none;
+  }
+}
+
+/* Action bar & terminal log */
+.md-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.md-log {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  max-height: 190px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--term-bg, #090c12);
+  color: var(--term-ink, #d8e3f2);
+  font: 500 11.5px/1.55 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Auto-detect banner & port candidate chips */
+.md-detect-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-2, var(--item-bg)));
+  font-size: 12px;
+}
+
+.md-detect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.md-detect-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.md-port-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.md-port-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface, var(--control-bg));
+  color: var(--ink);
+  font: 600 11px/1.3 var(--mono);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.md-port-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.md-port-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.md-port-chip small {
+  font-family: var(--sans);
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.md-import-opt {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-2, var(--dim));
+  cursor: pointer;
+  user-select: none;
+}
+
+.md-import-opt input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}

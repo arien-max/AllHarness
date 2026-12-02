@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .client_family import client_family
+from .collaboration_store import SCHEMA as COLLABORATION_SCHEMA
 from .storage_chat import SQLiteChatStore
 from .storage_utils import _iso, _json_dumps, _json_loads
 
@@ -334,7 +335,19 @@ CREATE TABLE IF NOT EXISTS compressed_contexts (
     updated_at REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_compressed_contexts_task ON compressed_contexts(task_id, updated_at DESC);
-"""
+
+CREATE TABLE IF NOT EXISTS compressed_context_validations (
+    source_key TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'unknown',
+    score REAL NOT NULL DEFAULT 0,
+    coverage_pct REAL NOT NULL DEFAULT 0,
+    fact_count INTEGER NOT NULL DEFAULT 0,
+    missing_count INTEGER NOT NULL DEFAULT 0,
+    unexpected_count INTEGER NOT NULL DEFAULT 0,
+    validation_json TEXT NOT NULL DEFAULT '{}',
+    updated_at REAL NOT NULL DEFAULT 0
+);
+""" + COLLABORATION_SCHEMA
 
 _CORE_TASK_KEYS = frozenset({
     "id", "agent", "assignee", "title", "status", "mode", "intent", "kind",
@@ -359,7 +372,7 @@ class SQLiteStore(SQLiteChatStore):
         self.db_path = self.dir / "board.db"
         self.default_project = default_project
         self._db_lock = threading.RLock()
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         try:
             self.conn.row_factory = sqlite3.Row
             self.conn.create_function("board_client_family", 3,
@@ -377,7 +390,7 @@ class SQLiteStore(SQLiteChatStore):
             self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute("PRAGMA synchronous=NORMAL;")
             self.conn.execute("PRAGMA foreign_keys=ON;")
-            self.conn.execute("PRAGMA busy_timeout=5000;")
+            self.conn.execute("PRAGMA busy_timeout=15000;")
             self.conn.execute("PRAGMA temp_store=MEMORY;")
             self.conn.execute("PRAGMA cache_size=-16000;")
 
@@ -979,6 +992,11 @@ class SQLiteStore(SQLiteChatStore):
             "queryMs": elapsed_ms,
         }
 
+    def get_task(self, task_id: int) -> dict | None:
+        with self._db_lock:
+            row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+            return self._row_to_task(row, []) if row else None
+
     def get_task_full(self, task_id: int) -> tuple[dict | None, list[dict], list[dict]]:
         with self._db_lock:
             row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
@@ -1120,10 +1138,8 @@ class SQLiteStore(SQLiteChatStore):
         self,
         *,
         task_id: int | None = None,
-        harness: str = "",
-        status: str = "",
-        page: int = 1,
-        page_size: int = 20,
+        harness: str = "", status: str = "", project: str = "",
+        page: int = 1, page_size: int = 20,
     ) -> dict:
         page = max(1, int(page or 1))
         page_size = max(1, min(100, int(page_size or 20)))
@@ -1138,6 +1154,9 @@ class SQLiteStore(SQLiteChatStore):
         if status:
             clauses.append("status = ?")
             params.append(status.strip())
+        if project:
+            clauses.append("task_id IN (SELECT id FROM tasks WHERE project = ?)")
+            params.append(str(project).strip())
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._db_lock:
             total = int(self.conn.execute(f"SELECT COUNT(*) FROM task_runs {where}", params).fetchone()[0])
@@ -2029,10 +2048,8 @@ class SQLiteStore(SQLiteChatStore):
         *,
         event_type: str = "",
         task_id: int | None = None,
-        actor: str = "",
-        q: str = "",
-        page: int = 1,
-        page_size: int = 50,
+        actor: str = "", q: str = "", project: str = "",
+        page: int = 1, page_size: int = 50,
     ) -> dict:
         t0 = time.perf_counter()
         page = max(1, int(page or 1))
@@ -2048,6 +2065,9 @@ class SQLiteStore(SQLiteChatStore):
         if actor:
             clauses.append("actor = ?")
             args.append(str(actor).strip())
+        if project:
+            clauses.append("task_id IN (SELECT id FROM tasks WHERE project = ?)")
+            args.append(str(project).strip())
         q_norm = str(q or "").strip().lower()
         if q_norm:
             like = f"%{q_norm}%"

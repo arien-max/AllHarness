@@ -22,15 +22,15 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import context_compressor, context_index_store, evidence_ledger, execution_recovery, harness_indexer, harness_matrix, openai_api, security, session_discovery, worktree_mgr
+from . import context_compressor, context_index_store, evidence_ledger, execution_recovery, harness_indexer, harness_matrix, openai_api, project_access, repo_context, security, session_discovery, worktree_mgr
 
-TOKEN = os.environ.get("ALLHARNESS_KEY") or os.environ.get("MESHBATON_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
+TOKEN = os.environ.get("ALLHARNESS_KEY") or os.environ.get("SCOPEBATON_KEY") or os.environ.get("FLOWOPS_MAINT_KEY") or ""
 # Legacy bootstrap input only. Human passwords are stored as PBKDF2 hashes in
 # board.db; TOKEN remains the machine/agent maintenance key and is never the
 # browser unlock password.
-VIEW_TOKEN = os.environ.get("ALLHARNESS_VIEW_KEY") or os.environ.get("MESHBATON_VIEW_KEY") or os.environ.get("SCOPEBATON_VIEW_KEY") or os.environ.get("FLOWOPS_BOARD_VIEW_KEY") or ""
+VIEW_TOKEN = os.environ.get("ALLHARNESS_VIEW_KEY") or os.environ.get("SCOPEBATON_VIEW_KEY") or os.environ.get("FLOWOPS_BOARD_VIEW_KEY") or ""
 DEFAULT_OPERATOR_PASSWORD = "abc123"
-_AUTH_LOCK = threading.Lock()
+_AUTH_LOCK = threading.RLock()
 
 
 def _auth_config_path(board=None) -> Path:
@@ -67,17 +67,18 @@ def _scrub_legacy_auth(board=None, legacy: dict | None = None) -> None:
 
 
 def _valid_auth_record(record: dict) -> bool:
-    return bool(
-        isinstance(record, dict)
-        and isinstance(record.get("operatorHash"), str)
-        and record.get("operatorHash", "").startswith("pbkdf2-sha256$")
-    )
+    if not isinstance(record, dict) or not isinstance(record.get("operatorHash"), str):
+        return False
+    if record.get("operatorHash", "").startswith("pbkdf2-sha256$"):
+        return True
+    return str(record.get("source") or "").endswith("setup-pending") and record.get("operatorHash") == ""
 
 
 def _ensure_auth_record(board) -> dict:
     """Return the database-backed human password record, bootstrapping it once.
 
-    Fresh gateways start with the requested local operator password `abc123`.
+    Fresh gateways start in setup-pending state: the first local browser session
+    creates the operator password explicitly; there is no silent default.
     If a pre-database auth.json exists, its plaintext keys are migrated once
     into salted PBKDF2 hashes and then scrubbed, preserving existing installs
     without keeping reversible credentials on disk.
@@ -85,10 +86,25 @@ def _ensure_auth_record(board) -> dict:
     if board is None or not hasattr(board, "storage"):
         raise RuntimeError("auth database unavailable")
     record = board.storage.get_auth_record()
-    if _valid_auth_record(record):
+    if _valid_auth_record(record) and not (
+        str(record.get("source") or "") == "bootstrap"
+        and _password_matches(DEFAULT_OPERATOR_PASSWORD, str(record.get("operatorHash") or ""))
+    ):
         return record
-    with _AUTH_LOCK:
+    _AUTH_LOCK.acquire()
+    try:
         record = board.storage.get_auth_record()
+        if isinstance(record, dict) and str(record.get("source") or "") == "bootstrap" and _password_matches(DEFAULT_OPERATOR_PASSWORD, str(record.get("operatorHash") or "")):
+            # The historical silent abc123 bootstrap was never chosen by the user.
+            # Treat it as never-set-up so the first-run password screen appears.
+            migrated = dict(record)
+            migrated.update({
+                "operatorHash": "",
+                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "source": "setup-pending",
+            })
+            board.storage.save_auth_record(migrated)
+            record = migrated
         if _valid_auth_record(record):
             return record
         legacy = _read_legacy_auth(board)
@@ -97,20 +113,33 @@ def _ensure_auth_record(board) -> dict:
             initial_viewer = str(legacy.get("viewerKey") or "")
         else:
             initial_viewer = VIEW_TOKEN
-        initial_operator = legacy_operator or DEFAULT_OPERATOR_PASSWORD
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
-        record = {
-            "version": 1,
-            "operatorHash": security.hash_access_password(initial_operator),
-            "viewerHash": security.hash_access_password(initial_viewer) if initial_viewer else "",
-            "createdAt": now,
-            "updatedAt": str(legacy.get("updatedAt") or now),
-            "source": "legacy-auth-json" if legacy_operator else "bootstrap",
-        }
+        if legacy_operator:
+            record = {
+                "version": 1,
+                "operatorHash": security.hash_access_password(legacy_operator),
+                "viewerHash": security.hash_access_password(initial_viewer) if initial_viewer else "",
+                "createdAt": now,
+                "updatedAt": str(legacy.get("updatedAt") or now),
+                "source": "legacy-auth-json",
+            }
+        else:
+            # No user-chosen password exists yet. The first local browser session
+            # must create one explicitly; there is no silent default password.
+            record = {
+                "version": 1,
+                "operatorHash": "",
+                "viewerHash": security.hash_access_password(initial_viewer) if initial_viewer else "",
+                "createdAt": now,
+                "updatedAt": now,
+                "source": "setup-pending",
+            }
         board.storage.save_auth_record(record)
         if legacy:
             _scrub_legacy_auth(board, legacy)
         return record
+    finally:
+        _AUTH_LOCK.release()
 
 
 def _password_matches(password: str, encoded: str) -> bool:
@@ -131,6 +160,7 @@ def _auth_status_snapshot(board=None) -> dict:
         "storage": "sqlite:board.db",
         "updatedAt": str(record.get("updatedAt") or ""),
         "operatorIsDefault": _password_matches(DEFAULT_OPERATOR_PASSWORD, operator_hash),
+        "setupRequired": not bool(operator_hash),
     }
 
 
@@ -150,18 +180,52 @@ def _clear_unlock_failures() -> None:
 CLIENT_KEYS = ("harness", "label", "model", "confidence", "instance", "evidence",
                "modelSource", "modelEvidence", "modelConfidence", "modelUpdatedAt")
 
-SESSION_TTL_SEC = 8 * 3600
+SESSION_TTL_SEC = 60 * 24 * 3600
 _UNLOCK_FAILS: dict[str, list[float]] = {"local": [], "remote": []}
 _UNLOCK_LOCK = threading.Lock()
 SECURITY_LOG = Path.cwd() / "var" / "board" / "security.log"
-# Browser session tickets are signed with a process-local secret rather than the
-# machine maintenance key. Password rotation can therefore invalidate browser
-# sessions without rotating the key used by boardq/deployq agents.
-_SESSION_SECRET = secrets.token_urlsafe(32)
+# Browser session tickets use a gateway-local signing secret persisted in the
+# board state dir: restart does not force a new unlock, while password rotation
+# still invalidates browser sessions without rotating boardq/deployq machine keys.
+_SESSION_SECRET = secrets.token_urlsafe(36)
+_SESSION_SECRET_PATH: Path | None = None
 _SESSION_SECRET_LOCK = threading.Lock()
+_SESSION_REVOCATIONS_PATH: Path | None = None
 _REVOKED_SESSIONS: dict[str, int] = {}
 _REVOKED_LOCK = threading.Lock()
 _MAX_REVOKED_SESSIONS = 4096
+
+
+def _session_state_dir(board=None) -> Path:
+    if board is not None and getattr(board, "dir", None):
+        return Path(board.dir)
+    return SECURITY_LOG.parent
+
+
+def _session_secret_file(board=None) -> Path:
+    return _session_state_dir(board) / "session-secret"
+
+
+def _session_revocations_file(board=None) -> Path:
+    return _session_state_dir(board) / "session-revocations.json"
+
+
+def _ensure_session_state(board=None) -> None:
+    global _SESSION_SECRET, _SESSION_SECRET_PATH, _SESSION_REVOCATIONS_PATH
+    secret_path = _session_secret_file(board)
+    revocations_path = _session_revocations_file(board)
+    with _SESSION_SECRET_LOCK:
+        if (_SESSION_SECRET_PATH is None or board is not None) and _SESSION_SECRET_PATH != secret_path:
+            token, persisted = security.load_or_create_private_token(secret_path, _SESSION_SECRET)
+            _SESSION_SECRET = token
+            _SESSION_SECRET_PATH = secret_path if persisted else None
+    now = int(time.time())
+    with _REVOKED_LOCK:
+        if (_SESSION_REVOCATIONS_PATH is None or board is not None) and _SESSION_REVOCATIONS_PATH != revocations_path:
+            _REVOKED_SESSIONS.clear()
+            _REVOKED_SESSIONS.update(security.load_revocation_map(revocations_path, now))
+            _SESSION_REVOCATIONS_PATH = revocations_path
+        _prune_revoked_locked(now)
 
 
 def _session_key() -> bytes | None:
@@ -169,12 +233,19 @@ def _session_key() -> bytes | None:
         return security.ascii_bytes(_SESSION_SECRET)
 
 
-def _rotate_session_secret() -> None:
-    global _SESSION_SECRET
+def _rotate_session_secret(board=None) -> None:
+    global _SESSION_SECRET, _SESSION_SECRET_PATH, _SESSION_REVOCATIONS_PATH
+    secret_path = _session_secret_file(board)
+    revocations_path = _session_revocations_file(board)
+    token = secrets.token_urlsafe(36)
+    persisted = security.write_private_token(secret_path, token)
     with _SESSION_SECRET_LOCK:
-        _SESSION_SECRET = secrets.token_urlsafe(32)
+        _SESSION_SECRET = token
+        _SESSION_SECRET_PATH = secret_path if persisted else None
     with _REVOKED_LOCK:
         _REVOKED_SESSIONS.clear()
+        _SESSION_REVOCATIONS_PATH = revocations_path
+        security.write_revocation_map(revocations_path, {})
 
 
 def _session_digest(ticket: str) -> str:
@@ -223,13 +294,16 @@ def revoke_session(ticket: str) -> bool:
     with _REVOKED_LOCK:
         _REVOKED_SESSIONS[digest] = exp
         _prune_revoked_locked(now)
+        if _SESSION_REVOCATIONS_PATH is not None:
+            security.write_revocation_map(_SESSION_REVOCATIONS_PATH, _REVOKED_SESSIONS)
     return True
 
 # 解锁页也需要图标，只公开这些固定的品牌资源。
 _BRAND_DIR = Path(__file__).with_name("brand")
 _BRAND_ASSETS = {
     "/_board/favicon.ico": ("favicon.ico", "image/x-icon"),
-    "/_board/agentboard-mark.png": ("agentboard-mark.png", "image/png"),
+    "/_board/allharness-mark.png": ("allharness-mark.png", "image/png"),
+    "/_board/agentboard-mark.png": ("allharness-mark.png", "image/png"),  # pre-release alias
 }
 
 
@@ -263,6 +337,7 @@ def _session(expires: int, role: str = "operator", nonce: str | None = None) -> 
 
 def valid_session(value: str):
     """无状态解锁票据：HMAC 签名 + 过期时间 + 服务端吊销表；有效时返回角色名。"""
+    _ensure_session_state()
     if security.ascii_bytes(value) is None:
         return ""
     text = str(value or "")
@@ -380,6 +455,8 @@ _PROJECT_WRITE_ROUTES = {
     "/_board/api/mcp-errors/report",
     "/_board/api/tasks/handoff", "/_board/api/tasks/verify", "/_board/api/tasks/workflow",
     "/_board/api/executions/begin", "/_board/api/executions/commit",
+    "/_board/api/kb/propose", "/_board/api/kb/feedback", "/_board/api/kb/wiki/note/status",
+    "/_board/api/traces/ingest",
 }
 _PROJECT_ID_ROUTES = {
     "/_board/api/take", "/_board/api/wait", "/_board/api/release", "/_board/api/unlock",
@@ -401,12 +478,17 @@ _V1_ROUTES = {
     "/_board/api/v1/handoff": (("POST",), "/_board/api/tasks/handoff"),
     "/_board/api/v1/verify": (("POST",), "/_board/api/tasks/verify"),
     "/_board/api/v1/verifications": (("GET", "HEAD"), "/_board/api/tasks/verifications"),
+    "/_board/api/v1/evidence/verify": (("GET", "HEAD"), "/_board/api/evidence/verify"),
     "/_board/api/v1/workflow": (("GET", "HEAD", "POST"), "/_board/api/tasks/workflow"),
     "/_board/api/v1/harnesses/matrix": (("GET", "HEAD"), "/_board/api/harnesses/matrix"),
     "/_board/api/v1/recovery": (("GET", "HEAD"), "/_board/api/recovery"),
     "/_board/api/v1/executions/begin": (("POST",), "/_board/api/executions/begin"),
     "/_board/api/v1/executions/commit": (("POST",), "/_board/api/executions/commit"),
     "/_board/api/v1/projects/join": (("GET", "HEAD"), "/_board/api/projects/join"),
+    "/_board/api/v1/traces": (("GET", "HEAD"), "/_board/api/traces"),
+    "/_board/api/v1/traces/ingest": (("POST",), "/_board/api/traces/ingest"),
+    "/_board/api/v1/context/pack": (("GET", "HEAD"), "/_board/api/context/pack"),
+    "/_board/api/v1/notices": (("GET", "HEAD"), "/_board/api/notices"),
 }
 
 
@@ -414,21 +496,6 @@ def _norm_project(value: str) -> str:
     import re
     text = str(value or "").strip().strip("@").strip("/")
     return re.sub(r"[^a-zA-Z0-9_.-]+", "-", text).strip("-.")[:48]
-
-
-def _resolve_task_id_alias(payload: dict) -> tuple[Any, str]:
-    """Resolve `id` and `taskId` aliases consistently; reject conflicting values."""
-    raw_id = payload.get("id")
-    raw_task_id = payload.get("taskId")
-    has_id = raw_id not in (None, "")
-    has_task_id = raw_task_id not in (None, "")
-    if has_id and has_task_id and str(raw_id).strip() != str(raw_task_id).strip():
-        return None, "参数冲突: id 与 taskId 不能指向不同任务"
-    resolved = raw_id if has_id else raw_task_id
-    if resolved not in (None, ""):
-        payload["id"] = resolved
-        payload["taskId"] = resolved
-    return resolved, ""
 
 
 def _project_token_guard(route: str, payload: dict, project: str, board) -> dict | None:
@@ -445,9 +512,9 @@ def _project_token_guard(route: str, payload: dict, project: str, board) -> dict
             return {"ok": False, "error": f"项目令牌只能为 {project} 上报 MCP 报错"}
         payload["project"] = project
     if route in _PROJECT_ID_ROUTES:
-        tid, alias_err = _resolve_task_id_alias(payload)
-        if alias_err:
-            return {"ok": False, "error": alias_err}
+        tid = payload.get("id")
+        if tid in (None, ""):
+            tid = payload.get("taskId")
         if tid in (None, ""):
             return {"ok": False, "error": "缺少任务 id"}
         try:
@@ -462,10 +529,9 @@ def _project_token_guard(route: str, payload: dict, project: str, board) -> dict
             return {"ok": False, "error": "缺少 executionId"}
         try:
             execution_recovery.ensure_schema(board.storage)
-            with board.storage._db_lock:
-                row = board.storage.conn.execute(
-                    "SELECT task_id FROM execution_attempts WHERE execution_id = ?", (eid,)
-                ).fetchone()
+            row = board.storage.conn.execute(
+                "SELECT task_id FROM execution_attempts WHERE execution_id = ?", (eid,)
+            ).fetchone()
             if not row or board.storage.task_project(int(row["task_id"])) != project:
                 return {"ok": False, "error": "执行记录不存在或不属于当前项目"}
         except Exception:
@@ -515,20 +581,23 @@ def _extract_credential(headers, query=None) -> str:
     return supplied
 
 
-def browser_ticket(headers, is_local: bool) -> tuple[str, str]:
+def browser_ticket(headers, is_local: bool, board=None) -> tuple[str, str]:
     """Return a signed ticket/role suitable for embedding in the cockpit page.
 
     Raw maintenance keys are never embedded. Direct raw-key callers receive a
     freshly signed operator ticket; existing tickets are passed through only at
     the privilege level permitted for this transport.
     """
+    _ensure_session_state(board)
     supplied = _extract_credential(headers)
     kind, role = credential_kind(supplied)
     if role == "operator":
-        if not is_local:
-            return "", ""
+        # 已签发的 operator 票据在代理/VPN 链路上照常使用：票据只能由解锁拿到，
+        # 不嵌入的只是「裸维护钥匙」——远程持钥匙仍不生成会话。
         if kind == "ticket":
             return supplied, role
+        if not is_local:
+            return "", ""
         ticket = _session(int(time.time()) + SESSION_TTL_SEC, "operator")
         return (ticket, role) if ticket else ("", "")
     if role == "viewer":
@@ -538,7 +607,7 @@ def browser_ticket(headers, is_local: bool) -> tuple[str, str]:
 
 def session_cookie(ticket: str) -> str:
     return ("flowops_board_session=" + ticket +
-            "; Path=/_board; Max-Age=28800; HttpOnly; SameSite=Strict")
+            f"; Path=/_board; Max-Age={SESSION_TTL_SEC}; HttpOnly; SameSite=Strict")
 
 
 def clear_session_cookie() -> str:
@@ -705,11 +774,27 @@ def stream_sse(wfile, board, *, since_rev: int = 0) -> None:
         return
 
 
+def _provider_denied(auth: dict, action: str) -> tuple[int, dict, bytes]:
+    """模型配置接口的 403：附带可机读原因，座舱据此提示重新解锁而不是装成「未配置」。"""
+    role = str((auth or {}).get("role") or "")
+    if role == "viewer":
+        reason, hint = "viewer-session", "当前是只读会话：请用 operator 访问密码重新解锁"
+    elif role == "project":
+        reason, hint = "project-token", "项目令牌不能管理模型配置：请用中枢 operator 会话"
+    elif role == "operator":
+        reason, hint = "method-not-allowed", "该操作只接受 POST"
+    else:
+        reason, hint = "no-operator-session", "会话失效或未解锁：重新打开 /_board 解锁"
+    return _json(403, {"ok": False, "error": f"{action}需要 operator 会话",
+                       "localReason": reason, "hint": hint})
+
+
 def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board):
     """返回 (status, headers, body)。board 为 None 表示任务板没加载起来。"""
     if board is None:
         return _json(503, {"ok": False,
                            "error": "任务板未启动（网关启动日志里搜 agent_board）"})
+    _ensure_session_state(board)
     parts = urlsplit(path)
     route = parts.path.rstrip("/")
     query = parse_qs(parts.query)
@@ -751,22 +836,29 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             _security("unlock.auth_store_unavailable", bucket)
             return _json(503, {"ok": False, "error": "访问密码数据库暂不可用"})
         viewer_hash = str(auth_record.get("viewerHash") or "")
-        if not is_local and not viewer_hash:
-            _security("unlock.remote_unconfigured")
-            return _json(403, {"ok": False, "error": "远程只读访问未配置"})
+        operator_hash = str(auth_record.get("operatorHash") or "")
+        try:
+            payload = json.loads(body or b"{}")
+        except Exception:
+            payload = {}
+        password = str(payload.get("password") or "") if isinstance(payload, dict) else ""
         with _UNLOCK_LOCK:
             fails = _UNLOCK_FAILS[bucket]
             fails[:] = [t for t in fails if now - t < 300]
             if len(fails) >= 6:
                 _security("unlock.throttled", bucket)
                 return _json(429, {"ok": False, "error": "失败次数过多，请 5 分钟后再试"})
-        try:
-            payload = json.loads(body or b"{}")
-        except Exception:
-            payload = {}
-        password = str(payload.get("password") or "") if isinstance(payload, dict) else ""
+        operator_ok = bool(operator_hash) and _password_matches(password, operator_hash)
+        if not is_local and not viewer_hash and not operator_ok:
+            # 远程入口默认仍只放只读会话；operator 密码是唯一例外（属主凭据）。
+            with _UNLOCK_LOCK:
+                _UNLOCK_FAILS[bucket].append(now)
+            _security("unlock.remote_unconfigured")
+            return _json(403, {"ok": False, "error": "远程只读访问未配置"})
         role = ""
-        if is_local and _password_matches(password, str(auth_record.get("operatorHash") or "")):
+        if operator_ok:
+            # operator 密码本身即属主凭据：VPN/系统代理把本机请求标成「远程」时
+            # 不再降级成 viewer，否则开了代理的用户连 operator 会话都拿不到。
             role = "operator"
         elif viewer_hash and _password_matches(password, viewer_hash):
             role = "viewer"
@@ -780,7 +872,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
         if not ticket:
             _security("unlock.signing_unavailable", role)
             return _json(503, {"ok": False, "error": "会话签名密钥未配置或不可用"})
-        _security("unlock.success", role)
+        _security("unlock.success", role if is_local else (role + ".remote"))
         status, hdrs, data = _json(200, {"ok": True, "session": ticket, "expiresAt": exp, "role": role})
         hdrs["Set-Cookie"] = session_cookie(ticket)
         return status, hdrs, data
@@ -800,7 +892,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             return _json(403, {"ok": False, "error": "注销全部会话需要本机 operator 权限"})
         tickets = _request_session_tickets(headers)
         if revoke_all:
-            _rotate_session_secret()
+            _rotate_session_secret(board)
             revoked = len(tickets)
         else:
             revoked = sum(1 for t in tickets if revoke_session(t))
@@ -812,11 +904,41 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
 
     need_local = method not in ("GET", "HEAD")
     auth = auth_context(headers, is_local, need_local, query, board=board)
-    if not auth:
+    if not auth and route.startswith("/_board/api/openai-providers"):
+        # 模型配置按「会话票据角色」放行，不再硬性要求本机直连：
+        # 开系统代理/VPN 时本机请求会带转发头被当成远程，但票据本身仍是凭据。
+        # 只放已签发的浏览器票据（kind=="ticket"）；裸维护钥匙远程依旧无效。
+        # 读接口 viewer+ 可看，写接口在路由内仍要求 operator 票据。
+        _kind, cred_role = credential_kind(_extract_credential(headers, query))
+        if _kind == "ticket" and cred_role in ("viewer", "operator"):
+            auth = {"role": cred_role, "project": ""}
+    if not auth and route not in ("/_board/api/auth/setup-status", "/_board/api/auth/setup"):
         return _json(403, {"ok": False,
                            "error": "需要 X-Maintenance-Key（且只能本机调用）或有效项目令牌",
                            "hint": "正常用法是 python tools/boardq.py <cmd>："
                                    "它自动带 key/项目令牌并从本机调用。"})
+
+    if auth.get("role") == "project" and method in ("GET", "HEAD") and not project_access.read_allowed(route):
+        _security("project.read_denied", f"{auth.get('project')} {route}")
+        return _json(403, {"ok": False,
+                           "error": "项目令牌无权读取该全局/运维接口",
+                           "hint": "项目令牌只开放 boardq/MCP 协作所需的最小读接口"})
+
+    if route == "/_board/api/collaboration" or route.startswith("/_board/api/collaboration/"):
+        from .collaboration_api import dispatch as collaboration_dispatch
+        return collaboration_dispatch(method, route, query, body, auth, is_local, board)
+
+    if route == "/_board/api/kb" or route.startswith("/_board/api/kb/"):
+        from .kb_api import dispatch as kb_dispatch
+        return kb_dispatch(method, route, query, body, auth, is_local, board)
+
+    if route == "/_board/api/traces" or route.startswith("/_board/api/traces/"):
+        from .trace_api import dispatch as trace_dispatch
+        return trace_dispatch(method, route, query, headers, body, auth, is_local, board)
+
+    if route == "/_board/api/notices" or route.startswith("/_board/api/notices/"):
+        from .notices_api import dispatch as notices_dispatch
+        return notices_dispatch(method, route, query, body, auth, is_local, board)
 
     if route == "/_board/api/session":
         role = auth.get("role") if auth.get("role") in ("viewer", "operator") else ""
@@ -836,10 +958,12 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
 
     if route == "/_board/api/brief":
         # 轻量视图：1–2KB，给「盯进度 / 网关慢 / 超时回落」用
-        return _json(200, board.brief())
+        project = str(auth.get("project") or "") if auth.get("role") == "project" else ""
+        return _json(200, board.brief(project=project))
 
     if route == "/_board/api/board":
-        return _json(200, board.board())
+        project = str(auth.get("project") or "") if auth.get("role") == "project" else ""
+        return _json(200, board.board(project=project))
 
     if route == "/_board/api/cockpit":
         since_raw = query.get("since_rev", [""])[0]
@@ -864,7 +988,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
                 return default
         inc = str(query.get("includeClosed", ["1"])[0]).lower() not in ("0", "false", "no")
         project_filter = query.get("project", [""])[0]
-        project_role = is_v1 and auth.get("role") == "project"
+        project_role = auth.get("role") == "project"
         if project_role:
             project_filter = str(auth.get("project") or "")
         result = board.query_tasks(
@@ -898,6 +1022,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
                 resolved_path=str(row.get("resolvedPath") or ""),
                 available=bool(row.get("available")),
                 probe_version=False,
+                acp_registry=row.get("acpRegistry") or None,
             )
             enriched.append(row)
         data["items"] = enriched
@@ -905,8 +1030,13 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
 
     if route == "/_board/api/harnesses/matrix":
         probe_v = str(query.get("probeVersions", ["0"])[0]).lower() in ("1", "true")
+        if auth.get("role") == "project":
+            probe_v = False
         items = (board.list_harnesses(force_probe=False) or {}).get("items") or []
-        return _json(200, harness_matrix.build_capability_matrix(items, probe_versions=probe_v))
+        data = harness_matrix.build_capability_matrix(items, probe_versions=probe_v)
+        if auth.get("role") == "project":
+            data = project_access.minimized_harness_matrix(data)
+        return _json(200, data)
 
     if route == "/_board/api/recovery":
         from .store import pid_alive
@@ -948,6 +1078,16 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
         summary_v = evidence_ledger.verification_summary(board.storage, tid)
         return _json(200, {"ok": True, "taskId": tid, "summary": summary_v, "items": items})
 
+    if route == "/_board/api/evidence/verify" and method in ("GET", "HEAD"):
+        tid_raw = str(query.get("taskId", [""])[0] or "").strip()
+        tid = int(tid_raw) if tid_raw.isdigit() else None
+        if auth.get("role") == "project":
+            if tid is None:
+                return _json(403, {"ok": False, "error": "项目令牌只能校验本项目单个任务的证据链"})
+            if board.storage.task_project(tid) != str(auth.get("project") or ""):
+                return _json(403, {"ok": False, "error": "项目令牌无权查看其它项目证据链"})
+        return _json(200, {"ok": True, "chain": evidence_ledger.verify_chain(board.storage, tid)})
+
     if route == "/_board/api/tasks/workflow" and method in ("GET", "HEAD"):
         tid = _int_param(query, "taskId") or _int_param(query, "id")
         if not tid:
@@ -959,6 +1099,8 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
     if route == "/_board/api/projects/join" and method in ("GET", "HEAD"):
         proj = str(auth.get("project") or query.get("project", [""])[0] or getattr(board, "default_project", "default"))
         ctx = board.shared_context(project=proj, harness=query.get("harness", [""])[0])
+        if auth.get("role") == "project":
+            ctx = project_access.minimized_shared_context(ctx, proj)
         tasks_page = board.query_tasks(project=proj, include_closed=False, page=1, page_size=20)
         return _json(200, {
             "ok": True,
@@ -996,8 +1138,9 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             task_id=query.get("taskId", [""])[0] or None,
             harness=query.get("harness", [""])[0],
             status=query.get("status", [""])[0],
-            page=_rint("page", 1),
-            page_size=_rint("pageSize", 20),
+            project=query.get("project", query.get("projectKey", [""]))[0],
+            page=_int_param(query, "page") or 1,
+            page_size=_int_param(query, "pageSize") or 20,
         ))
 
     if route == "/_board/api/runs/log":
@@ -1031,21 +1174,32 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             task_id=query.get("taskId", [""])[0],
             actor=query.get("actor", [""])[0],
             q=query.get("q", [""])[0],
-            page=_rint("page", 1),
-            page_size=_rint("pageSize", 20),
+            project=query.get("project", query.get("projectKey", [""]))[0],
+            page=_int_param(query, "page") or 1,
+            page_size=_int_param(query, "pageSize") or 20,
         ))
 
     if route == "/_board/api/storage/stats":
         return _json(200, board.storage_stats())
 
     if route == "/_board/api/locks":
-        return _json(200, board.locks())
+        project = str(auth.get("project") or "") if auth.get("role") == "project" else ""
+        data = board.locks(project=project)
+        if project:
+            # pid/host 是 operator 排障信息；项目协作只需要锁归属与等待关系。
+            data = dict(data)
+            data["locks"] = [{k: v for k, v in row.items() if k not in ("pid", "host")}
+                             for row in data.get("locks") or []]
+        return _json(200, data)
 
     if route == "/_board/api/metrics":
         return _json(200, board.metrics())
 
     if route == "/_board/api/task":
         tid = query.get("id", [""])[0]
+        if auth.get("role") == "project" and not project_access.project_task_owned(board, tid, str(auth.get("project") or "")):
+            _security("project.cross_project_read", f"{auth.get('project')} task {tid}")
+            return _json(403, {"ok": False, "error": "项目令牌无权查看其它项目任务"})
         res = board.task_detail(tid)
         return _json(200 if res.get("ok") else 404, res)
 
@@ -1067,6 +1221,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             offset=_int_param(query, "offset") or 0,
             q=query.get("q", [""])[0],
             client=query.get("client", [""])[0],
+            project_key=query.get("project", query.get("projectKey", [""]))[0],
         ))
 
     if route == "/_board/api/chat/diff":
@@ -1080,6 +1235,20 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             return _json(403, {"ok": False, "error": "查看 CLI 聊天需要 operator 权限"})
         res = board.get_acp_chat(query.get("id", [""])[0] or query.get("chatId", [""])[0])
         return _json(200 if res.get("ok") else 404, res)
+
+    if route == "/_board/api/chat/file":
+        if auth.get("role") != "operator":
+            return _json(403, {"ok": False, "error": "读取对话附件需要 operator 权限"})
+        item = board.chat.read_attachment(query.get("id", [""])[0])
+        if not item:
+            return _json(404, {"ok": False, "error": "附件不存在"})
+        mime, data = item
+        return 200, {
+            "Content-Type": mime,
+            "Content-Length": str(len(data)),
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        }, data
 
     if route == "/_board/api/chat/sources":
         if auth.get("role") != "operator" or not is_local:
@@ -1099,6 +1268,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             task_id=int(task_id) if task_id else None,
             match_only=query.get("matchOnly", ["0"])[0].lower() in ("1", "true", "yes"),
             project_only=proj_only,
+            project=query.get("project", query.get("projectKey", [""]))[0],
             q=query.get("q", [""])[0],
             limit=lim,
             offset=_int_param(query, "offset") or 0,
@@ -1176,20 +1346,29 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
     if route == "/_board/api/mcp-errors":
         shared_raw = str(query.get("shared", [""])[0]).lower()
         shared = True if shared_raw in ("1", "true", "yes") else (False if shared_raw in ("0", "false", "no") else None)
+        project_key = query.get("project", query.get("projectKey", [""]))[0]
+        if auth.get("role") == "project" and shared is not True:
+            # 未显式共享的 MCP 报错属于项目内部材料；跨项目复用只能走 shared=true。
+            project_key = str(auth.get("project") or "")
         m_page = _int_param(query, "page")
         m_size = _int_param(query, "pageSize") or 30
         return _json(200, board.list_mcp_errors(
             shared=shared,
             harness=query.get("harness", [""])[0],
-            project_key=query.get("project", query.get("projectKey", [""]))[0],
+            project_key=project_key,
             q=query.get("q", [""])[0],
             page=m_page,
             page_size=m_size,
         ))
 
     if route == "/_board/api/shared/context":
-        return _json(200, board.shared_context(project=query.get("project", [""])[0],
-                                               harness=query.get("harness", [""])[0]))
+        project = query.get("project", [""])[0]
+        if auth.get("role") == "project":
+            project = str(auth.get("project") or "")
+        ctx = board.shared_context(project=project, harness=query.get("harness", [""])[0])
+        if auth.get("role") == "project":
+            ctx = project_access.minimized_shared_context(ctx, project)
+        return _json(200, ctx)
 
     if route == "/_board/api/context/index":
         if not is_local or auth.get("role") != "operator":
@@ -1226,6 +1405,23 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
         res = harness_indexer.read_full_context(board.storage, skey, full=full_flag)
         return _json(200 if res.get("ok") else 404, res)
 
+    if route == "/_board/api/context/pack":
+        st, res = repo_context.handle_context_pack_request(board, auth, query)
+        return _json(st, res)
+
+    if route == "/_board/api/auth/setup-status":
+        if method not in ("GET", "HEAD"):
+            status, hdrs, data = _json(405, {"ok": False, "error": "method not allowed"})
+            hdrs["Allow"] = "GET, HEAD"
+            return status, hdrs, data
+        if not is_local:
+            return _json(403, {"ok": False, "error": "首次密码设置仅限本机"})
+        try:
+            record = _ensure_auth_record(board)
+        except Exception:
+            return _json(503, {"ok": False, "error": "访问密码数据库暂不可用"})
+        return _json(200, {"ok": True, "setupRequired": not bool(record.get("operatorHash"))})
+
     if route == "/_board/api/auth/status":
         if not is_local or auth.get("role") != "operator":
             return _json(403, {"ok": False, "error": "查看鉴权状态需要本机 operator 权限"})
@@ -1233,6 +1429,18 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             return _json(200, _auth_status_snapshot(board))
         except Exception:
             return _json(503, {"ok": False, "error": "访问密码数据库暂不可用"})
+
+    if route == "/_board/api/openai-providers":
+        # 读列表放给任何已登录会话（响应只有掩码后的 Key，不含明文）。
+        # 必须留在下方 POST-only 闸门之前：否则 GET 会先被 405 截住；
+        # 同时在这里显式拒绝 POST，避免误落到后面的写接口区。
+        if method not in ("GET", "HEAD"):
+            status, hdrs, data = _json(405, {"ok": False, "error": "method not allowed"})
+            hdrs["Allow"] = "GET, HEAD"
+            return status, hdrs, data
+        if auth.get("role") not in ("viewer", "operator"):
+            return _provider_denied(auth, "查看模型 API 配置")
+        return _json(200, {"ok": True, "items": board.runner.openai_store.list_providers()})
 
     if method != "POST":
         return _json(405, {"ok": False, "error": "method not allowed"})
@@ -1243,10 +1451,6 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             raise ValueError
     except Exception:
         return _json(400, {"ok": False, "error": "请求体必须是 JSON 对象"})
-
-    _, alias_err = _resolve_task_id_alias(payload)
-    if alias_err:
-        return _json(400, {"ok": False, "error": alias_err})
 
     if auth.get("role") == "project":
         denied = _project_token_guard(route, payload, str(auth.get("project") or ""), board)
@@ -1361,7 +1565,17 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
                             priority=payload.get("priority"),
                             client=_client(payload),
                             pid=payload.get("pid"),
-                            host=str(payload.get("host") or ""))
+                            host=str(payload.get("host") or ""),
+                            harness=str(payload.get("harness") or payload.get("targetHarness") or ""),
+                            model=str(payload.get("model") or ""),
+                            effort=str(payload.get("effort") or ""),
+                            permission_mode=str(payload.get("permissionMode") or "default"),
+                            exec_mode=str(payload.get("execMode") or ""),
+                            instruction=str(payload.get("instruction") or ""),
+                            cwd=str(payload.get("cwd") or ""),
+                            isolation=str(payload.get("isolation") or ""),
+                            is_local=is_local,
+                            open_client=bool(payload.get("openClient")))
         status = 200 if result.get("ok") else (409 if result.get("decision") in
                                                ("blocked", "locked", "denied") else 400)
         return _json(status, result)
@@ -1437,7 +1651,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             effort=str(payload.get("effort") or ""),
             instruction=str(payload.get("instruction") or ""),
             cwd=str(payload.get("cwd") or ""),
-            isolation=str(payload.get("isolation") or "shared"),
+            isolation=str(payload.get("isolation") or ("auto" if payload.get("execMode", default_mode) == "exec" else "shared")),
             cancel_running=payload.get("cancelRunning", True) is not False,
             timeout_sec=int(payload.get("timeoutSec") or 900),
             is_local=is_local,
@@ -1529,7 +1743,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
     if route in ("/_board/api/chat/open", "/_board/api/chat/send", "/_board/api/chat/cancel",
                  "/_board/api/chat/close", "/_board/api/chat/permission", "/_board/api/chat/config",
                  "/_board/api/chat/context", "/_board/api/chat/update", "/_board/api/chat/fork",
-                 "/_board/api/chat/open-terminal"):
+                 "/_board/api/chat/open-terminal", "/_board/api/chat/upload"):
         if not is_local or auth.get("role") != "operator":
             return _json(403, {"ok": False, "error": "CLI 对话只能在网关主机由 operator 操作"})
         actor = str(payload.get("agent") or payload.get("actor") or "cockpit")
@@ -1551,6 +1765,8 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             res = board.fork_acp_chat(payload, actor=actor)
         elif route.endswith("/open-terminal"):
             res = board.open_acp_chat_terminal(payload)
+        elif route.endswith("/upload"):
+            res = board.upload_chat_attachment(payload)
         else:
             res = board.set_acp_config(payload, actor=actor)
         return _json(200 if res.get("ok") else 400, res)
@@ -1631,14 +1847,9 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
                                          actor=str(payload.get("agent") or payload.get("actor") or "cockpit"))
         return _json(200 if res.get("ok") else 400, res)
 
-    if route == "/_board/api/openai-providers":
-        if auth.get("role") != "operator" or not is_local:
-            return _json(403, {"ok": False, "error": "查看模型 API 配置需要本机 operator 权限"})
-        return _json(200, {"ok": True, "items": board.runner.openai_store.list_providers()})
-
     if route == "/_board/api/openai-providers/save":
-        if method != "POST" or not is_local or auth.get("role") != "operator":
-            return _json(403, {"ok": False, "error": "保存模型 API 配置需要本机 operator 权限"})
+        if method != "POST" or auth.get("role") != "operator":
+            return _provider_denied(auth, "保存模型 API 配置")
         try:
             res = board.runner.openai_store.upsert_provider(payload)
             return _json(200 if res.get("ok") else 400, res)
@@ -1646,20 +1857,20 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             return _json(400, {"ok": False, "error": str(exc)})
 
     if route == "/_board/api/openai-providers/delete":
-        if method != "POST" or not is_local or auth.get("role") != "operator":
-            return _json(403, {"ok": False, "error": "删除模型 API 配置需要本机 operator 权限"})
+        if method != "POST" or auth.get("role") != "operator":
+            return _provider_denied(auth, "删除模型 API 配置")
         res = board.runner.openai_store.delete_provider(str(payload.get("id") or payload.get("providerId") or ""))
         return _json(200 if res.get("ok") else 400, res)
 
     if route == "/_board/api/openai-providers/default-compressor":
-        if method != "POST" or not is_local or auth.get("role") != "operator":
-            return _json(403, {"ok": False, "error": "设置默认压缩模型需要本机 operator 权限"})
+        if method != "POST" or auth.get("role") != "operator":
+            return _provider_denied(auth, "设置默认压缩模型")
         res = board.runner.openai_store.set_default_compressor(str(payload.get("id") or payload.get("providerId") or ""))
         return _json(200 if res.get("ok") else 400, res)
 
     if route == "/_board/api/openai-providers/test":
-        if method != "POST" or not is_local or auth.get("role") != "operator":
-            return _json(403, {"ok": False, "error": "测试模型连通性需要本机 operator 权限"})
+        if method != "POST" or auth.get("role") != "operator":
+            return _provider_denied(auth, "测试模型连通性")
         pid = str(payload.get("id") or payload.get("providerId") or "").strip()
         prov = board.runner.openai_store.get_provider(pid, include_secret=True) if pid else None
         base_url = str(payload.get("baseUrl") or "").strip()
@@ -1738,80 +1949,90 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
 
     if route in ("/_board/api/worktrees/create", "/_board/api/worktrees/adopt",
                  "/_board/api/worktrees/integrate", "/_board/api/worktrees/remove"):
-        if method != "POST" or not is_local or auth.get("role") != "operator":
-            return _json(403, {"ok": False, "error": "管理 Worktree 需要本机 operator 权限"})
-        actor = str(payload.get("agent") or payload.get("actor") or "operator")
-        tid_raw = payload.get("taskId") or payload.get("id")
-        tid = int(tid_raw) if str(tid_raw or "").isdigit() else 0
+        from .worktree_api import dispatch as worktree_dispatch
+        return worktree_dispatch(method, route, payload, auth, is_local, board)
 
-        def _resolve_wt_path() -> str:
-            p = str(payload.get("path") or payload.get("worktree") or "").strip()
-            if not p and tid > 0:
-                t_db, _, _ = board.storage.get_task_full(tid)
-                p = str((t_db or {}).get("worktree") or "").strip()
-            return p
+    if route == "/_board/api/auth/setup":
+        if method != "POST" or not is_local:
+            return _json(403, {"ok": False, "error": "首次密码设置仅限本机"})
+        new_pwd = str(payload.get("newPassword") or payload.get("password") or "")
+        err = _validate_access_password(new_pwd, "本机访问密码")
+        if err:
+            return _json(400, {"ok": False, "error": err})
+        with _AUTH_LOCK:
+            try:
+                auth_record = _ensure_auth_record(board)
+            except Exception:
+                return _json(503, {"ok": False, "error": "访问密码数据库暂不可用"})
+            if str(auth_record.get("operatorHash") or ""):
+                return _json(409, {"ok": False, "error": "访问密码已设置，请直接解锁"})
+            updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+            record = dict(auth_record)
+            record.update({
+                "version": 1,
+                "operatorHash": security.hash_access_password(new_pwd),
+                "viewerHash": str(auth_record.get("viewerHash") or ""),
+                "updatedAt": updated_at,
+                "source": "user-setup",
+            })
+            try:
+                board.storage.save_auth_record(record)
+            except Exception as exc:
+                return _json(500, {"ok": False, "error": f"保存密码配置失败: {exc}"})
+        _rotate_session_secret(board)
+        _clear_unlock_failures()
+        _security("auth.first_run_password_set", "operator")
+        exp = int(time.time()) + SESSION_TTL_SEC
+        ticket = _session(exp, "operator")
+        res_payload = {
+            "ok": True,
+            "operatorConfigured": True,
+            "viewerConfigured": False,
+            "source": "database",
+            "storage": "sqlite:board.db",
+            "updatedAt": updated_at,
+            "operatorIsDefault": False,
+            "setupRequired": False,
+            "session": ticket,
+            "role": "operator",
+        }
+        status, hdrs, data = _json(200, res_payload)
+        if ticket:
+            hdrs["Set-Cookie"] = session_cookie(ticket)
+        return status, hdrs, data
 
-        if route.endswith("/create"):
-            if tid <= 0 and not str(payload.get("name") or "").strip():
-                return _json(400, {"ok": False, "error": "缺少 taskId 或 worktree name"})
-            res = worktree_mgr.ensure_worktree(
-                board.repo_root,
-                tid or str(payload.get("name") or "custom"),
-                name=str(payload.get("name") or ""),
-                branch=str(payload.get("branch") or ""),
-                base_ref=str(payload.get("baseRef") or "HEAD"),
-                setup_hook=str(payload.get("setupHook") or ""),
-            )
-            if res.get("ok") and tid > 0:
-                board.set_task_worktree(
-                    tid, str(res["path"]), actor=actor,
-                    note=f"已分配独立 Worktree: {res.get('name')} ({res.get('branch')})",
-                )
-            return _json(200 if res.get("ok") else 400, res)
-
-        if route.endswith("/adopt"):
-            wt_p = str(payload.get("path") or "").strip()
-            if tid <= 0 or not wt_p:
-                return _json(400, {"ok": False, "error": "adopt 需要 taskId 与 path"})
-            items = worktree_mgr.list_worktrees(board.repo_root, include_stats=False)
-            match = next((w for w in items if not w.get("isMain") and os.path.normcase(str(Path(w["path"]).resolve())) == os.path.normcase(str(Path(wt_p).resolve()))), None)
-            if not match:
-                return _json(400, {"ok": False, "error": f"未找到已注册的 Worktree: {wt_p}"})
-            res = board.set_task_worktree(tid, match["path"], actor=actor, note=f"已收编外部 Worktree: {match['name']}")
-            return _json(200 if res.get("ok") else 400, {**res, "worktreeItem": match})
-
-        wt_p = _resolve_wt_path()
-        if not wt_p:
-            return _json(400, {"ok": False, "error": "缺少 worktree path 或未绑定 worktree 的 taskId"})
-
-        if route.endswith("/integrate"):
-            cleanup = bool(payload.get("cleanup"))
-            dry_run = bool(payload.get("dryRun"))
-            res = worktree_mgr.integrate_worktree(
-                board.repo_root,
-                wt_p,
-                mode=str(payload.get("mode") or "patch"),
-                base_ref=str(payload.get("baseRef") or ""),
-                cleanup=cleanup,
-                dry_run=dry_run,
-            )
-            if res.get("ok") and not dry_run and tid > 0:
-                note = f"已集成 Worktree 改动 ({res.get('mode') or 'patch'})" + (" 并清理 Worktree" if res.get("cleanedUp") else "")
-                if res.get("cleanedUp"):
-                    board.set_task_worktree(tid, "", actor=actor, note=note)
-                else:
-                    board.say(tid, actor, note)
-            return _json(200 if res.get("ok") else (409 if res.get("conflict") else 400), res)
-
-        res = worktree_mgr.remove_worktree(
-            board.repo_root,
-            wt_p,
-            force=bool(payload.get("force")),
-            delete_branch=bool(payload.get("deleteBranch", True)),
-        )
-        if res.get("ok") and tid > 0:
-            board.set_task_worktree(tid, "", actor=actor, note=f"已清理 Worktree: {wt_p}")
-        return _json(200 if res.get("ok") else 400, res)
+    if route == "/_board/api/auth/reset-password":
+        # 忘记密码的本机恢复通道：必须同时满足「直接本机连接 + 裸维护钥」。
+        # 维护钥只存在于本机 private state（admin-token/环境变量），远程会话票据无权重置。
+        supplied_cred = _extract_credential(headers)
+        cred_kind, _cred_role = credential_kind(supplied_cred)
+        if method != "POST" or not is_local or cred_kind != "raw":
+            return _json(403, {"ok": False, "error": "重置访问密码仅限本机维护钥调用"})
+        new_pwd = str(payload.get("newPassword") or payload.get("password") or "")
+        err = _validate_access_password(new_pwd, "本机访问密码")
+        if err:
+            return _json(400, {"ok": False, "error": err})
+        with _AUTH_LOCK:
+            try:
+                auth_record = _ensure_auth_record(board)
+            except Exception:
+                return _json(503, {"ok": False, "error": "访问密码数据库暂不可用"})
+            updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+            record = dict(auth_record) if isinstance(auth_record, dict) else {"version": 1, "createdAt": updated_at}
+            record.update({
+                "version": 1,
+                "operatorHash": security.hash_access_password(new_pwd),
+                "updatedAt": updated_at,
+                "source": "maintenance-reset",
+            })
+            try:
+                board.storage.save_auth_record(record)
+            except Exception as exc:
+                return _json(500, {"ok": False, "error": f"保存密码配置失败: {exc}"})
+        _rotate_session_secret(board)
+        _clear_unlock_failures()
+        _security("auth.password_reset_via_maintenance_key", "operator")
+        return _json(200, {"ok": True, "reset": True, "updatedAt": updated_at})
 
     if route == "/_board/api/auth/password":
         if method != "POST" or not is_local or auth.get("role") != "operator":
@@ -1862,7 +2083,7 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             board.storage.save_auth_record(record)
         except Exception as exc:
             return _json(500, {"ok": False, "error": f"保存密码配置失败: {exc}"})
-        _rotate_session_secret()
+        _rotate_session_secret(board)
         _clear_unlock_failures()
         _security("auth.password_updated", "operator")
         exp = int(time.time()) + SESSION_TTL_SEC

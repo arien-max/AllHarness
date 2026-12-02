@@ -253,6 +253,43 @@ def find_best_native_session(storage: Any, task: dict[str, Any], repo_root: str 
     return None, {}
 
 
+_RECOVERY_END_MARKER = "---\n请基于以上已发生的对话继续处理用户下面的新消息，不要丢失状态或从零开始："
+
+
+def detect_auto_context_payload(content: str) -> dict[str, Any] | None:
+    """Detect auto-generated carryover/summarization prompts so UI can render a compact card."""
+    raw = str(content or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("Conversation to summarize:") and ("=== MESSAGE " in raw or "<system_info>" in raw or len(raw) > 400):
+        return {
+            "kind": "summary",
+            "title": "会话压缩摘要",
+            "reason": "客户端自动上下文压缩",
+            "context": raw,
+            "userText": "",
+            "charCount": len(raw),
+        }
+    if raw.startswith("## 会话状态恢复（原底层会话已重置"):
+        idx = raw.find(_RECOVERY_END_MARKER)
+        if idx >= 0:
+            end_pos = idx + len(_RECOVERY_END_MARKER)
+            ctx_part = raw[:end_pos].strip()
+            user_tail = raw[end_pos:].strip()
+        else:
+            ctx_part = raw
+            user_tail = ""
+        return {
+            "kind": "recovery",
+            "title": "会话续接上下文",
+            "reason": "会话过期或中断自动补全",
+            "context": ctx_part,
+            "userText": user_tail,
+            "charCount": len(ctx_part),
+        }
+    return None
+
+
 def build_continuity_carryover(messages: list[dict[str, Any]], *, max_chars: int = 8000, reason: str = "") -> str:
     """Summarize existing chat transcript into a compact continuity header when underlying session resets."""
     from . import session_discovery
@@ -339,13 +376,27 @@ def sync_native_session_tail(storage: Any, chat: dict[str, Any]) -> int:
         if sig in seen:
             continue
         seen.add(sig)
+        msg_meta: dict[str, Any] = {"syncedFromNative": True, "nativeSource": f"{prefix}:{acp_sid}"}
+        store_content = content
+        if role == "user":
+            detected = detect_auto_context_payload(content)
+            if detected:
+                store_content = detected["userText"]
+                msg_meta["carryoverContext"] = {
+                    "content": detected["context"],
+                    "kind": detected["kind"],
+                    "title": detected["title"],
+                    "reason": detected["reason"],
+                    "charCount": detected["charCount"],
+                    "source": "native-sync",
+                }
         storage.add_chat_message(
             cid,
             role=role,
             kind=str(nm.get("kind") or "text"),
-            content=content,
+            content=store_content,
             status="complete",
-            meta={"syncedFromNative": True, "nativeSource": f"{prefix}:{acp_sid}"},
+            meta=msg_meta,
         )
         added += 1
     return added

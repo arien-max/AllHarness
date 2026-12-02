@@ -22,7 +22,7 @@
 .sh-toolbar,.sh-shared-strip,.subview[data-subview="skills"] .hub-agent-hint{flex:0 0 auto}
 
 .sh-workspace{display:grid;grid-template-columns:252px minmax(0,1fr);gap:12px;flex:1 1 0;min-height:0;align-items:stretch}
-.sh-rail{border:1px solid var(--line);border-radius:11px;background:var(--surface-2);padding:8px;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;max-height:none;overflow:auto;scrollbar-width:thin}
+.sh-rail{border:1px solid var(--line);border-radius:11px;background:var(--surface-2);padding:8px;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;max-height:none;overflow:auto}
 .sh-rail-sec{display:flex;flex-direction:column;gap:4px}
 .sh-rail-head{display:flex;align-items:center;justify-content:space-between;padding:2px 6px;font:700 10.5px/1.2 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--dim)}
 .sh-rail-btn{width:100%;min-height:32px;display:flex;align-items:center;justify-content:space-between;gap:7px;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-2);font:600 12px/1.25 var(--sans);cursor:pointer;text-align:left;transition:background .13s,border-color .13s,color .13s}

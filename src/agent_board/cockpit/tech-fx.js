@@ -30,6 +30,7 @@ document.body.insertAdjacentHTML('afterbegin', `<svg class="ui-icon-sprite" widt
 
   var reduceMq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   function reduced() { return !!(reduceMq && reduceMq.matches); }
+  function ecoPerf() { return document.documentElement.dataset.perf === 'eco'; }
 
   // 光斑坐标仅更新最内层命中卡片，避免深层嵌套 getBoundingClientRect 引发重排
   var SPOT = '.card,.task-row,.wb-card,.kpi,.hcard,.active-row,.cg-src-card,.hub-check,.hub-project,.cg-starter,.harness-panel,.cg-composer';
@@ -44,14 +45,14 @@ document.body.insertAdjacentHTML('afterbegin', `<svg class="ui-icon-sprite" widt
     el.style.setProperty('--my', ((py - r.top) / z).toFixed(1) + 'px');
   }
   document.addEventListener('pointermove', function (ev) {
-    if (ev.pointerType === 'touch') return;
+    if (ev.pointerType === 'touch' || ecoPerf()) return;
     target = ev.target; px = ev.clientX; py = ev.clientY;
     if (!raf) raf = requestAnimationFrame(flushSpot);
   }, { passive: true });
 
   var RIPPLE = '.btn,.nav-item,.cc-hpill,.mpill,.hcard,.pintab,.cg-rtab,.cg-sess,.topo-btn';
   document.addEventListener('pointerdown', function (ev) {
-    if (ev.button !== 0 || reduced() || !ev.target.closest) return;
+    if (ev.button !== 0 || reduced() || ecoPerf() || !ev.target.closest) return;
     var host = ev.target.closest(RIPPLE);
     if (!host || host.disabled) return;
     var r = host.getBoundingClientRect(), z = host.currentCSSZoom || 1;
