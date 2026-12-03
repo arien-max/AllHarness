@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "all-harness"
 version = "0.3.0"
-description = "AllHarness (All-Harness) — Zero-dependency universal control plane for 36+ AI coding CLIs & IDEs (MCP remote dev, multi-agent collaboration rooms, file-scope locks, knowledge wiki & 3-stage reviews)"
+description = "Lightweight, zero-dependency multi-agent workspace for Claude Code, Codex, Gemini CLI & Cursor — seamless context handoff, file-scope locks, collaboration rooms & local MCP."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
