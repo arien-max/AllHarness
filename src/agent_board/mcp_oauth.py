@@ -33,6 +33,9 @@ CODE_TTL_SEC = 300.0
 ACCESS_TTL_SEC = 86400
 MAX_CODES = 200
 MAX_REFRESH = 100
+# form-action would also restrict each redirect after the authorization POST.
+# The form itself posts to a fixed same-origin path, and scripts remain disabled.
+AUTHORIZE_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 _STORES_LOCK = threading.Lock()
 _STORES: dict[str, "OAuthStore"] = {}
@@ -69,6 +72,8 @@ def _valid_redirect_uri(uri: str) -> bool:
     try:
         parsed = urlsplit(raw)
     except Exception:
+        return False
+    if parsed.fragment or parsed.username or parsed.password:
         return False
     if parsed.scheme == "https" and parsed.netloc:
         return True
@@ -143,7 +148,6 @@ class OAuthStore:
         self._lock = threading.Lock()
         self._mtime_ns: int = -1
         self._data: dict[str, Any] = {}
-        self._codes: dict[str, dict[str, Any]] = {}
 
     def _stat_mtime_ns(self) -> int:
         try:
@@ -157,6 +161,7 @@ class OAuthStore:
             "clientSecret": "ah_csec_" + secrets.token_urlsafe(24),
             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "dynamicClients": {},
+            "authCodes": {},
             "refreshTokens": {},
         }
 
@@ -172,6 +177,7 @@ class OAuthStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and raw.get("clientId") and raw.get("clientSecret"):
                 raw.setdefault("dynamicClients", {})
+                raw.setdefault("authCodes", {})
                 raw.setdefault("refreshTokens", {})
                 self._data = raw
                 self._mtime_ns = mtime
@@ -202,6 +208,7 @@ class OAuthStore:
             self._data["clientSecret"] = "ah_csec_" + secrets.token_urlsafe(24)
             self._data["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             self._data["refreshTokens"] = {}
+            self._data["authCodes"] = {}
             self._save_locked()
             return {
                 "clientId": self._data["clientId"],
@@ -212,6 +219,8 @@ class OAuthStore:
     def register_dynamic_client(self, req: dict[str, Any]) -> dict[str, Any]:
         redirects = req.get("redirect_uris") if isinstance(req.get("redirect_uris"), list) else []
         valid_redirects = [str(u) for u in redirects if _valid_redirect_uri(str(u))]
+        if not valid_redirects or len(valid_redirects) != len(redirects):
+            raise ValueError("redirect_uris must contain valid callback URLs")
         cid = "ah_dcr_" + secrets.token_hex(8)
         csec = "ah_dsec_" + secrets.token_urlsafe(24)
         now_ts = int(time.time())
@@ -257,6 +266,16 @@ class OAuthStore:
                 return hmac.compare_digest(str(client_secret or ""), str(dcr.get("clientSecret") or ""))
         return False
 
+    def redirect_uri_allowed(self, client_id: str, redirect_uri: str) -> bool:
+        if not _valid_redirect_uri(redirect_uri):
+            return False
+        with self._lock:
+            self._load_locked()
+            if hmac.compare_digest(str(client_id or ""), str(self._data.get("clientId") or "")):
+                return True
+            dcr = (self._data.get("dynamicClients") or {}).get(client_id)
+            return isinstance(dcr, dict) and redirect_uri in (dcr.get("redirectUris") or [])
+
     def create_code(
         self,
         *,
@@ -270,12 +289,14 @@ class OAuthStore:
         code = "ahcode_" + secrets.token_urlsafe(24)
         now = time.time()
         with self._lock:
-            expired = [k for k, v in self._codes.items() if now > v["exp"]]
+            self._load_locked()
+            codes = dict(self._data.get("authCodes") or {})
+            expired = [k for k, v in codes.items() if now > v["exp"]]
             for k in expired:
-                self._codes.pop(k, None)
-            while len(self._codes) >= MAX_CODES:
-                self._codes.pop(next(iter(self._codes)), None)
-            self._codes[code] = {
+                codes.pop(k, None)
+            while len(codes) >= MAX_CODES:
+                codes.pop(next(iter(codes)), None)
+            codes[code] = {
                 "clientId": client_id,
                 "redirectUri": redirect_uri,
                 "mcpToken": mcp_token,
@@ -284,6 +305,8 @@ class OAuthStore:
                 "scope": scope,
                 "exp": now + CODE_TTL_SEC,
             }
+            self._data["authCodes"] = codes
+            self._save_locked()
         return code
 
     def exchange_code(
@@ -296,16 +319,19 @@ class OAuthStore:
     ) -> tuple[dict[str, Any] | None, str]:
         with self._lock:
             self._load_locked()
-            rec = self._codes.pop(str(code or "").strip(), None)
+            codes = dict(self._data.get("authCodes") or {})
+            rec = codes.get(str(code or "").strip())
             if not rec or time.time() > rec["exp"]:
                 return None, "Invalid or expired authorization code"
             if not hmac.compare_digest(rec["clientId"], client_id):
                 return None, "client_id mismatch"
-            if redirect_uri and rec["redirectUri"] != redirect_uri:
+            if rec["redirectUri"] != redirect_uri:
                 return None, "redirect_uri mismatch"
             if not _pkce_verify(code_verifier, rec["codeChallenge"], rec["codeChallengeMethod"]):
                 return None, "Invalid PKCE code_verifier"
 
+            codes.pop(str(code or "").strip(), None)
+            self._data["authCodes"] = codes
             rt = "ahmcp_rt_" + secrets.token_urlsafe(24)
             rts = dict(self._data.get("refreshTokens") or {})
             while len(rts) >= MAX_REFRESH:
@@ -488,7 +514,10 @@ def handle_route(
             req = json.loads((body or b"{}").decode("utf-8"))
         except Exception:
             req = {}
-        reg = get_store(board).register_dynamic_client(req if isinstance(req, dict) else {})
+        try:
+            reg = get_store(board).register_dynamic_client(req if isinstance(req, dict) else {})
+        except ValueError as exc:
+            return _json_res(400, {"error": "invalid_client_metadata", "error_description": str(exc)}, cors_headers)
         return _json_res(201, reg, cors_headers)
 
     if route == "/_board/mcp/oauth/authorize":
@@ -504,7 +533,7 @@ def handle_route(
             ccm = str((query.get("code_challenge_method") or ["plain"])[0] or "plain").strip()
             if not store.validate_client(cid, require_secret=False):
                 return _json_res(400, {"error": "invalid_client", "error_description": "未知的客户端 ID"}, cors_headers)
-            if not _valid_redirect_uri(ruri):
+            if not store.redirect_uri_allowed(cid, ruri):
                 return _json_res(400, {"error": "invalid_request", "error_description": "非法的 redirect_uri"}, cors_headers)
             html_bytes = _render_authorize_page(
                 client_id=cid, redirect_uri=ruri, state=state, scope=scope,
@@ -516,7 +545,7 @@ def handle_route(
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
                 "Referrer-Policy": "no-referrer",
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+                "Content-Security-Policy": AUTHORIZE_CSP,
                 "Content-Length": str(len(html_bytes)),
             }, html_bytes
 
@@ -530,7 +559,7 @@ def handle_route(
             ccm = form.get("code_challenge_method", "plain").strip()
             mcp_tok = form.get("mcp_token", "").strip()
 
-            if not store.validate_client(cid, require_secret=False) or not _valid_redirect_uri(ruri):
+            if not store.validate_client(cid, require_secret=False) or not store.redirect_uri_allowed(cid, ruri):
                 return _json_res(400, {"error": "invalid_request"}, cors_headers)
 
             rec = mcp_tokens.get_store(board).match(mcp_tok)
@@ -553,7 +582,7 @@ def handle_route(
                     "X-Content-Type-Options": "nosniff",
                     "X-Frame-Options": "DENY",
                     "Referrer-Policy": "no-referrer",
-                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+                    "Content-Security-Policy": AUTHORIZE_CSP,
                     "Content-Length": str(len(html_bytes)),
                 }, html_bytes
 
