@@ -1793,19 +1793,22 @@ class HarnessRunner:
         proc: subprocess.Popen | None = None
         try:
             env = self._exec_environment(spec, permission_mode)
-            proc = subprocess.Popen(
-                argv,
-                cwd=cwd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=_CREATE_NO_WINDOW,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": cwd,
+                "env": env,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "stdin": subprocess.DEVNULL,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "bufsize": 1,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+            else:
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(argv, **popen_kwargs)
             with self._lock:
                 self._procs[run_id] = proc
             self.board.storage.update_run(
@@ -1917,11 +1920,18 @@ class HarnessRunner:
                     creationflags=_CREATE_NO_WINDOW,
                 )
             else:
-                proc.terminate()
+                import signal
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except (ProcessLookupError, OSError):
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except (ProcessLookupError, OSError):
+                        proc.kill()
         except Exception:
             try:
                 proc.kill()

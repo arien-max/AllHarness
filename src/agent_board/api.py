@@ -499,6 +499,21 @@ def _norm_project(value: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]+", "-", text).strip("-.")[:48]
 
 
+def _resolve_task_id_alias(payload: dict) -> tuple[Any, str]:
+    """Resolve `id` and `taskId` aliases consistently; reject conflicting values."""
+    raw_id = payload.get("id")
+    raw_task_id = payload.get("taskId")
+    has_id = raw_id not in (None, "")
+    has_task_id = raw_task_id not in (None, "")
+    if has_id and has_task_id and str(raw_id).strip() != str(raw_task_id).strip():
+        return None, "参数冲突: id 与 taskId 不能指向不同任务"
+    resolved = raw_id if has_id else raw_task_id
+    if resolved not in (None, ""):
+        payload["id"] = resolved
+        payload["taskId"] = resolved
+    return resolved, ""
+
+
 def _project_token_guard(route: str, payload: dict, project: str, board) -> dict | None:
     if route not in _PROJECT_WRITE_ROUTES:
         return {"ok": False, "error": "项目令牌不能执行管理/共享操作", "hint": "请用网关中枢 operator 会话操作"}
@@ -513,9 +528,9 @@ def _project_token_guard(route: str, payload: dict, project: str, board) -> dict
             return {"ok": False, "error": f"项目令牌只能为 {project} 上报 MCP 报错"}
         payload["project"] = project
     if route in _PROJECT_ID_ROUTES:
-        tid = payload.get("id")
-        if tid in (None, ""):
-            tid = payload.get("taskId")
+        tid, alias_err = _resolve_task_id_alias(payload)
+        if alias_err:
+            return {"ok": False, "error": alias_err}
         if tid in (None, ""):
             return {"ok": False, "error": "缺少任务 id"}
         try:
@@ -530,9 +545,10 @@ def _project_token_guard(route: str, payload: dict, project: str, board) -> dict
             return {"ok": False, "error": "缺少 executionId"}
         try:
             execution_recovery.ensure_schema(board.storage)
-            row = board.storage.conn.execute(
-                "SELECT task_id FROM execution_attempts WHERE execution_id = ?", (eid,)
-            ).fetchone()
+            with board.storage._db_lock:
+                row = board.storage.conn.execute(
+                    "SELECT task_id FROM execution_attempts WHERE execution_id = ?", (eid,)
+                ).fetchone()
             if not row or board.storage.task_project(int(row["task_id"])) != project:
                 return {"ok": False, "error": "执行记录不存在或不属于当前项目"}
         except Exception:
@@ -1452,6 +1468,10 @@ def dispatch(method: str, path: str, headers, body: bytes, is_local: bool, board
             raise ValueError
     except Exception:
         return _json(400, {"ok": False, "error": "请求体必须是 JSON 对象"})
+
+    _, alias_err = _resolve_task_id_alias(payload)
+    if alias_err:
+        return _json(400, {"ok": False, "error": alias_err})
 
     if auth.get("role") == "project":
         denied = _project_token_guard(route, payload, str(auth.get("project") or ""), board)

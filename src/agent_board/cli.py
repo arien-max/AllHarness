@@ -173,7 +173,14 @@ def _request_json(
 
 
 def _agent_name(args) -> str:
-    return (getattr(args, "agent", "") or os.environ.get("ALLHARNESS_AGENT") or os.environ.get("SCOPEBATON_AGENT") or os.environ.get("FLOWOPS_AGENT_NAME") or "cli-agent").strip()[:40]
+    return (
+        getattr(args, "agent", "")
+        or os.environ.get("ALLHARNESS_AGENT")
+        or os.environ.get("MESHBATON_AGENT")
+        or os.environ.get("SCOPEBATON_AGENT")
+        or os.environ.get("FLOWOPS_AGENT_NAME")
+        or "cli-agent"
+    ).strip()[:40]
 
 
 def _print_json_or_text(data: Any, as_json: bool, summary_line: str = "") -> int:
@@ -181,6 +188,78 @@ def _print_json_or_text(data: Any, as_json: bool, summary_line: str = "") -> int
         _safe_print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         _safe_print(summary_line)
+    if isinstance(data, dict) and data.get("ok") is False:
+        return 1
+    return 0
+
+
+def _run_doctor(workspace: Path, as_json: bool) -> int:
+    import platform as _platform
+    import shutil as _shutil
+    from urllib.parse import urlsplit, urlunsplit
+    from . import cli_setup, harness, session_discovery
+
+    # Detect terminal launcher
+    if os.name == "nt":
+        term = "wt" if _shutil.which("wt") else ("pwsh" if _shutil.which("pwsh") else ("powershell" if _shutil.which("powershell") else "missing"))
+    elif sys.platform == "darwin":
+        term = "iTerm2" if (os.environ.get("TERM_PROGRAM") == "iTerm.app" and Path("/Applications/iTerm.app").exists()) else ("Terminal.app" if Path("/Applications/Utilities/Terminal.app").exists() or Path("/System/Applications/Utilities/Terminal.app").exists() else "osascript")
+    else:
+        term = next((t for t in ("x-terminal-emulator", "gnome-terminal", "konsole", "kitty", "alacritty", "wezterm", "xfce4-terminal", "xterm") if _shutil.which(t)), "missing")
+
+    # Detect clipboard backend
+    if os.name == "nt":
+        clip = "win32"
+    else:
+        clip = next((c for c in ("pbcopy", "wl-copy", "xclip", "xsel") if _shutil.which(c)), "missing")
+
+    # Detect proxy (redact credentials if present)
+    raw_proxy = cli_setup.detect_local_proxy()
+    proxy_display = ""
+    if raw_proxy:
+        try:
+            sp = urlsplit(raw_proxy)
+            netloc = sp.hostname or ""
+            if sp.port:
+                netloc = f"{netloc}:{sp.port}"
+            proxy_display = urlunsplit((sp.scheme, netloc, sp.path, "", ""))
+        except Exception:
+            proxy_display = "<configured>"
+
+    # Probe ready CLIs
+    ready_clis: list[str] = []
+    for spec in harness.DEFAULT_HARNESSES:
+        if spec.get("kind") == "cli":
+            resolved = cli_setup.resolve_cli(spec.get("binary") or spec["id"], spec.get("winPaths") or ())
+            if resolved:
+                ready_clis.append(spec["id"])
+
+    roots = session_discovery._default_roots()
+    root_status = {k: {"path": str(v), "exists": v.exists()} for k, v in roots.items()}
+
+    rt = pairing.discover_local_runtime(workspace) or {}
+    report = {
+        "ok": True,
+        "platform": {"system": sys.platform, "release": _platform.release(), "python": _platform.python_version()},
+        "workspace": str(workspace),
+        "paired": {"mode": rt.get("mode"), "gateway": rt.get("gateway") or "", "stateDir": rt.get("stateDir") or ""},
+        "terminal": term,
+        "clipboard": clip,
+        "proxy": proxy_display or "none",
+        "readyClis": ready_clis,
+        "readyCliCount": len(ready_clis),
+        "sessionRoots": root_status,
+    }
+    if as_json:
+        _safe_print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        _safe_print(f"[allharness doctor] {sys.platform} · Python {_platform.python_version()}")
+        _safe_print(f"  workspace : {workspace}")
+        _safe_print(f"  pairing   : mode={report['paired']['mode']} gateway={report['paired']['gateway'] or '-'}")
+        _safe_print(f"  terminal  : {term} | clipboard: {clip} | proxy: {report['proxy']}")
+        _safe_print(f"  ready CLIs: {len(ready_clis)} ({', '.join(ready_clis) if ready_clis else 'none'})")
+        present_roots = [k for k, v in root_status.items() if v["exists"]]
+        _safe_print(f"  sessions  : {len(present_roots)}/{len(root_status)} roots present ({', '.join(present_roots) if present_roots else 'none'})")
     return 0
 
 
@@ -268,7 +347,10 @@ def main(argv: list[str] | None = None) -> int:
     if raw_args[0] == "tray":
         return _forward_module_main("win_tray", raw_args[1:], "system tray", optional=True)
 
-    parser = argparse.ArgumentParser(prog="allharness", description="AllHarness lightweight multi-agent collaboration CLI")
+    prog_name = Path(sys.argv[0]).stem if sys.argv and sys.argv[0] else "allharness"
+    if prog_name in ("cli", "__main__"):
+        prog_name = "allharness"
+    parser = argparse.ArgumentParser(prog=prog_name, description="AllHarness lightweight multi-agent collaboration CLI")
     sub = parser.add_subparsers(dest="cmd")
 
     def add_common(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -385,10 +467,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("demo", help="Run self-contained 3-harness collaboration relay demo")
     p.set_defaults(handler="demo")
 
+    p = sub.add_parser("doctor", help="Diagnose local CLIs, terminal, clipboard, proxy, and session roots")
+    p.add_argument("--workspace", default="", help="Workspace path to inspect pairing")
+    p.add_argument("--json", action="store_true", help="Print raw JSON output")
+    p.set_defaults(handler="doctor")
+
     args = parser.parse_args(raw_args)
     if not getattr(args, "handler", None):
         parser.print_help()
         return 0
+
+    if args.handler == "doctor":
+        ws = Path(args.workspace).expanduser().resolve() if args.workspace else Path.cwd()
+        return _run_doctor(ws, bool(args.json))
 
     if args.handler == "version":
         payload = _version_payload()

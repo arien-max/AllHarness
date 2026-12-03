@@ -969,10 +969,20 @@ class CliTurnRunner:
             self._cancelled = True
             proc = self._proc
         if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            if os.name != "nt":
+                import signal
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except (ProcessLookupError, OSError):
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+            else:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
             pid = proc.pid
 
             def _force_kill() -> None:
@@ -1041,15 +1051,18 @@ class CliTurnRunner:
             on_init=on_init,
         )
         try:
-            proc = subprocess.Popen(
-                argv,
-                cwd=cwd,
-                env=env,
-                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=_CREATE_NO_WINDOW,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": cwd,
+                "env": env,
+                "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+            else:
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(argv, **popen_kwargs)
             with self._lock:
                 self._proc = proc
                 already_cancelled = self._cancelled or (cancel_event is not None and cancel_event.is_set())

@@ -6,8 +6,10 @@ from pathlib import Path
 import platform
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -433,6 +435,7 @@ def _search_dirs():
     scoop_dir = os.environ.get("SCOOP", "")
     nvm_symlink = os.environ.get("NVM_SYMLINK", "")
     nvm_home = os.environ.get("NVM_HOME", "")
+    nvm_dir = os.environ.get("NVM_DIR", "")
     fnm_multishell = os.environ.get("FNM_MULTISHELL_PATH", "")
 
     yield from (
@@ -449,6 +452,7 @@ def _search_dirs():
         str(Path(scoop_dir) / "shims") if scoop_dir else "",
         nvm_symlink,
         nvm_home,
+        str(Path(nvm_dir) / "versions" / "node") if nvm_dir else "",
         fnm_multishell,
         "~/.local/bin",
         "~/.npm-global/bin",
@@ -459,9 +463,11 @@ def _search_dirs():
         "~/.yarn/bin",
         "~/.cargo/bin",
         "~/.bun/bin",
+        "~/.deno/bin",
         "~/scoop/shims",
         "~/.nix-profile/bin",
         "/opt/homebrew/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
         "/usr/local/bin",
     )
 
@@ -909,11 +915,20 @@ def _vscode_state_models(db_paths):
     return rows
 
 
+def _platform_data_home(home: Path | None = None) -> Path:
+    base_home = home or Path.home()
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
+    if sys.platform == "darwin":
+        return base_home / "Library" / "Application Support"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
+
+
 def probe_ide_models(harness, spec=None, identity_mod=None):
     """Discover real local models for IDE and API harnesses without starting a task."""
     spec = spec or {}
     home = Path.home()
-    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    appdata = _platform_data_home(home)
     rows = []
     source = "ide"
     detected = ""
@@ -1057,7 +1072,7 @@ def _fetch_json_with_fallback(urls: list[str], timeout: float = 5.0) -> dict | N
 
 
 def detect_local_proxy() -> str:
-    """Detect active local HTTP/HTTPS proxy from env, Windows system settings, or common ports."""
+    """Detect active local HTTP/HTTPS proxy from env, OS system settings, or common ports."""
     for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         v = str(os.environ.get(k) or "").strip()
         if v:
@@ -1078,6 +1093,35 @@ def detect_local_proxy() -> str:
                     return raw if "://" in raw else f"http://{raw}"
         except OSError:
             pass
+    elif sys.platform == "darwin":
+        try:
+            res = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=2)
+            if res.returncode == 0 and res.stdout:
+                vals = {}
+                for line in res.stdout.splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        vals[k.strip()] = v.strip()
+                if vals.get("HTTPSEnable") == "1" and vals.get("HTTPSProxy") and vals.get("HTTPSPort"):
+                    return f"http://{vals['HTTPSProxy']}:{vals['HTTPSPort']}"
+                if vals.get("HTTPEnable") == "1" and vals.get("HTTPProxy") and vals.get("HTTPPort"):
+                    return f"http://{vals['HTTPProxy']}:{vals['HTTPPort']}"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        gsettings = shutil.which("gsettings")
+        if gsettings:
+            try:
+                mode = subprocess.run([gsettings, "get", "org.gnome.system.proxy", "mode"], capture_output=True, text=True, timeout=2)
+                if mode.returncode == 0 and "manual" in (mode.stdout or ""):
+                    host_r = subprocess.run([gsettings, "get", "org.gnome.system.proxy.http", "host"], capture_output=True, text=True, timeout=2)
+                    port_r = subprocess.run([gsettings, "get", "org.gnome.system.proxy.http", "port"], capture_output=True, text=True, timeout=2)
+                    h = (host_r.stdout or "").strip().strip("'\"")
+                    p = (port_r.stdout or "").strip()
+                    if h and p.isdigit() and int(p) > 0:
+                        return f"http://{h}:{p}"
+            except (OSError, subprocess.SubprocessError):
+                pass
     import socket
     for port in (7890, 7897, 10808, 10809, 1080, 1081, 8080, 8888, 33210):
         try:

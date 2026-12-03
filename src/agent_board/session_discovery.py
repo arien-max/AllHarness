@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -141,9 +142,26 @@ def _open_ro_sqlite(path: Path) -> sqlite3.Connection:
     return con
 
 
+def _platform_data_home(
+    home: Path | None = None,
+    *,
+    is_nt: bool | None = None,
+    platform_name: str | None = None,
+) -> Path:
+    """Return per-OS application data directory for desktop/CLI state."""
+    base_home = home or Path.home()
+    nt_mode = (os.name == "nt") if is_nt is None else is_nt
+    plat = sys.platform if platform_name is None else platform_name
+    if nt_mode:
+        return Path(os.environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
+    if plat == "darwin":
+        return base_home / "Library" / "Application Support"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
+
+
 def _default_roots() -> dict[str, Path]:
     home = Path.home()
-    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    appdata = _platform_data_home(home)
     return {
         "codex": Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions",
         "claude": Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects",

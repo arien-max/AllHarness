@@ -12,6 +12,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
@@ -25,7 +26,7 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install MeshBaton (editable) and build wheel
+      - name: Install AllHarness (editable) and build wheel
         run: |
           python -m pip install --upgrade pip setuptools build
           python -m pip install --no-build-isolation -e .
@@ -39,5 +40,6 @@ jobs:
 
       - name: Run 3-harness relay demo and doctor check
         run: |
+          all-harness version --json
           all-harness demo
           all-harness doctor --json

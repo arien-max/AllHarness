@@ -37,6 +37,13 @@ def kill_process_tree(pid: int | None) -> None:
             return
         except Exception:
             pass
+    else:
+        import signal
+        try:
+            os.killpg(os.getpgid(p), signal.SIGKILL)
+            return
+        except (ProcessLookupError, OSError):
+            pass
     try:
         os.kill(p, 9)
     except OSError:

@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import signal
 import socket
 import stat
 import sys
@@ -54,6 +55,25 @@ else:  # direct source-tree script execution
         from agent_board import mcp_http as board_mcp  # noqa: E402
     except Exception:
         board_mcp = None
+
+
+MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, int, str]:
+    """Read HTTP request body safely with bounds checking (400 / 413)."""
+    raw_len = handler.headers.get("Content-Length")
+    if not raw_len:
+        return b"", 200, ""
+    try:
+        length = int(str(raw_len).strip())
+    except ValueError:
+        return None, 400, "invalid Content-Length"
+    if length < 0:
+        return None, 400, "negative Content-Length"
+    if length > MAX_BODY_BYTES:
+        return None, 413, f"request body too large (max {MAX_BODY_BYTES} bytes)"
+    return (handler.rfile.read(length) if length else b""), 200, ""
 
 
 def _maybe_gzip(payload: bytes, headers: dict, accept: str = "") -> tuple[bytes, dict]:
@@ -126,11 +146,11 @@ def make_handler(board: Board, managed=None):
                     self.end_headers()
                     mgr.stream_sse(self.wfile, key)
                     return
-                try:
-                    length = int(self.headers.get("Content-Length", "0") or 0)
-                except ValueError:
-                    length = 0
-                body = self.rfile.read(length) if length else b""
+                body, body_status, body_err = _read_request_body(self)
+                if body is None:
+                    self.close_connection = True
+                    self._send_json(body_status, {"ok": False, "error": body_err})
+                    return
                 is_local = security.direct_local_authority(self.client_address[0], self.headers)
                 try:
                     status, hdrs, payload = deploy_api.dispatch(
@@ -175,11 +195,11 @@ def make_handler(board: Board, managed=None):
                     err = json.dumps({"ok": False, "error": "上下文压缩需要本机 operator 权限"}, ensure_ascii=False).encode()
                     self._send(403, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err)
                     return
-                try:
-                    length = int(self.headers.get("Content-Length", "0") or 0)
-                except ValueError:
-                    length = 0
-                body = self.rfile.read(length) if length else b""
+                body, body_status, body_err = _read_request_body(self)
+                if body is None:
+                    self.close_connection = True
+                    self._send_json(body_status, {"ok": False, "error": body_err})
+                    return
                 self.close_connection = True
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -198,23 +218,25 @@ def make_handler(board: Board, managed=None):
                 ticket, _role = board_api.browser_ticket(self.headers, direct)
                 if not ticket:
                     payload = board_page.render_locked()
-                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache"}
+                    hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"}
                     if board_api.cookie_session_value(self.headers):
                         hdrs["Set-Cookie"] = board_api.clear_session_cookie()
                 else:
                     payload = board_page.render(ticket)
                     hdrs = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-                            "Pragma": "no-cache", "Set-Cookie": board_api.session_cookie(ticket)}
+                            "Pragma": "no-cache", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+                            "Set-Cookie": board_api.session_cookie(ticket)}
                 payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
                 hdrs.setdefault("Content-Length", str(len(payload)))
                 self._send(200, hdrs, payload)
                 return
 
-            try:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-            except ValueError:
-                length = 0
-            body = self.rfile.read(length) if length else b""
+            body, body_status, body_err = _read_request_body(self)
+            if body is None:
+                self.close_connection = True
+                self._send_json(body_status, {"ok": False, "error": body_err})
+                return
             is_local = security.direct_local_authority(self.client_address[0], self.headers)
 
             if route == "/_board/mcp" or route.startswith("/_board/mcp/"):
@@ -260,6 +282,56 @@ def make_handler(board: Board, managed=None):
 class StandaloneServer(ThreadingHTTPServer):
     request_queue_size = 128
     allow_reuse_address = True
+    daemon_threads = True
+    block_on_close = False
+
+
+def _acquire_state_dir_lock(state_dir: Path):
+    """Acquire a non-blocking process-lifetime exclusive lock on `state_dir/instance.lock`."""
+    prepare_private_state_dir(state_dir)
+    lock_path = state_dir / "instance.lock"
+    if lock_path.is_symlink():
+        raise ValueError("instance.lock must not be a symlink")
+    fh = open(lock_path, "a+b")
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            if lock_path.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+                fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n".encode("ascii"))
+        fh.flush()
+        return fh
+    except OSError:
+        fh.close()
+        raise
+
+
+def _release_state_dir_lock(fh) -> None:
+    if fh is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
 
 
 def loopback_bind_host(value: str) -> str:
@@ -444,6 +516,7 @@ class ServerRuntime:
         port: int,
         open_browser: bool = False,
         pid_file: str | Path | None = None,
+        instance_lock=None,
     ) -> None:
         self.server = server
         self.board = board
@@ -456,6 +529,7 @@ class ServerRuntime:
         self.port = int(port)
         self.open_browser = bool(open_browser)
         self.pid_path = Path(pid_file).expanduser().resolve() if pid_file else None
+        self._instance_lock = instance_lock
         self._state_lock = threading.RLock()
         self._closed = False
         self._serve_running = False
@@ -515,11 +589,13 @@ class ServerRuntime:
             lambda: __import__("tools.agent_board.kb_curator", fromlist=["stop_scheduler"]).stop_scheduler(self.board) if "tools.agent_board" in sys.modules else __import__("agent_board.kb_curator", fromlist=["stop_scheduler"]).stop_scheduler(self.board),
             self.board.close_db,
             self._remove_pid_file,
+            lambda: _release_state_dir_lock(self._instance_lock),
         ):
             try:
                 cleanup()
             except Exception as exc:
                 logging.warning("runtime cleanup failed: %s", type(exc).__name__)
+        self._instance_lock = None
 
 
 def _standalone_parser() -> argparse.ArgumentParser:
@@ -568,6 +644,7 @@ def create_runtime(argv: list[str] | None = None) -> ServerRuntime:
         raise ValueError(f"administrator token unavailable: {exc}") from exc
     if not token:
         raise ValueError("no administrator token available; refusing to start")
+    state_lock = _acquire_state_dir_lock(state_dir)
     board_api.TOKEN = token
     board_api.SECURITY_LOG = state_dir / "security.log"
     try:
@@ -633,6 +710,7 @@ def create_runtime(argv: list[str] | None = None) -> ServerRuntime:
             port=actual_port,
             open_browser=args.open_browser,
             pid_file=args.pid_file,
+            instance_lock=state_lock,
         )
     except Exception:
         if srv is not None:
@@ -649,6 +727,7 @@ def create_runtime(argv: list[str] | None = None) -> ServerRuntime:
             pairing.remove_runtime_descriptor(state_dir, workspace=workspace)
         except Exception:
             pass
+        _release_state_dir_lock(state_lock)
         raise
 
 
@@ -666,6 +745,16 @@ def main(argv: list[str] | None = None) -> int:
         auth_record = {}
     if not str((auth_record or {}).get("operatorHash") or ""):
         print(f"[allharness] first launch: open {runtime.gateway_url}/_board to create the local access password", flush=True)
+
+    def _graceful_signal(_signum, _frame):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            try:
+                signal.signal(sig, _graceful_signal)
+            except (ValueError, OSError):
+                pass
     try:
         runtime.serve_forever()
     except KeyboardInterrupt:

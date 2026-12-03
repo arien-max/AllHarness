@@ -89,16 +89,19 @@ class TerminalHandle:
         self._out = ""
         self._truncated = False
         self._released = False
-        self.proc = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            shell=shell,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            creationflags=_CREATE_NO_WINDOW,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd,
+            "env": env,
+            "shell": shell,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+        self.proc = subprocess.Popen(argv, **popen_kwargs)
         self._reader = threading.Thread(target=self._read_output, name=f"acp-term-{terminal_id}-reader", daemon=True)
         self._reader.start()
 
@@ -173,10 +176,20 @@ class TerminalHandle:
     def kill(self) -> None:
         if self.proc.poll() is not None:
             return
-        try:
-            self.proc.terminate()
-        except Exception:
-            pass
+        if os.name != "nt":
+            import signal
+            try:
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+            except (ProcessLookupError, OSError):
+                try:
+                    self.proc.terminate()
+                except Exception:
+                    pass
+        else:
+            try:
+                self.proc.terminate()
+            except Exception:
+                pass
         pid = self.proc.pid
         def _hard_kill() -> None:
             time.sleep(0.8)
@@ -355,19 +368,22 @@ class AcpClient:
             return
         env = _noninteractive_env(overlay=self.env_overlay or None)
         try:
-            self.proc = subprocess.Popen(
-                self.argv,
-                cwd=self.cwd,
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=_CREATE_NO_WINDOW,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": self.cwd,
+                "env": env,
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "bufsize": 1,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+            else:
+                popen_kwargs["start_new_session"] = True
+            self.proc = subprocess.Popen(self.argv, **popen_kwargs)
         except OSError as exc:
             raise AcpProcessError(f"failed to launch ACP agent: {exc}") from exc
         self._reader_thread = threading.Thread(target=self._read_loop, name="acp-jsonrpc-reader", daemon=True)

@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import threading
 import time
@@ -239,6 +240,7 @@ def norm_scope(paths, allow_external: bool = False, repo_root=None) -> list[str]
                 rel = p.as_posix()
         else:
             rel = p.as_posix()
+        rel = posixpath.normpath(rel)
         while rel.startswith("./"):
             rel = rel[2:]
         rel = rel.rstrip("/")
@@ -329,6 +331,11 @@ def _overlap(a, b) -> list[tuple[str, str]]:
     return [(k, "file") for k in files] + [(k, "dir") for k, v in hits.items() if v == "dir"]
 
 
+def _cmp_key(path: str) -> str:
+    """Normalize comparison key for case-insensitive filesystems (Windows)."""
+    return path.lower() if os.name == "nt" else path
+
+
 def _lock_overlap(a, b) -> list[tuple[str, str]]:
     """硬锁只认「同一个文件 / 一方是另一方的父目录」。
 
@@ -337,10 +344,12 @@ def _lock_overlap(a, b) -> list[tuple[str, str]]:
     """
     hits: dict[str, str] = {}
     for p in a:
+        pk = _cmp_key(p)
         for q in b:
-            if p == q:
+            qk = _cmp_key(q)
+            if pk == qk:
                 hits[p] = "file"
-            elif p.startswith(q + "/") or q.startswith(p + "/"):
+            elif pk.startswith(qk + "/") or qk.startswith(pk + "/"):
                 hits.setdefault(p if len(p) <= len(q) else q, "dir")
     files = [k for k, v in hits.items() if v == "file"]
     return [(k, "file") for k in files] + [(k, "dir") for k, v in hits.items() if v == "dir"]
