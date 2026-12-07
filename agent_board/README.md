@@ -64,29 +64,46 @@ uvx allharness demo
 
 AllHarness treats **Linux**, **Windows 11**, and **macOS** as first-class citizens — automatically normalizing filesystem case sensitivity, NTFS/POSIX file locks, windowless subprocess flags, and user CLI search paths.
 
-### Linux (Ubuntu · Debian · Arch · Fedora · Remote SSH)
+### Linux (Ubuntu · Debian · Arch · Fedora · Homebrew · Remote SSH)
 
 ```sh
+# Option A: Homebrew (Linuxbrew)
+brew tap arien-max/tap
+brew install allharness
+
+# Option B: From source or PyPI wheel (uv / pipx / pip)
 uv tool install .          # or: pipx install . / pip install -e .
+
 allharness doctor          # probes Python 3.11+, Git merge-tree, SQLite FTS5 & ~/.local/bin CLIs
 allharness serve --workspace .
 ```
 
-- **User-level `systemd` service** (`~/.config/systemd/user/allharness.service`):
+- **User-level `systemd` service** (`~/.config/systemd/user/allharness.service`, or `brew services start allharness`):
   ```sh
   allharness daemon install-service --workspace .
   systemctl --user enable --now allharness.service
   ```
 - **Headless Remote SSH workflow**: AllHarness binds strictly to loopback (`127.0.0.1:8790`) by default. Forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 devbox`) to use the full Web Cockpit and local MCP bridge with zero public port exposure.
 
-### Windows 11 (PowerShell 7 · Windows Terminal · WinGet · Scoop)
+### Windows 11 (Scoop · Standalone Portable ZIP · WinGet · PowerShell 7)
 
 ```powershell
+# Option A: Scoop (official bucket — isolated venv shim, < 2s offline install)
+scoop bucket add allharness https://github.com/arien-max/scoop-bucket
+scoop install allharness
+
+# Option B: Standalone Portable EXE (zero Python installation required!)
+# Download allharness-0.4.0-windows-x64.zip from GitHub Releases, extract allharness.exe, and run:
+.\allharness.exe demo
+
+# Option C: From source or Python wheel
 uv tool install .          # or: py -3.11 -m pip install -e .
+
 allharness doctor          # resolves .exe/.cmd/.bat across %APPDATA%\npm, WinGet Links & Scoop
 allharness serve --workspace .
 ```
 
+- **Standalone Portable ZIP & WinGet 1.9 manifests**: Prebuilt single-file [`allharness-0.4.0-windows-x64.zip`](https://github.com/arien-max/AllHarness/releases/latest) (plus `winget-manifests-0.4.0.zip` and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/arien-max/AllHarness/releases/latest).
 - **Zero console popups**: Background Git, verification, and CLI probes execute with `CREATE_NO_WINDOW` and UTF-8 stdio discipline.
 - **Windowless Startup background service** (`pythonw.exe` launcher under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, zero admin UAC prompt required):
   ```powershell
@@ -94,15 +111,22 @@ allharness serve --workspace .
   allharness daemon status
   ```
 
-### macOS (Apple Silicon & Intel · Homebrew)
+### macOS (Apple Silicon & Intel · Homebrew Tap)
 
 ```sh
+# Option A: Official Homebrew Tap (recommended)
+brew tap arien-max/tap
+brew install allharness
+brew services start allharness
+
+# Option B: From source or PyPI wheel
 uv tool install .          # or: pipx install .
+
 allharness doctor          # auto-discovers /opt/homebrew/bin, /usr/local/bin & ~/.local/bin
 allharness serve --workspace .
 ```
 
-- **Native `launchd` agent** (`~/Library/LaunchAgents/dev.allharness.gateway.plist`):
+- **Native `launchd` agent** (`brew services start allharness`, or `~/Library/LaunchAgents/dev.allharness.gateway.plist` when installed from source):
   ```sh
   allharness daemon install-service --workspace .
   launchctl load -w ~/Library/LaunchAgents/dev.allharness.gateway.plist

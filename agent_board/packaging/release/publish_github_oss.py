@@ -139,6 +139,9 @@ def _rewrite_repo_urls(stage_dir: Path, owner: str, repo: str) -> list[str]:
         orig = fp.read_text(encoding="utf-8")
         updated = orig.replace("https://github.com/allharness/allharness", target_url)
         updated = updated.replace("https://github.com/orgs/allharness", target_org_url)
+        updated = updated.replace("https://github.com/allharness/scoop-bucket", f"https://github.com/{owner}/scoop-bucket")
+        updated = updated.replace("https://github.com/allharness/homebrew-tap", f"https://github.com/{owner}/homebrew-tap")
+        updated = updated.replace("brew tap allharness/tap", f"brew tap {owner}/tap")
         if updated != orig:
             fp.write_text(updated, encoding="utf-8")
             touched.append(rel)
