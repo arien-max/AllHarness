@@ -187,7 +187,32 @@ jobs:
 
               entry_script = tmp_root / "allharness_entry.py"
               entry_script.write_text(
-                  "from agent_board.cli import main\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+                  "import importlib, os, runpy, sys, unittest\n\n"
+                  "def _dispatch() -> int:\n"
+                  "    if len(sys.argv) >= 3 and sys.argv[1] == '-m':\n"
+                  "        cwd = os.getcwd()\n"
+                  "        if cwd not in sys.path:\n"
+                  "            sys.path.insert(0, cwd)\n"
+                  "        mod = sys.argv[2]\n"
+                  "        rest = sys.argv[3:]\n"
+                  "        if mod == 'unittest':\n"
+                  "            prog = unittest.main(module=None, argv=['unittest', *rest], exit=False)\n"
+                  "            return 0 if prog.result.wasSuccessful() else 1\n"
+                  "        if mod in ('agent_board.cli', 'agent_board.server', 'agent_board.mcp_server'):\n"
+                  "            sys.argv = [mod, *rest]\n"
+                  "            return int(importlib.import_module(mod).main() or 0)\n"
+                  "        sys.argv = [mod, *rest]\n"
+                  "        runpy.run_module(mod, run_name='__main__', alter_sys=True)\n"
+                  "        return 0\n"
+                  "    if len(sys.argv) >= 3 and sys.argv[1] == '-c':\n"
+                  "        code = sys.argv[2]\n"
+                  "        sys.argv = ['-c', *sys.argv[3:]]\n"
+                  "        exec(compile(code, '<string>', 'exec'), {'__name__': '__main__'})\n"
+                  "        return 0\n"
+                  "    from agent_board.cli import main\n"
+                  "    return int(main() or 0)\n\n"
+                  "if __name__ == '__main__':\n"
+                  "    raise SystemExit(_dispatch())\n",
                   encoding="utf-8",
               )
               pyi_dist = tmp_root / "pyi-dist"
@@ -202,7 +227,9 @@ jobs:
                       "--name", "allharness",
                       "--paths", str(stage_dir),
                       "--collect-submodules", "agent_board",
+                      "--collect-submodules", "unittest",
                       "--collect-data", "agent_board",
+                      "--hidden-import", "runpy",
                       "--exclude-module", "tkinter",
                       "--distpath", str(pyi_dist),
                       "--workpath", str(pyi_work),
@@ -232,8 +259,9 @@ jobs:
                   capture_output=True,
                   text=True,
                   encoding="utf-8",
-                  check=True,
               )
+              if demo.returncode != 0:
+                  raise RuntimeError(f"allharness.exe demo failed rc={demo.returncode}:\nSTDOUT:\n{demo.stdout}\nSTDERR:\n{demo.stderr}")
               res = json.loads(demo.stdout)
               assert res["ok"] is True and res["finalStage"] == "accepted", res
 
