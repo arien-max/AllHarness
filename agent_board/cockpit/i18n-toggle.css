@@ -1,0 +1,54 @@
+/* Top-right one-click language status icon button (zh <-> en) */
+#lang-toggle.lang-toggle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 34px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--control-bg);
+  color: var(--ink);
+  transition: background .16s ease, border-color .16s ease, color .16s ease, transform .14s ease, box-shadow .16s ease;
+}
+#lang-toggle.lang-toggle-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent) 10%, var(--control-bg));
+  color: var(--accent);
+}
+#lang-toggle.lang-toggle-btn:active {
+  transform: translateY(1px) scale(.97);
+}
+#lang-toggle.lang-toggle-btn .ui-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+#lang-toggle.lang-toggle-btn .lang-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font: 700 10px/1 var(--mono);
+  letter-spacing: .02em;
+}
+html[data-theme="light"] #lang-toggle.lang-toggle-btn .lang-badge {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+html[data-perf="eco"] #lang-toggle.lang-toggle-btn {
+  transition: none !important;
+}
+@media (max-width: 760px) {
+  #lang-toggle.lang-toggle-btn {
+    min-height: 44px;
+    padding: 6px 10px;
+  }
+}

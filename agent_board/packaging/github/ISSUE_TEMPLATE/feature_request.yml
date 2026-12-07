@@ -1,0 +1,32 @@
+name: Feature or Harness Integration Request
+description: Propose a protocol enhancement, new AI CLI/IDE integration, or workflow improvement
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Multi-Agent Friction / Problem Statement
+      description: What real-world collision, context loss, or review gap are you hitting when running multiple coding agents?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Protocol / CLI / MCP Behavior
+      description: Describe the desired workflow while preserving `dependencies = []` (Python 3.11+ stdlib only) and Linux / Windows 11 / macOS parity.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope_layer
+    attributes:
+      label: Target Layer
+      options:
+        - Core Protocol (`allharness-core` — locks, worktrees, evidence chain, context pack, MCP/ACP)
+        - Browser Cockpit UI (`cockpit/`)
+        - Optional Extension (`collaboration`, `kb`, `research`)
+        - Packaging & OS Integration (Linux systemd / Win11 Winget & Tray / macOS Homebrew & LaunchAgent)
+    validations:
+      required: true

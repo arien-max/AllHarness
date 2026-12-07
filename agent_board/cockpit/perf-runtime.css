@@ -1,0 +1,45 @@
+/* Cockpit runtime rendering performance optimizations */
+.task-row,
+.cg-msg:not(.is-last):not(.is-editing),
+.cg-src-card,
+.sh-card,
+.mh-log-row,
+.active-row,
+.hub-project,
+.share-item,
+.hcard,
+.at-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
+}
+
+.task-row,
+.mas-message {
+  contain: layout style;
+}
+
+/* Balanced tier (mobile/touch default): remove heavy GPU backdrop-filter compositor layers & decorative spin/ripple */
+html[data-perf="balanced"] .btn,
+html[data-perf="balanced"] .btn.primary,
+html[data-perf="balanced"] .cg-rtab.active,
+html[data-perf="balanced"] .cg-send-btn,
+html[data-perf="balanced"] .card,
+html[data-perf="balanced"] .topbar,
+html[data-perf="balanced"] .cg-composer,
+html[data-perf="balanced"] .cgpt-workspace,
+html[data-perf="balanced"] .topo-tip {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-perf="balanced"] .fx-ripple,
+html[data-perf="balanced"] .card::after,
+html[data-perf="balanced"] .task-row.selected::before,
+html[data-perf="balanced"] .cg-connect-card::before,
+html[data-perf="eco"] .fx-ripple,
+html[data-perf="eco"] .card::after,
+html[data-perf="eco"] .task-row.selected::before,
+html[data-perf="eco"] .cg-connect-card::before {
+  display: none !important;
+  animation: none !important;
+}

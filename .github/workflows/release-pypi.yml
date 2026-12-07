@@ -1,0 +1,290 @@
+name: Release to PyPI & GitHub
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Publish destination"
+        required: true
+        default: "testpypi"
+        type: choice
+        options:
+          - testpypi
+          - pypi
+      publish_core:
+        description: "Also publish allharness-core slim package"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-distributions:
+    name: Build Cleanroom sdist & wheel (full + core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate tag version against pyproject.toml & agent_board.__version__
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import sys
+          import tomllib
+
+          repo = Path.cwd().resolve()
+          sys.path.insert(0, str(repo))
+          import agent_board
+
+          pyproj = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+          pkg_ver = pyproj["project"]["version"]
+          assert pyproj["project"]["dependencies"] == [], "Runtime dependencies must be empty!"
+          assert agent_board.__version__ == pkg_ver, f"{agent_board.__version__} != {pkg_ver}"
+
+          if os.environ.get("EVENT_NAME") == "push":
+              ref = os.environ["REF_NAME"]
+              expected_tag = f"v{pkg_ver}"
+              assert ref == expected_tag, f"Git tag {ref} does not match pyproject.toml version {expected_tag}"
+          print(f"[OK] Verified release version: {pkg_ver}")
+
+      - name: Install PyPA build & twine (build-time only)
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Export cleanroom bundles & build distributions
+        shell: python
+        run: |
+          import hashlib
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          repo = Path.cwd().resolve()
+          dist_root = repo / "dist"
+          (dist_root / "full").mkdir(parents=True, exist_ok=True)
+          (dist_root / "core").mkdir(parents=True, exist_ok=True)
+
+          with tempfile.TemporaryDirectory(prefix="ah-release-stage-") as tmp:
+              for prof in ("full", "core"):
+                  stage_dir = Path(tmp) / f"stage-{prof}"
+                  subprocess.run(
+                      [
+                          sys.executable, "-m", "agent_board.cli",
+                          "export-oss", "--profile", prof,
+                          "--out", str(stage_dir), "--apply", "--strict",
+                      ],
+                      cwd=str(repo),
+                      check=True,
+                  )
+                  subprocess.run(
+                      [
+                          sys.executable, "-m", "build",
+                          "--sdist", "--wheel",
+                          "--outdir", str(dist_root / prof),
+                          str(stage_dir),
+                      ],
+                      check=True,
+                  )
+
+          artifacts = sorted([*(dist_root / "full").iterdir(), *(dist_root / "core").iterdir()])
+          assert len(artifacts) == 4, f"Expected 4 artifacts (2 wheels + 2 sdists), got: {artifacts}"
+          subprocess.run([sys.executable, "-m", "twine", "check", "--strict", *[str(p) for p in artifacts]], check=True)
+
+          checksum_lines = []
+          for item in artifacts:
+              digest = hashlib.sha256(item.read_bytes()).hexdigest()
+              checksum_lines.append(f"{digest}  {item.name}")
+          (dist_root / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+          print("\n".join(checksum_lines))
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-full
+          path: dist/full/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-core
+          path: dist/core/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  verify-installed-wheels:
+    name: Offline Wheel Install Smoke (${{ matrix.os }}, ${{ matrix.profile }})
+    needs: [build-distributions]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        profile: [full, core]
+
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ matrix.profile }}
+          path: wheelhouse
+
+      - name: Install wheel offline (--no-deps --no-index) & run console entrypoints + demo
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import venv
+
+          prof = os.environ["MATRIX_PROFILE"]
+          wheels = list(Path("wheelhouse").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected exactly 1 wheel, found: {wheels}"
+          wheel_path = wheels[0].resolve()
+
+          with tempfile.TemporaryDirectory(prefix="ah-wheel-smoke-") as tmp:
+              root = Path(tmp)
+              venv_dir = root / "venv"
+              empty_cwd = root / "empty"
+              fake_home = root / "home"
+              empty_cwd.mkdir()
+              fake_home.mkdir()
+
+              venv.create(venv_dir, with_pip=True)
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              vpy = bin_dir / ("python.exe" if os.name == "nt" else "python")
+              exe_suffix = ".exe" if os.name == "nt" else ""
+
+              # Offline install with --no-deps --no-index proves zero external runtime dependencies
+              subprocess.run(
+                  [str(vpy), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel_path)],
+                  cwd=str(empty_cwd),
+                  check=True,
+              )
+
+              env = dict(os.environ)
+              env.pop("PYTHONPATH", None)
+              env["HOME"] = str(fake_home)
+              env["USERPROFILE"] = str(fake_home)
+              env["ALLHARNESS_PROFILE"] = prof
+
+              for script_name, flag in (
+                  ("allharness", ["version", "--json"]),
+                  ("allharness-server", ["--help"]),
+                  ("allharness-mcp", ["--help"]),
+              ):
+                  subprocess.run(
+                      [str(bin_dir / f"{script_name}{exe_suffix}"), *flag],
+                      cwd=str(empty_cwd),
+                      env=env,
+                      check=True,
+                  )
+
+              demo = subprocess.run(
+                  [str(bin_dir / f"allharness{exe_suffix}"), "demo"],
+                  cwd=str(empty_cwd),
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  check=True,
+              )
+              res = json.loads(demo.stdout)
+              assert res["ok"] is True and res["finalStage"] == "accepted", res
+              print(f"[OK] Installed wheel {wheel_path.name} passed demo in {res['totalDurationSec']}s")
+
+  publish-allharness-full:
+    name: Publish allharness to ${{ inputs.target || 'pypi' }}
+    needs: [verify-installed-wheels]
+    if: ${{ vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.target || 'pypi' }}
+      url: ${{ (inputs.target == 'testpypi' && 'https://test.pypi.org/p/allharness') || 'https://pypi.org/p/allharness' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-full
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: ${{ (inputs.target == 'testpypi' && 'https://test.pypi.org/legacy/') || 'https://upload.pypi.org/legacy/' }}
+          attestations: true
+
+  publish-allharness-core:
+    name: Publish allharness-core to ${{ inputs.target || 'pypi' }}
+    needs: [verify-installed-wheels]
+    if: ${{ (vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true' && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_core == true) }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ (inputs.target == 'testpypi' && 'testpypi-core') || 'pypi-core' }}
+      url: ${{ (inputs.target == 'testpypi' && 'https://test.pypi.org/p/allharness-core') || 'https://pypi.org/p/allharness-core' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          repository-url: ${{ (inputs.target == 'testpypi' && 'https://test.pypi.org/legacy/') || 'https://upload.pypi.org/legacy/' }}
+          attestations: true
+
+  github-release:
+    name: Sync GitHub Release Artifacts
+    needs: [verify-installed-wheels, publish-allharness-full]
+    if: ${{ always() && needs.verify-installed-wheels.result == 'success' && (needs.publish-allharness-full.result == 'success' || needs.publish-allharness-full.result == 'skipped') && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-full
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-core
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-checksums
+          path: release-assets
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*

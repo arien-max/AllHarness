@@ -1,0 +1,29 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Local AllHarness runtime state & ephemeral tokens
+.allharness/runtime.json
+.allharness/gateway-token
+var/
+*.db
+*.db-shm
+*.db-wal
+
+# OS metadata
+.DS_Store
+Thumbs.db

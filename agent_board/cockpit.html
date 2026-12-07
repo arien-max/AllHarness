@@ -1,0 +1,2200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AllHarness · Universal Multi-Agent Control Plane</title>
+<style>
+/*__THEME_CSS__*/
+select{appearance:none;-webkit-appearance:none;padding-right:28px;background-color:var(--field-bg);background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 15px) 55%,calc(100% - 10px) 55%;background-size:5px 5px,5px 5px;background-repeat:no-repeat;text-overflow:ellipsis}
+select:focus{background-image:linear-gradient(45deg,transparent 50%,var(--accent) 50%),linear-gradient(135deg,var(--accent) 50%,transparent 50%)}
+.topbar select{width:auto;flex:0 1 220px;min-width:170px;max-width:240px}
+.filterbar select{flex:1 1 132px;min-width:118px}.filterbar #flt-size{flex:0 0 96px}.sh-toolbar select{min-width:136px;max-width:220px}
+.cg-cli-select{min-width:188px;max-width:min(280px,36vw);padding-right:28px}.cg-controls select{max-width:min(220px,24vw);min-width:112px;padding-right:25px;background-color:var(--surface-2)}.cg-controls #cg-model-sel{min-width:156px}.cg-controls #cg-cwd-sel{min-width:140px}
+.live-rev{padding:2px 5px;border-radius:999px;background:color-mix(in srgb,var(--ink) 7%,transparent);color:var(--dim);font:650 10px/1 var(--mono);font-variant-numeric:tabular-nums}.live-rev[hidden]{display:none}
+#cg-history-clients,#cg-source-clients{grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:5px}
+#cg-history-clients .client-filter,#cg-source-clients .client-filter{min-height:28px;padding:4px 6px;font-size:10.5px}.client-filter-more{border-color:color-mix(in srgb,var(--accent) 35%,var(--line));background:var(--accent-soft);color:var(--accent)}
+@media(min-width:1201px){.cgpt-workspace{grid-template-columns:276px minmax(0,1fr) 324px}.cgpt-workspace.right-collapsed{grid-template-columns:276px minmax(0,1fr) 0}}
+.cg-side-top{padding:10px;gap:7px}.cg-side-list{padding:8px;gap:7px}.cg-sess{flex:0 0 auto;padding:9px 10px;gap:9px}.cg-sess-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}.cg-sess-title{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.32}.cg-sess-time{margin-right:12px;font-size:9.5px}.cg-sess-preview{min-height:0;-webkit-line-clamp:2}.cg-sess-preview:empty{display:none}.cg-sess-meta{font-size:10px;gap:5px}
+@media(max-width:760px){.topbar select{flex-basis:170px;min-width:150px}.cg-cli-select,.cg-controls select{max-width:100%}.cg-controls select{flex:1 1 132px}}
+html[data-perf="eco"] .modal-backdrop,html[data-perf="eco"] .cgpt-workspace,html[data-perf="eco"] .cg-composer,html[data-perf="eco"] .cg-scroll-btn,html[data-perf="eco"] .topo-status-pill,html[data-perf="eco"] .topo-bar,html[data-perf="eco"] .topo-legend,html[data-perf="eco"] .topo-tip{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html[data-perf="eco"] .cg-connect-card::before,html[data-perf="eco"] .cg-connect-orb::before,html[data-perf="eco"] .cg-connect-orb::after,html[data-perf="eco"] .cg-connect-orb b,html[data-perf="eco"] .cg-pulse,html[data-perf="eco"] .cg-cursor,html[data-perf="eco"] .cg-live-orb,html[data-perf="eco"] .cg-live-bar i,html[data-perf="eco"] .topo-link.lock{animation:none!important}
+html[data-perf="eco"] *{transition-duration:.01ms!important}
+.topo-tip{position:absolute;display:none;z-index:5;max-width:300px;padding:8px 10px;border-radius:10px;background:var(--topo-pill-bg,var(--surface));border:1px solid var(--topo-pill-edge,var(--line));box-shadow:var(--topo-pill-shadow,var(--control-shadow));backdrop-filter:blur(12px) saturate(155%);-webkit-backdrop-filter:blur(12px) saturate(155%);font:11px/1.5 var(--mono);color:var(--ink);pointer-events:none}
+.topo-tip-title{font-weight:800;margin-bottom:2px}
+.topo-tip-dim{color:var(--dim);font-size:10px}
+.topo-tip-task{margin-top:3px}
+.topo-tip-agent{color:var(--accent);font-weight:700}
+</style>
+</head>
+<body>
+<div class="app" id="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-id">
+        <div class="brand-logo" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><defs><linearGradient id="ah-nav-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0B0F1A"/><stop offset="100%" stop-color="#17153B"/></linearGradient><linearGradient id="ah-nav-ring" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="50%" stop-color="#818CF8"/><stop offset="100%" stop-color="#C084FC"/></linearGradient><linearGradient id="ah-nav-bridge" x1="16" y1="36" x2="48" y2="36" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#C084FC"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#ah-nav-bg)"/><circle cx="32" cy="32" r="23" stroke="url(#ah-nav-ring)" stroke-width="2" stroke-opacity="0.45"/><path d="M18 47L32 16L46 47" stroke="#F8FAFC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 36.5H43" stroke="url(#ah-nav-bridge)" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="16" r="4.2" fill="#F8FAFC"/><circle cx="18" cy="47" r="4.2" fill="#38BDF8"/><circle cx="46" cy="47" r="4.2" fill="#C084FC"/></svg></div>
+        <div class="brand-text">
+          <div class="brand-name">AllHarness</div>
+          <div class="brand-sub">MULTI-AGENT CONTROL PLANE</div>
+        </div>
+      </div>
+      <button class="btn sm icon-btn" type="button" id="rail-toggle" data-i18n-title="nav.collapse" title="Collapse navigation" aria-expanded="true"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11.5 3.5 7 9l4.5 5.5"/><path d="M14.5 3.5 10 9l4.5 5.5"/></svg></button>
+    </div>
+    <nav class="nav" data-i18n-aria-label="nav.aria" aria-label="Primary navigation">
+      <button class="nav-item active" type="button" data-view="tasks">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><rect x="2.5" y="2.5" width="5" height="5" rx="1.2"/><rect x="10.5" y="2.5" width="5" height="5" rx="1.2"/><rect x="2.5" y="10.5" width="5" height="5" rx="1.2"/><path d="M10.5 13h5M13 10.5v5"/></svg></span><span class="nav-label" data-i18n="nav.tasks">Task Control</span></span><span class="nav-badge" id="nb-tasks">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="chat">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M3 4.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H7.5L4 15.5V13a2 2 0 0 1-1-1.7z"/></svg></span><span class="nav-label" data-i18n="nav.chat">AI Chat Handoff</span></span><span class="nav-badge" id="nb-chats">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="collaboration">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><circle cx="9" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="14" cy="12" r="2"/><path d="M8 6 5 10M10 6l3 4M6 12h6"/></svg></span><span class="nav-label" data-i18n="nav.collaboration">多Agent协作</span></span><span class="nav-badge mas-nav-unread" id="nb-collab" hidden>0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="overview">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M3 13.5a6.5 6.5 0 1 1 12 0"/><path d="M9 11.5 12.2 7"/><circle cx="9" cy="12" r="1.2"/></svg></span><span class="nav-label" data-i18n="nav.overview">Overview</span></span><span class="nav-badge" id="nb-runs">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="harnesses">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M7 2.5v2M11 2.5v2M7 13.5v2M11 13.5v2M2.5 7h2M2.5 11h2M13.5 7h2M13.5 11h2"/></svg></span><span class="nav-label" data-i18n="nav.harnesses">Harnesses</span></span><span class="nav-badge" id="nb-harnesses">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="projects">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M3 7.5 9 3l6 4.5"/><path d="M4.5 7.5V15h9V7.5"/><path d="M7 15v-4h4v4"/></svg></span><span class="nav-label" data-i18n="nav.projects">Projects</span></span><span class="nav-badge" id="nb-projects">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="topology">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="2"/><circle cx="3.5" cy="4.5" r="1.7"/><circle cx="14.5" cy="4.5" r="1.7"/><circle cx="3.5" cy="13.5" r="1.7"/><circle cx="14.5" cy="13.5" r="1.7"/><path d="M7.7 7.7 4.8 5.6M10.3 7.7l2.9-2.1M7.7 10.3l-2.9 2.1M10.3 10.3l2.9 2.1"/></svg></span><span class="nav-label" data-i18n="nav.topology">Topology</span></span><span class="nav-badge" id="nb-locks">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="ops">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M11.8 3.2a3.6 3.6 0 0 0-4.6 4.6L3 12a2.1 2.1 0 0 0 3 3l4.2-4.2a3.6 3.6 0 0 0 4.6-4.6l-2.3 2.3-2.1-.7-.7-2.1z"/></svg></span><span class="nav-label" data-i18n="nav.ops">Ops</span></span><span class="nav-badge" id="nb-role">OP</span>
+      </button>
+      <button class="nav-item" type="button" data-view="settings">
+        <span class="nav-left"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="2.3"/><path d="M9 2.4v1.5M9 14.1v1.5M2.4 9h1.5M14.1 9h1.5M4.3 4.3l1.1 1.1M12.6 12.6l1.1 1.1M13.7 4.3l-1.1 1.1M5.4 12.6l-1.1 1.1"/></svg></span><span class="nav-label" data-i18n="nav.settings">Settings</span></span><span class="nav-badge" id="nb-settings">AUTO</span>
+      </button>
+    </nav>
+    <div class="rail-foot">
+      <div class="rail-foot-text">
+        <div id="s-backend"><span class="dot"></span><span data-i18n="status.backendProbing">Backend probing</span></div>
+        <div id="s-deploy" style="margin-top:4px">DEPLOY: --</div>
+        <div id="s-ccp" style="margin-top:4px">CCP: --</div>
+      </div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="top-left">
+        <div class="top-search"><span class="top-search-ico">/</span><input id="global-q" data-i18n-placeholder="top.searchPlaceholder" placeholder="Search tasks / scope / agent / harness…"></div>
+        <select id="top-project"><option value="" data-i18n="common.allProjects">All projects</option></select>
+        <button class="pill live-pill" type="button" id="live-pill" title="Reconnect live stream" data-live-mode="connecting"><span class="live-signal" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use id="live-glyph" href="#ui-refresh"/></svg></span><span id="live-label">CONNECTING</span><span class="live-rev" id="live-rev" hidden>#--</span><span class="live-retry" id="live-retry" hidden>Retry</span></button>
+      </div>
+      <div class="top-right">
+        <span class="pill mono" id="s-clock">--</span>
+        <button class="btn sm" type="button" id="btn-notices" data-i18n-title="action.noticeTitle" title="Broadcast time-limited notice"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><path d="M3 10.5V7.5a1 1 0 0 1 1-1h2.5L13 3.5v11L6.5 11.5H4a1 1 0 0 1-1-1z"/><path d="M6.5 11.5 7.5 15"/></svg><span class="gn-btn-label" data-i18n="action.notice">Notice</span><span class="gn-badge" hidden>0</span></button>
+        <button class="btn sm" type="button" id="btn-config-openai-api"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-model"/></svg><span data-i18n="action.modelApi">Model API</span></button>
+        <button class="btn sm" type="button" id="btn-guide"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-guide"/></svg><span data-i18n="action.guide">Guide</span></button>
+        <button class="btn sm lang-toggle-btn" type="button" id="lang-toggle" title="Switch language" aria-label="Switch language"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-lang"/></svg><span class="lang-badge" id="lang-toggle-badge">中</span></button>
+        <button class="btn sm" type="button" id="btn-refresh"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-refresh"/></svg><span data-i18n="action.refresh">Refresh</span></button>
+        <button class="btn sm" type="button" id="btn-restart-gateway" title="One-click restart gateway" aria-label="Restart gateway"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-power-restart"/></svg><span class="gwr-btn-label" data-i18n="action.restartGateway">Restart</span></button>
+        <button class="btn sm" type="button" id="theme-toggle"><svg class="ui-icon theme-sun" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-sun"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-moon"/></svg><span id="theme-toggle-label">Light mode</span></button>
+        <button class="btn primary" type="button" id="open-claim"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-plus"/></svg><span data-i18n="action.newTask">New task</span></button>
+      </div>
+    </header>
+    <main class="content">
+      <!-- TASKS & WORKBENCH -->
+      <section class="view active" id="view-tasks">
+        <div class="pinbar" id="pin-bar"><span class="pinbar-lab" data-i18n="pin.label">Pinned Tasks</span><span class="dim mono" style="font-size:11px" data-i18n="pin.hint">Pin a task card here for one-click Harness switching</span></div>
+        <div class="workbench">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title" data-i18n="tasks.title">Task Queue</div>
+              <div class="card-meta" id="board-asof">--</div>
+            </div>
+            <div class="card-body">
+              <div id="conflict-box"></div>
+              <div class="client-filters task-client-filters" id="flt-harness" role="group" data-i18n-aria-label="table.client"></div>
+              <div class="filterbar">
+                <input id="flt-q" data-i18n-placeholder="tasks.filterPlaceholder" placeholder="Search title / scope / message / agent">
+                <select id="flt-project"><option value="" data-i18n="common.allProjects">All projects</option></select>
+                <select id="flt-status">
+                  <option value="" data-i18n="common.allStatuses">All statuses</option>
+                  <option value="live" data-i18n="filter.activeQueued">Active + queued</option>
+                  <option value="active" data-i18n="filter.active">Active</option>
+                  <option value="stale" data-i18n="filter.stale">Possibly offline</option>
+                  <option value="exclusive" data-i18n="filter.exclusive">Exclusive locks</option>
+                  <option value="handoff" data-i18n="filter.handoff">Ready for takeover</option>
+                  <option value="done" data-i18n="filter.done">Done</option>
+                </select>
+                <select id="flt-size" style="min-width:78px"><option value="12">12 / page</option><option value="20" selected>20 / page</option><option value="50">50 / page</option></select>
+                <button class="btn sm" type="button" data-act="copy-visible" data-i18n="common.copy">Copy</button>
+                <button class="btn sm" type="button" data-act="preview-visible" data-i18n="ctx.preview">Preview</button>
+              </div>
+              <div id="task-list" class="task-list"><div class="empty" data-i18n="tasks.connecting">Connecting to the task board…</div></div>
+              <div class="pager">
+                <span id="query-meta">SQLite WAL</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button class="btn sm" type="button" data-act="page-prev" data-i18n="page.previous">Previous</button>
+                  <span id="page-label">1 / 1</span>
+                  <button class="btn sm" type="button" data-act="page-next" data-i18n="page.next">Next</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="wb-sticky">
+            <div class="card" id="workbench-card">
+              <div class="card-head">
+                <div class="card-title" data-i18n="workbench.title">Workbench</div>
+                <div class="card-meta" id="wb-meta" data-i18n="workbench.noSelection">No task selected</div>
+              </div>
+              <div class="card-body" id="wb-body">
+                <div class="empty" data-i18n="workbench.emptyInstructions">Select a task on the left to switch Harnesses, dispatch asynchronous execution, or watch the live log stream.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- CLI CHATGPT WORKSPACE -->
+      <section class="view" id="view-chat">
+        <div id="chat-workspace-root" class="cgpt-workspace"></div>
+      </section>
+      <!-- OVERVIEW -->
+      <section class="view" id="view-overview">
+        <div class="kpi-grid">
+          <div class="kpi"><span class="kpi-lab" data-i18n="kpi.active">Active tasks</span><b class="kpi-val green-text" id="m-active">--</b><span class="kpi-sub" id="m-active-sub" data-i18n="kpi.activeSub">SQLite live index</span></div>
+          <div class="kpi"><span class="kpi-lab" data-i18n="kpi.clients">Online clients</span><b class="kpi-val" id="m-agents">--</b><span class="kpi-sub" data-i18n="kpi.clientsSub">Cross-Harness identity</span></div>
+          <div class="kpi"><span class="kpi-lab" data-i18n="kpi.exclusive">Exclusive locks</span><b class="kpi-val red-text" id="m-locks">--</b><span class="kpi-sub" data-i18n="kpi.exclusiveSub">Conflict serialization</span></div>
+          <div class="kpi"><span class="kpi-lab" data-i18n="kpi.conflicts">Overlap alerts</span><b class="kpi-val red-text" id="m-conflicts">--</b><span class="kpi-sub" data-i18n="kpi.conflictsSub">Same file / directory detection</span></div>
+        </div>
+        <div class="subnav" role="tablist" data-subnav="overview">
+          <button class="subtab active" type="button" data-subtab="active" data-i18n="sub.activeDetails">活跃任务详情</button>
+          <button class="subtab" type="button" data-subtab="handoff" data-i18n="sub.handoffRecent">待接管与最近完成</button>
+          <button class="subtab" type="button" data-subtab="events" data-i18n="sub.events">实时事件流</button>
+        </div>
+        <div class="subview active" data-subview="active">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="active.title">Active Task Details</div><div class="card-meta" id="active-count">--</div></div>
+            <div class="card-body"><div id="active-list" class="active-list"><div class="empty" data-i18n="active.empty">No active tasks.</div></div></div>
+          </div>
+        </div>
+        <div class="subview" data-subview="handoff">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="handoff.title">Takeover Ready</div><div class="card-meta">EXPIRED · ABANDONED · REVOKED</div></div>
+              <div class="card-body" id="handoff-list"><div class="empty" data-i18n="handoff.empty">No tasks are ready for takeover.</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="recent.title">Recently Completed</div><div class="card-meta" id="recent-meta">SQLITE ARCHIVE</div></div>
+              <div class="card-body paged-body" id="recent-list"><div class="empty">--</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="events">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="events.title">Event Stream</div><div class="card-meta" id="events-meta">--</div></div>
+            <div class="card-body paged-body" id="events-list"><div class="empty" data-i18n="events.waiting">Waiting for events…</div></div>
+          </div>
+        </div>
+      </section>
+      <!-- HARNESSES & RUNS -->
+      <section class="view" id="view-harnesses">
+        <div class="subnav" role="tablist" data-subnav="harnesses">
+          <button class="subtab active" type="button" data-subtab="matrix" data-i18n="sub.harnessMatrix">Harness 矩阵</button>
+          <button class="subtab" type="button" data-subtab="runs" data-i18n="sub.runsClients">执行记录与客户端目录</button>
+        </div>
+        <div class="subview active" data-subview="matrix">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title" data-i18n="harness.title">Harness Matrix</div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="card-meta" id="harness-probe-meta" style="margin-right:4px"></span>
+                <button class="btn sm primary" type="button" id="btn-add-harness"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-plus"/></svg><span data-i18n="harness.addManual">手动导入 CLI</span></button>
+                <button class="btn sm" type="button" id="btn-probe-harnesses" data-i18n="harness.probe">Probe local CLIs</button>
+              </div>
+            </div>
+            <div class="card-body" id="harness-catalog"><div class="empty" data-i18n="harness.probing">Probing local Harnesses…</div></div>
+          </div>
+        </div>
+        <div class="subview" data-subview="runs">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="runs.title">Execution Runs</div><div class="card-meta" id="runs-meta">--</div></div>
+              <div class="card-body" id="runs-list"><div class="empty" data-i18n="runs.empty">No execution runs yet.</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="directory.title">Client Directory</div><div class="card-meta" id="directory-meta">--</div></div>
+              <div class="card-body" id="directory-list"><div class="empty">--</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- TOPOLOGY & LOCKS -->
+      <section class="view" id="view-topology">
+        <div class="subnav" role="tablist" data-subnav="topology">
+          <button class="subtab active" type="button" data-subtab="mesh" data-i18n="sub.mesh">实时协作拓扑图</button>
+          <button class="subtab" type="button" data-subtab="locks" data-i18n="sub.locks">锁队列与写热度</button>
+          <button class="subtab" type="button" data-subtab="namespaces" data-i18n="sub.namespaces">项目命名空间</button>
+        </div>
+        <div class="subview active" data-subview="mesh">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="mesh.title">Collaboration Mesh</div><div class="card-meta" id="mesh-meta">--</div></div>
+            <div class="card-body"><div class="topo-wrap" id="topology"></div></div>
+          </div>
+        </div>
+        <div class="subview" data-subview="locks">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="queue.title">Lock Queue</div><div class="card-meta" id="queue-count">0 WAITING</div></div>
+              <div class="card-body" id="queue-list"><div class="empty" data-i18n="queue.empty">No waiting requests.</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="heat.title">Module Write Heat</div><div class="card-meta">WRITE FOOTPRINT</div></div>
+              <div class="card-body" id="heat-list"><div class="empty" data-i18n="heat.empty">No modules are currently occupied.</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="namespaces">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="projects.title">Project Namespaces</div><div class="card-meta" id="project-meta">--</div></div>
+            <div class="card-body" id="project-list"><div class="empty" data-i18n="projects.waiting">Waiting for project signals.</div></div>
+          </div>
+        </div>
+      </section>
+      <!-- PROJECTS, RULE INJECTION & SHARING -->
+      <section class="view" id="view-projects">
+        <div class="subnav" role="tablist" data-subnav="projects">
+          <button class="subtab active" type="button" data-subtab="registry" data-i18n="sub.registry">项目注册与规则注入</button>
+          <button class="subtab" type="button" data-subtab="skills" data-i18n="sub.skills">客户端 Skills 共享</button>
+          <button class="subtab" type="button" data-subtab="mcp" data-i18n="sub.mcp">MCP 错误知识库</button>
+        </div>
+        <div class="subview active" data-subview="registry">
+          <div class="hub-layout">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="hub.importTitle">Project Registry</div><div class="card-meta" id="hub-project-meta">--</div></div>
+              <div class="card-body">
+                <div class="form-grid">
+                  <div class="field full"><label for="hub-project-path" data-i18n="hub.path">Project folder</label><div class="input-action"><input id="hub-project-path" placeholder="/path/to/your-project"><button class="btn sm" type="button" id="hub-browse" data-i18n="hub.browse">Browse</button></div></div>
+                  <div class="field"><label for="hub-project-label" data-i18n="hub.label">Display label</label><input id="hub-project-label" placeholder="optional"></div>
+                  <div class="field" style="justify-content:flex-end"><button class="btn primary" type="button" id="hub-import" data-i18n="hub.import">Import project</button></div>
+                </div>
+                <div id="hub-projects" class="rows" style="margin-top:10px"><div class="empty" data-i18n="hub.noProjects">No projects registered.</div></div>
+                <div class="pager" id="hub-project-pager" style="margin-top:8px"></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="hub.injectTitle">Gateway Rule Injection</div><div class="card-meta" id="hub-selected-meta">--</div></div>
+              <div class="card-body">
+                <div class="dim" style="font-size:12px;margin-bottom:8px" data-i18n="hub.clients">Choose harness entry points to receive the managed gateway rules.</div>
+                <div id="hub-clients" class="hub-checks"></div>
+                <div class="actions" style="margin-top:12px"><button class="btn primary" type="button" id="hub-inject" data-i18n="hub.inject">Inject / update rules</button><button class="btn sm" type="button" id="hub-refresh" data-i18n="hub.refresh">Refresh hub</button></div>
+                <div class="notice" style="margin-top:12px;margin-bottom:0;background:var(--accent-soft);border-color:var(--line);color:var(--ink-2)">AGENTS.md · CLAUDE.md · DEVIN.md · .windsurfrules · .cursor/rules · client skills</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="skills">
+          <div class="card">
+            <div class="card-head sh-card-head">
+              <div class="card-title" data-i18n="hub.skillsTitle">Client Skills Sharing</div>
+              <div class="sh-head-right">
+                <button class="btn sm" type="button" id="sh-copy-ctx-url" data-i18n="hub.copyCtxUrl">Copy shared context URL</button>
+                <div class="card-meta" id="hub-skill-meta">--</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="sh-toolbar">
+                <div class="sh-search-wrap">
+                  <input id="hub-skill-q" data-i18n-placeholder="hub.skillSearch" placeholder="Search skill / client / path">
+                  <button class="sh-search-clear" type="button" id="sh-q-clear" title="Clear"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-close"/></svg></button>
+                </div>
+                <select id="hub-skill-shared">
+                  <option value="" selected data-i18n="hub.skillFilterAll">All skills</option>
+                  <option value="1" data-i18n="hub.skillFilterShared">Shared only</option>
+                  <option value="0" data-i18n="hub.skillFilterLocal">Local only</option>
+                </select>
+                <select id="hub-skill-origin">
+                  <option value="" selected data-i18n="hub.originAll">All origins</option>
+                  <option value="user" data-i18n="hub.originUser">User clients</option>
+                  <option value="project" data-i18n="hub.originProject">Project</option>
+                  <option value="custom" data-i18n="hub.originCustom">Imported dirs</option>
+                </select>
+                <div class="sh-toolbar-acts">
+                  <button class="btn sm primary" type="button" id="hub-import-skill-dir"><svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-folder"/></svg><span data-i18n="hub.importSkillDir">Import dir</span></button>
+                  <button class="btn sm" type="button" id="hub-scan-skills" data-i18n="hub.scan">Rescan</button>
+                </div>
+              </div>
+              <div id="sh-shared-strip" class="sh-shared-strip empty"></div>
+              <div class="hub-agent-hint" data-i18n="hub.skillAgentHint">Shared skills are invocable: when a task matches a skill, an agent should read the SKILL.md at its sourcePath and follow it directly.</div>
+              <div class="sh-workspace">
+                <aside class="sh-rail" id="sh-rail"></aside>
+                <div class="sh-main">
+                  <div class="sh-scope-bar" id="sh-scope-bar"></div>
+                  <div id="hub-discovery" class="hub-discovery dim">--</div>
+                  <div id="hub-skills" class="rows hub-scroll"><div class="empty" data-i18n="hub.noSkills">No local skills discovered.</div></div>
+                  <div class="pager" id="hub-skill-pager" style="margin-top:8px"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="mcp">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="hub.mcpTitle">MCP Error Knowledge</div><div class="card-meta" id="hub-mcp-meta">--</div></div>
+            <div class="card-body">
+              <div class="form-grid">
+                <div class="field"><label for="hub-mcp-harness">Harness</label><input id="hub-mcp-harness" placeholder="codex / claude-code / mimo-harness"></div>
+                <div class="field"><label for="hub-mcp-server" data-i18n="hub.server">MCP server</label><input id="hub-mcp-server" placeholder="server name"></div>
+                <div class="field full"><label for="hub-mcp-error" data-i18n="hub.error">Error summary</label><input id="hub-mcp-error" placeholder="timeout / handshake failed / tool missing"></div>
+                <div class="field full"><label for="hub-mcp-solution" data-i18n="hub.solution">Fix / workaround</label><input id="hub-mcp-solution" placeholder="optional fix"></div>
+                <div class="field full" style="flex-direction:row;align-items:center;justify-content:space-between"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="hub-mcp-shared" checked> <span data-i18n="hub.shared">Shared</span></label><button class="btn primary" type="button" id="hub-report-mcp" data-i18n="hub.report">Report MCP error</button></div>
+              </div>
+              <div id="hub-mcp-errors" class="rows hub-scroll" style="margin-top:8px"><div class="empty" data-i18n="hub.noErrors">No MCP errors reported.</div></div>
+              <div class="pager" id="hub-mcp-pager" style="margin-top:8px"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- OPS & ADAPTERS -->
+      <section class="view" id="view-ops">
+        <div class="subnav" role="tablist" data-subnav="ops">
+          <button class="subtab active" type="button" data-subtab="deploy" data-i18n="sub.deployStorage">流水线与存储</button>
+          <button class="subtab" type="button" data-subtab="adapters" data-i18n="sub.adapters">主站适配器</button>
+          <button class="subtab" type="button" data-subtab="oplog" data-i18n="sub.oplog">实时操作日志</button>
+          <button class="subtab" type="button" data-subtab="usage" data-i18n="sub.usage">进化日志</button>
+        </div>
+        <div class="subview active" data-subview="deploy">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="deploy.title">Deploy Pipeline</div><div class="card-meta" id="deploy-meta">--</div></div>
+              <div class="card-body" id="deploy-panel"><div class="empty" data-i18n="deploy.reading">Reading deploy queue…</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="storage.title">SQLite WAL &amp; Permissions</div><div class="card-meta" id="storage-meta">--</div></div>
+              <div class="card-body">
+                <div id="storage-panel" class="rows"><div class="empty" data-i18n="storage.reading">Reading storage state…</div></div>
+                <div class="perm-matrix" id="perm-matrix">
+                  <div class="perm"><b>VIEWER</b><span data-i18n="perm.viewer">Read / search / copy context</span></div>
+                  <div class="perm"><b>OPERATOR</b><span data-i18n="perm.operator">Claim / lock / Harness dispatch</span></div>
+                  <div class="perm"><b>ADMIN</b><span data-i18n="perm.admin">Main-site skills / audit / engine</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="adapters">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="skills.title">Shared Skills</div><div class="card-meta">SPRING ADAPTER · OPTIONAL</div></div>
+              <div class="card-body" id="skills-panel"><div class="empty" data-i18n="skills.reading">Reading shared skill state…</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title" data-i18n="engine.title">Engine Runs</div><div class="card-meta">SPRING ADAPTER · OPTIONAL</div></div>
+              <div class="card-body" id="engine-panel"><div class="empty" data-i18n="engine.reading">Reading engine runs…</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="subview" data-subview="oplog">
+          <div class="card">
+            <div class="card-head"><div class="card-title" data-i18n="oplog.title">Operation Log</div><div class="card-meta">LIVE SESSION</div></div>
+            <div class="card-body"><div class="oplog" id="oplog" aria-live="polite"></div></div>
+          </div>
+        </div>
+        <div class="subview" data-subview="usage">
+          <div class="card"><div class="card-head"><div class="card-title" data-i18n="usage.title">Self-Evolution Usage Telemetry</div><div class="card-meta" id="usage-meta">ASYNC WAL · EVOLUTION</div></div><div class="card-body"><div id="usage-telemetry-root"></div></div></div>
+        </div>
+      </section>
+      <section class="view" id="view-settings"><div id="gw-settings-root"></div></section>
+      <section class="view" id="view-collaboration"><div id="mas-root"></div></section>
+    </main>
+  </div>
+</div>
+<!-- Slide-Over Claim Drawer -->
+<div class="drawer-backdrop" id="claim-drawer">
+  <div class="drawer" role="dialog" data-i18n-aria-label="claim.aria" aria-label="Claim a task">
+    <div class="card-head">
+      <div class="card-title" data-i18n="claim.title">Claim Console</div>
+      <button class="btn sm" type="button" id="close-claim" data-i18n="common.close">Close</button>
+    </div>
+    <div class="drawer-body">
+      <form id="claim-form" class="form-grid">
+        <div class="field"><label for="f-agent" data-i18n="claim.agent">Execution identity</label><input id="f-agent" autocomplete="off" data-i18n-placeholder="claim.agentPlaceholder" placeholder="devin-main / codex-xxx / operator"></div>
+        <div class="field"><label for="f-project" data-i18n="claim.project">Project namespace</label><input id="f-project" autocomplete="off" placeholder="default"></div>
+        <div class="field full"><label for="f-title" data-i18n="claim.taskTitle">Task title</label><input id="f-title" autocomplete="off" data-i18n-placeholder="claim.titlePlaceholder" placeholder="One sentence: what are you changing?"></div>
+        <div class="field full"><label for="f-scope" data-i18n="claim.scopeLabel">Scope / files or directories (comma, semicolon, or newline separated)</label><textarea id="f-scope" placeholder="tools/agent_board/page.py&#10;tools/agent_board/store.py"></textarea></div>
+        <div class="field"><label for="f-mode" data-i18n="claim.occupancy">Occupancy mode</label><select id="f-mode"><option value="advisory" data-i18n="claim.advisory">Advisory claim</option><option value="exclusive" data-i18n="claim.exclusive">Exclusive lock</option></select></div>
+        <div class="field"><label for="f-intent" data-i18n="claim.intent">Intent</label><select id="f-intent"><option value="edit" data-i18n="claim.write">Write code</option><option value="read" data-i18n="claim.read">Read-only review</option></select></div>
+        <div class="field"><label for="f-priority" data-i18n="claim.priority">Priority P1–P9</label><input id="f-priority" type="number" min="1" max="9" value="5"></div>
+        <div class="field"><label for="f-ttl" data-i18n="claim.ttl">Lease minutes</label><input id="f-ttl" type="number" min="5" max="480" value="60"></div>
+        <div class="field"><label for="f-wait" data-i18n="claim.wait">On conflict</label><select id="f-wait"><option value="0" data-i18n="claim.waitNo">Fail fast</option><option value="1" data-i18n="claim.waitYes">Join lock queue</option></select></div>
+        <div class="field full" style="flex-direction:row;gap:8px;margin-top:6px">
+          <button class="btn primary" type="submit" id="claim-submit" data-i18n="claim.submit">Register task</button>
+          <button class="btn" type="button" id="fill-self" data-i18n="claim.fillSelf">Use local identity</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<!-- Lightweight Modal & Toast -->
+<div class="modal-backdrop" id="modal-root"></div>
+<div class="toast-root" id="toast-root"></div>
+<script>
+(function(){
+'use strict';
+var KEY = __KEY_JS__;
+var uiModalNavStack = [];
+function uiModalZh(){ return document.documentElement.lang.toLowerCase().indexOf('zh') === 0; }
+function uiModalClear(){ uiModalNavStack = []; }
+function uiModalCanBack(){ return uiModalNavStack.length > 0; }
+function uiModalPush(label, restore){
+  if (typeof restore !== 'function') return;
+  uiModalNavStack.push({label:String(label||''), restore:restore});
+}
+function uiModalBack(){
+  var entry = uiModalNavStack.pop();
+  if (!entry) return false;
+  try { entry.restore(); return true; } catch (err) { console.warn('modal back failed', err); return false; }
+}
+function uiModalBackHtml(){
+  if (!uiModalCanBack()) return '';
+  var entry = uiModalNavStack[uiModalNavStack.length - 1] || {};
+  var label = entry.label ? (uiModalZh() ? '：' + entry.label : ': ' + entry.label) : '';
+  return '<button type="button" class="btn sm nav-back" data-ui-modal-back>' + gatewayIcon('back') + esc((uiModalZh() ? '返回' : 'Back') + label) + '</button>';
+}
+/*__CLI_SETUP_JS__*/
+var cliSetupAvailable = typeof cliBind === 'function';
+var FALLBACK_MS = 10000;
+var OPTIONAL_MS = 15000;
+var RECENT_PAGE_SIZE = 10;
+var EVENTS_PAGE_SIZE = 15;
+var coreRefreshTimer = 0;
+var sseClient = null, sseRetryTimer = 0, sseRetryDelay = 1600;
+var LANG_KEY = 'allharness.cockpit.lang', _LG_PFX = 'flow' + 'ops.cockpit.', _LG_LANG = 'flow' + 'ops.lang'; function lsGet(k){ try{ return localStorage.getItem('allharness.cockpit.' + k) || localStorage.getItem(_LG_PFX + k) || ''; }catch(e){ return ''; } } function lsSet(k, v){ try{ localStorage.setItem('allharness.cockpit.' + k, v); }catch(e){} }
+var I18N = {
+  en:{
+    'app.title':'AllHarness · Universal Multi-Agent Control Plane',
+    'nav.collapse':'Collapse navigation','nav.expand':'Expand navigation','nav.aria':'Primary navigation','nav.tasks':'Task Control','nav.chat':'AI Chat Handoff','nav.overview':'Overview','nav.harnesses':'Harnesses','nav.topology':'Topology','nav.ops':'Ops','nav.settings':'Settings','nav.collaboration':'Multi-Agent Collaboration',
+    'status.backendProbing':'Backend probing','status.backendOnline':'Host backend online','status.backendOffline':'Backend maintenance / offline',
+    'common.allProjects':'All projects','common.allHarnesses':'All clients','common.allStatuses':'All statuses','common.copy':'Copy','common.close':'Close','common.cancel':'Cancel','common.confirm':'Confirm','common.send':'Send','common.loading':'Loading…',
+    'top.searchPlaceholder':'Search tasks / scope / agent / harness…','action.notice':'Notice','action.noticeTitle':'Broadcast time-limited notice','action.modelApi':'Model API','action.guide':'Guide','action.refresh':'Refresh','action.restartGateway':'Restart','action.newTask':'New task','theme.toLight':'Light mode','theme.toDark':'Dark mode',
+    'pin.label':'Pinned Tasks','pin.hint':'Pin a task card here for one-click Harness switching','pin.emptyHint':'Pin a task here to switch tasks and Harnesses quickly','pin.unpinTitle':'Unpin','action.pin':'Pin','action.unpin':'Unpin','action.assign':'Assign','action.renew':'Renew','action.done':'Done','action.takeover':'Take over','action.forceTakeover':'Force takeover',
+    'tasks.title':'Task Queue','tasks.connecting':'Connecting to the task board…','tasks.empty':'No matching tasks. Clear filters or create a new task.','tasks.loadFailed':'Task board unreachable ({err}). Check the gateway, then refresh.','tasks.filterPlaceholder':'Search title / scope / message / agent','tasks.copyContext':'Task #{id} context','tasks.visibleContext':'Visible page context',
+    'filter.activeQueued':'Active + queued','filter.active':'Active','filter.stale':'Possibly offline','filter.exclusive':'Exclusive locks','filter.handoff':'Ready for takeover','filter.done':'Done',
+    'page.previous':'Previous','page.next':'Next','page.summary':'{page} / {pages} · {total} total','page.clientFilter':'Client Filter','page.perPage':'page',
+    'workbench.title':'Workbench','workbench.owner':'Owner','workbench.noSelection':'No task selected','workbench.emptyInstructions':'Select a task on the left to switch Harnesses, dispatch asynchronous execution, or watch the live log stream.','workbench.scopeUndeclared':'(scope not declared)',
+    'workbench.harnessSwitcher':'Harness Switcher','workbench.executionMode':'Execution mode','workbench.modelOverride':'Model override (optional)','workbench.modelPlaceholder':'Leave empty for the default model','workbench.worktree':'Working directory / Worktree','workbench.instructions':'Handoff / execution instructions','workbench.instructionPlaceholder':'Example: prioritize unit tests and verification','workbench.dispatch':'Switch and dispatch','workbench.copyContext':'Copy handoff context','workbench.cancelRun':'Terminate run #{id}','workbench.liveConsole':'Live Run Console','workbench.follow':'Follow','workbench.waitingOutput':'Waiting for output…','workbench.noRun':'No Harness run has been started.','workbench.collaboration':'Collaboration Thread','workbench.noMessages':'No collaboration messages yet','workbench.messagePlaceholder':'Send a collaboration or handoff note…','workbench.saveModel':'Set access model','workbench.modelSaved':'Harness access model saved','workbench.modelSaveFailed':'Model save failed',
+    'mode.handoff':'Handoff','mode.dryRun':'Dry-run','mode.exec':'Exec','status.lock':'LOCK','status.read':'READ','status.stale':'STALE','status.runLive':'RUN LIVE','status.remaining':'{min}m left','status.leaseTitle':'Remaining lease {min}m','card.started':'Started {time}','card.ended':'Ended {time}','card.elapsed':'Elapsed {dur}','card.duration':'Took {dur}','card.remaining':'{dur} left','card.files':'{n} files','card.fileOne':'1 file','card.msgs':'{n} msg','card.status.active':'Active','card.status.done':'Done','card.status.waiting':'Waiting','card.status.expired':'Expired','card.status.abandoned':'Abandoned','card.status.revoked':'Revoked',
+    'kpi.active':'Active tasks','kpi.clients':'Online clients','kpi.exclusive':'Exclusive locks','kpi.conflicts':'Overlap alerts','kpi.activeSub':'SQLite live index','kpi.clientsSub':'Cross-Harness identity','kpi.exclusiveSub':'Conflict serialization','kpi.conflictsSub':'Same file / directory detection',
+    'active.title':'Active Task Details','active.empty':'No active tasks.','active.client':'Client','active.noDetail':'No note, acceptance criterion, or handoff message yet.','active.acceptance':'Acceptance','active.lastMsg':'Latest message','active.open':'Open in task workbench','active.unknownClient':'unregistered client','active.count':'{count} LIVE',
+    'handoff.title':'Takeover Ready','handoff.empty':'No tasks are ready for takeover.','recent.title':'Recently Completed','recent.empty':'No completed task history yet.','events.title':'Event Stream','events.waiting':'Waiting for events…','events.empty':'No event records yet.',
+    'harness.title':'Harness Matrix','harness.probe':'Probe local CLIs','harness.probing':'Probing local Harnesses…','harness.probingBtn':'Probing…','harness.probeFail':'Local Harness probe failed','harness.cachedAt':'Cached · {time}','harness.empty':'No Harness registration data.','harness.probeDone':'Local Harness probe completed','harness.cliReady':'CLI READY','harness.notFound':'NOT FOUND','harness.ideHandoff':'IDE / HANDOFF','harness.modelNone':'not detected','harness.sourceManual':'manual','harness.sourceConfig':'client config','harness.sourceSession':'real session','harness.sourceState':'client state','harness.sourceEnv':'environment','harness.sourceFallback':'static fallback',
+    'runs.title':'Execution Runs','runs.empty':'No execution runs yet.','directory.title':'Client Directory','directory.empty':'No clients have checked in yet.',
+    'mesh.title':'Collaboration Mesh','mesh.aria':'Client collaboration topology','mesh.controlHub':'CONTROL HUB','mesh.fit':'Fit','mesh.relayout':'Auto','mesh.modeSmart':'Smart','mesh.modeActive':'Active','mesh.modeAll':'All','mesh.legendActive':'Active','mesh.legendLock':'Lock','mesh.legendProj':'Project','mesh.legendIdle':'Standby','mesh.legendClient':'Client','mesh.standbyPill':'Standby Topology · No active locks','mesh.activePill':'Live Mesh · {active} active · {locks} locked','mesh.standby':'STANDBY','queue.title':'Lock Queue','queue.empty':'No waiting requests. The first queued task takes over as soon as a lock is released.','queue.waiting':'WAITING','queue.waitingFor':'waiting for {blockers}',
+    'projects.title':'Project Namespaces','projects.waiting':'Waiting for project signals.','projects.empty':'No projects are currently occupied.','projects.noAgents':'no agents','projects.external':'EXTERNAL','heat.title':'Module Write Heat','heat.empty':'No modules are currently occupied.',
+    'deploy.title':'Deploy Pipeline','deploy.reading':'Reading deploy queue…','deploy.unavailable':'Deploy queue is unreachable.','deploy.offline':'DEPLOY: OFFLINE','deploy.idle':'QUEUE IDLE','deploy.noRound':'No deploy round is running','deploy.workerLive':'WORKER LIVE','deploy.workerDown':'WORKER DOWN',
+    'storage.title':'SQLite WAL & Permissions','storage.reading':'Reading storage state…','storage.unavailable':'This gateway has not enabled the SQLite stats endpoint.','storage.total':'total {total} · active {active}','storage.runsTotal':'total {total} · running {active}',
+    'perm.viewer':'Read / search / copy context','perm.operator':'Claim / lock / Harness dispatch','perm.admin':'Optional Spring adapters (skills / audit / engine)',
+    'skills.title':'Shared Skills','skills.reading':'Reading shared skill state…','skills.loginRequired':'Optional Spring adapter offline — the gateway works standalone without it.','skills.noShared':'No shared skills yet','skills.enabled':'ENABLED','skills.disabled':'DISABLED',
+    'engine.title':'Engine Runs','engine.reading':'Reading engine runs…','engine.loginRequired':'Optional Spring adapter offline — engine traces are not part of the standalone gateway.','engine.empty':'No trace records yet.',
+    'card.expand':'Expand card','card.collapse':'Close expanded view',
+    'oplog.title':'Operation Log',
+    'claim.title':'Claim Console','claim.aria':'Claim a task','claim.agent':'Execution identity','claim.agentPlaceholder':'devin-main / codex-xxx / operator','claim.project':'Project namespace','claim.taskTitle':'Task title','claim.titlePlaceholder':'One sentence: what are you changing?','claim.scopeLabel':'Scope / files or directories (comma, semicolon, or newline separated)','claim.occupancy':'Occupancy mode','claim.advisory':'Advisory claim','claim.exclusive':'Exclusive lock','claim.intent':'Intent','claim.write':'Write code','claim.read':'Read-only review','claim.priority':'Priority P1–P9','claim.ttl':'Lease minutes','claim.submit':'Register task','claim.fillSelf':'Use local identity','claim.wait':'On conflict','claim.waitNo':'Fail fast','claim.waitYes':'Join lock queue',
+    'claim.viewerReadonly':'Viewer role is read-only: cannot create tasks','claim.titleRequired':'Task title is required','claim.scopeRequired':'Declare at least one file or directory scope','claim.registeredLock':'Exclusive lock #{id} registered','claim.registeredTask':'Task #{id} registered',
+    'modal.close':'Close','modal.cancel':'Cancel','modal.confirm':'Confirm','assign.title':'Assign task #{id}','assign.target':'Target client / Agent','assign.note':'Handoff note','assign.noteDefault':'Use the scope and message context to take over','assign.required':'Target client cannot be empty','assign.done':'Assigned #{id} → {target}','assign.failed':'Assignment failed',
+    'take.title':'Confirm takeover of task #{id}','take.confirm':'This task may still have an online client. Confirm forced takeover as offline?','take.normal':'Scope, acceptance criteria, and collaboration messages will be carried into the new task.','take.ownerStatus':'Original owner {agent} · status {status}','take.note':'Takeover note','take.notePlaceholder':'Why are you taking over, where will you continue, and what will you finish?','take.noteHint':'Leave blank to inherit the original task note.','take.ttl':'New lease minutes','take.priority':'New priority','take.inherit':'inherit original','take.wait':'Join the lock queue if the scope is occupied','take.done':'Task #{id} taken over','take.failed':'Takeover failed',
+    'copy.content':'content','copy.copied':'{label} copied to clipboard','copy.unavailable':'Clipboard is unavailable','copy.handoffPackage':'task handoff package',
+    'ctx.preview':'Preview','ctx.searchPh':'Search within context…','ctx.matches':'{n} matches','ctx.taskTitle':'Task #{id} context','ctx.visibleTitle':'Visible tasks context',
+    'action.readonly':'Viewer role is read-only: cannot run {act}','action.completed':'{act} #{id} completed','action.failed':'{act} #{id} failed: {reason}',
+    'run.cancelSent':'Stop signal sent to Run #{id}','run.cancelFailed':'Cancellation failed','dispatch.done':'Dispatched {harness} [{mode}]','say.sent':'Message sent','say.failed':'Send failed',
+    'conflict.title':'Overlap alerts:','conflict.newAlert':'New scope overlap ×{n} — open Task Control','table.client':'CLIENT','table.task':'TASK','table.status':'STATUS',
+    'nav.projects':'Projects',
+    'hub.importTitle':'Project Registry','hub.path':'Project folder','hub.label':'Display label','hub.import':'Import project','hub.noProjects':'No projects registered.','hub.injectTitle':'Gateway Rule Injection','hub.clients':'Choose harness entry points to receive the managed gateway rules.','hub.inject':'Inject / update rules','hub.refresh':'Refresh hub','hub.skillsTitle':'Client Skills Sharing','hub.skillSearch':'Search skill / client / path','hub.skillFilterShared':'Shared only','hub.skillFilterAll':'All skills','hub.skillFilterLocal':'Local only','hub.originAll':'All origins','hub.originUser':'User clients','hub.originProject':'Project','hub.originCustom':'Imported dirs','hub.importSkillDir':'Import dir','hub.copyCtxUrl':'Copy shared context URL','hub.scan':'Rescan','hub.noSkills':'No local skills discovered.','hub.noSharedSkills':'No shared skills yet (switch filter to All skills to share).','hub.mcpTitle':'MCP Error Knowledge','hub.server':'MCP server','hub.error':'Error summary','hub.solution':'Fix / workaround','hub.shared':'Shared','hub.report':'Report MCP error','hub.noErrors':'No MCP errors reported.','hub.shareToggle':'Share across projects / clients','hub.skillAgentHint':'Shared skills are invocable, not just references: when a task matches a skill, agents should read the SKILL.md at its sourcePath and follow it directly.','hub.injected':'injected','hub.notInjected':'not injected','hub.selectProject':'Select a project first','hub.pathRequired':'Enter a project folder first','hub.errorRequired':'Enter the MCP error summary','hub.imported':'Project imported: {project}','hub.injectDone':'Gateway rules injected into {project} ({files} files)','hub.reportDone':'MCP error reported','hub.browse':'Browse','hub.pickTitle':'Choose project folder','hub.useFolder':'Use this folder','hub.up':'Up','hub.emptyDirs':'No subfolders here','hub.detected':'detected','hub.notDetected':'not detected','hub.discoverySummary':'{detected}/{total} mainstream clients detected · {roots} skill folders · {extra} extra owners',
+    'sub.activeDetails':'Active task details','sub.handoffRecent':'Takeover and recent completions','sub.events':'Live event stream','sub.harnessMatrix':'Harness matrix','sub.runsClients':'Runs and client directory','harness.addManual':'Import CLI manually','sub.mesh':'Live collaboration topology','sub.locks':'Lock queue and write heat','sub.namespaces':'Project namespaces','sub.registry':'Project registry and rule injection','sub.skills':'Client skills sharing','sub.mcp':'MCP error knowledge','sub.deployStorage':'Pipeline and storage','sub.adapters':'Main-site adapters','sub.oplog':'Live operation log',
+    'live.sse':'Live sync','live.poll':'Polling','live.reconnect':'Reconnecting','live.connecting':'Connecting','live.disconnected':'Offline','live.revision':'Board revision #{rev}','live.retry':'Retry','live.retryTitle':'Reconnect the live board stream and refresh now'
+  },
+  zh:{
+    'app.title':'AllHarness · 全量 AI 编程 Harness 统一控制面',
+    'nav.collapse':'折叠导航','nav.expand':'展开导航','nav.aria':'主导航','nav.tasks':'任务调度台','nav.chat':'AI 对话交接','nav.overview':'全局总览','nav.harnesses':'Harness 中心','nav.topology':'拓扑与锁队列','nav.ops':'运维与适配器',
+    'status.backendProbing':'后端探测中','status.backendOnline':'宿主后端在线','status.backendOffline':'后端维护/离线',
+    'common.allProjects':'全部项目','common.allHarnesses':'全部客户端','common.allStatuses':'全部状态','common.copy':'复制','common.close':'关闭','common.cancel':'取消','common.confirm':'确认','common.send':'发送','common.loading':'加载中…',
+    'top.searchPlaceholder':'全局检索任务 / scope / agent / harness…','action.notice':'公告','action.noticeTitle':'发布限时公告','action.modelApi':'模型 API','action.guide':'新手引导','action.refresh':'刷新','action.restartGateway':'重启网关','action.newTask':'新建任务','theme.toLight':'切换白天','theme.toDark':'切换黑夜',
+    'pin.label':'已固定任务','pin.hint':'点击任务卡右侧「Pin」固定到此处，一键切换 Harness','pin.emptyHint':'点击任务「Pin」固定到此处，一键秒切任务与 Harness','pin.unpinTitle':'取消固定','action.pin':'Pin','action.unpin':'Unpin','action.assign':'指派','action.renew':'续租','action.done':'收工','action.takeover':'接管','action.forceTakeover':'强制接管',
+    'tasks.title':'任务队列','tasks.connecting':'正在连接任务板…','tasks.empty':'没有匹配任务。尝试清空筛选条件或新建任务。','tasks.loadFailed':'任务板暂不可达（{err}）。请确认网关在跑，然后刷新。','tasks.filterPlaceholder':'检索标题 / scope / 留言 / agent','tasks.copyContext':'任务 #{id} 上下文','tasks.visibleContext':'当前页上下文',
+    'filter.activeQueued':'活跃 + 排队','filter.active':'进行中','filter.stale':'可能掉线','filter.exclusive':'独占锁','filter.handoff':'可接管','filter.done':'已收工',
+    'page.previous':'上一页','page.next':'下一页','page.summary':'{page} / {pages} · 共 {total} 项','page.clientFilter':'本地回退筛选','page.perPage':'页',
+    'workbench.title':'任务与 Harness 调度台','workbench.owner':'负责人','workbench.noSelection':'未选中任务','workbench.emptyInstructions':'从左侧选择一个任务，即可在此切换 Harness（Codex / Devin / Claude / OpenCode / Antigravity 等）、下发异步执行或查看实时日志流。','workbench.scopeUndeclared':'(未声明 scope)',
+    'workbench.harnessSwitcher':'切换执行客户端与异步调度','workbench.executionMode':'执行模式','workbench.modelOverride':'模型覆盖（可选）','workbench.modelPlaceholder':'留空使用默认模型','workbench.worktree':'工作目录 / Worktree','workbench.instructions':'交接 / 执行附加指令','workbench.instructionPlaceholder':'例如：请优先补齐单测并运行验证','workbench.dispatch':'切换并下发执行','workbench.copyContext':'复制交接上下文','workbench.cancelRun':'终止运行 #{id}','workbench.liveConsole':'运行输出流','workbench.follow':'跟随','workbench.waitingOutput':'等待输出…','workbench.noRun':'尚未发起 Harness 运行。','workbench.collaboration':'协作留言','workbench.noMessages':'暂无协作留言','workbench.messagePlaceholder':'发送协作留言或交接说明…','workbench.saveModel':'设为接入模型','workbench.modelSaved':'Harness 接入模型已保存','workbench.modelSaveFailed':'模型保存失败',
+    'mode.handoff':'交接','mode.dryRun':'演练','mode.exec':'异步执行','status.lock':'独占','status.read':'只读','status.stale':'掉线','status.runLive':'运行中','status.remaining':'剩 {min}′','status.leaseTitle':'剩余租约 {min}m','card.started':'开始 {time}','card.ended':'结束 {time}','card.elapsed':'已执行 {dur}','card.duration':'耗时 {dur}','card.remaining':'剩 {dur}','card.files':'{n} 个文件','card.fileOne':'1 个文件','card.msgs':'{n} 条留言','card.status.active':'进行中','card.status.done':'已收工','card.status.waiting':'排队中','card.status.expired':'已过期','card.status.abandoned':'已放弃','card.status.revoked':'已撤销',
+    'kpi.active':'执行中任务','kpi.clients':'在线客户端','kpi.exclusive':'独占锁','kpi.conflicts':'重叠告警','kpi.activeSub':'SQLite 实时索引','kpi.clientsSub':'跨 Harness 识别','kpi.exclusiveSub':'防冲突串行保护','kpi.conflictsSub':'同文件/目录检测',
+    'active.title':'执行中任务详情','active.empty':'当前没有执行中任务。','active.client':'客户端','active.noDetail':'暂无备注、验收标准或交接留言。','active.acceptance':'验收','active.lastMsg':'最新留言','active.open':'打开任务调度台','active.unknownClient':'未注册客户端','active.count':'{count} 个进行中',
+    'handoff.title':'可接管任务','handoff.empty':'暂无可接管任务。','recent.title':'最近收工','recent.empty':'还没有历史任务。','events.title':'实时事件审计','events.waiting':'等待事件流…','events.empty':'暂无事件记录。',
+    'harness.title':'多客户端执行器矩阵','harness.probe':'重新探测本机 CLI','harness.probing':'正在探测本机 Harness…','harness.probingBtn':'正在扫描…','harness.probeFail':'本机 Harness 探测失败','harness.cachedAt':'已缓存 · {time}','harness.empty':'暂无 Harness 注册信息。','harness.probeDone':'本机 Harness 探测完成','harness.cliReady':'CLI READY','harness.notFound':'NOT FOUND','harness.ideHandoff':'IDE / HANDOFF','harness.modelNone':'未探测到','harness.sourceManual':'手动接入','harness.sourceConfig':'客户端配置','harness.sourceSession':'真实会话','harness.sourceState':'客户端状态','harness.sourceEnv':'环境变量','harness.sourceFallback':'静态回退',
+    'runs.title':'异步运行记录','runs.empty':'暂无异步运行记录。','directory.title':'客户端名册','directory.empty':'还没有客户端报到。',
+    'mesh.title':'客户端协作拓扑','mesh.aria':'客户端协作拓扑','mesh.controlHub':'CONTROL HUB','mesh.fit':'适配','mesh.relayout':'重排','mesh.modeSmart':'智能','mesh.modeActive':'仅活跃','mesh.modeAll':'全部','mesh.legendActive':'活跃','mesh.legendLock':'独占锁','mesh.legendProj':'项目','mesh.legendIdle':'待命','mesh.legendClient':'客户端','mesh.standbyPill':'待命拓扑 · 暂无活跃锁任务','mesh.activePill':'实时协作 · {active} 活跃 · {locks} 独占锁','mesh.standby':'待命接入','queue.title':'独占锁排队','queue.empty':'没有排队请求。独占锁释放后会在第一时间交接给队首。','queue.waiting':'等待中','queue.waitingFor':'等待 {blockers}',
+    'projects.title':'多项目命名空间','projects.waiting':'等待项目信号。','projects.empty':'当前没有项目被占用。','projects.noAgents':'无客户端','projects.external':'外部','heat.title':'模块写入热度','heat.empty':'当前没有模块被占用。',
+    'deploy.title':'发布流水线','deploy.reading':'读取发布队列…','deploy.unavailable':'发布队列不可达。','deploy.offline':'DEPLOY: OFFLINE','deploy.idle':'QUEUE IDLE','deploy.noRound':'没有正在运行的发布轮次','deploy.workerLive':'WORKER LIVE','deploy.workerDown':'WORKER DOWN',
+    'storage.title':'SQLite WAL 与权限矩阵','storage.reading':'读取存储状态…','storage.unavailable':'当前网关尚未启用 SQLite 统计端点。','storage.total':'总计 {total} · 活跃 {active}','storage.runsTotal':'总计 {total} · 运行中 {active}',
+    'perm.viewer':'只读 / 检索 / 复制上下文','perm.operator':'认领 / 锁 / Harness 调度','perm.admin':'可选 Spring 适配器（skills / 审计 / engine）',
+    'skills.title':'多专家共享技能','skills.reading':'读取 CCP 共享状态…','skills.loginRequired':'可选 Spring 适配器未连接——网关独立运行，不依赖主站。','skills.noShared':'暂无共享技能','skills.enabled':'ENABLED','skills.disabled':'DISABLED',
+    'engine.title':'智能体链路','engine.reading':'读取引擎运行…','engine.loginRequired':'可选 Spring 适配器未连接——引擎链路不属于独立网关本体。','engine.empty':'暂无链路记录。',
+    'card.expand':'放大卡片','card.collapse':'关闭放大视图',
+    'oplog.title':'操作审计日志',
+    'claim.title':'新建任务认领','claim.aria':'新建任务认领','claim.agent':'执行身份','claim.agentPlaceholder':'devin-main / codex-xxx / operator','claim.project':'项目命名空间','claim.taskTitle':'任务标题','claim.titlePlaceholder':'一句话说明要改什么','claim.scopeLabel':'SCOPE / 文件或目录（逗号、分号或换行分隔）','claim.occupancy':'占用模式','claim.advisory':'建议性认领','claim.exclusive':'独占锁','claim.intent':'意图','claim.write':'写代码','claim.read':'只读评审','claim.priority':'优先级 P1–P9','claim.ttl':'租约分钟','claim.submit':'登记任务','claim.fillSelf':'使用本机身份','claim.wait':'撞锁时','claim.waitNo':'直接失败','claim.waitYes':'进锁队列排队',
+    'claim.viewerReadonly':'viewer 角色只读：不能创建任务','claim.titleRequired':'任务标题必填','claim.scopeRequired':'请至少声明一个文件或目录 scope','claim.registeredLock':'独占锁 #{id} 已登记','claim.registeredTask':'任务 #{id} 已登记',
+    'modal.close':'关闭','modal.cancel':'取消','modal.confirm':'确认','assign.title':'指派任务 #{id}','assign.target':'目标客户端 / Agent','assign.note':'接手说明','assign.noteDefault':'请按 scope 与留言上下文接手','assign.required':'目标客户端不能为空','assign.done':'已指派 #{id} → {target}','assign.failed':'指派失败',
+    'take.title':'确认接管任务 #{id}','take.confirm':'该任务可能仍有客户端在线，确认按掉线状态强制接管？','take.normal':'接管后会携带原 scope、验收标准与协作留言，不需要从零补上下文。','take.ownerStatus':'原负责人 {agent} · 状态 {status}','take.note':'接管说明','take.notePlaceholder':'说明为什么接管、从哪里继续、接下来准备完成什么…','take.noteHint':'留空则沿用原任务备注；建议写清接管原因与下一步。','take.ttl':'新租约分钟','take.priority':'新优先级','take.inherit':'沿用原值','take.wait':'scope 被占用时进入锁队列等待','take.done':'已接管任务 #{id}','take.failed':'接管失败',
+    'copy.content':'内容','copy.copied':'{label}已复制到剪贴板','copy.unavailable':'剪贴板不可用','copy.handoffPackage':'任务交接包',
+    'ctx.preview':'预览','ctx.searchPh':'在上下文内检索…','ctx.matches':'{n} 处命中','ctx.taskTitle':'任务 #{id} 上下文','ctx.visibleTitle':'当前页任务上下文',
+    'action.readonly':'viewer 角色只读：不能执行 {act}','action.completed':'{act} #{id} 完成','action.failed':'{act} #{id} 失败：{reason}',
+    'run.cancelSent':'已发送终止信号到 Run #{id}','run.cancelFailed':'取消失败','dispatch.done':'已调度 {harness} [{mode}]','say.sent':'留言已发送','say.failed':'发送失败',
+    'conflict.title':'重叠告警：','conflict.newAlert':'新增范围重叠 ×{n} — 去任务调度台处理','table.client':'客户端','table.task':'任务','table.status':'状态',
+    'nav.projects':'项目','nav.settings':'设置','nav.collaboration':'多Agent协作',
+    'hub.importTitle':'项目注册表','hub.path':'项目目录文件夹','hub.label':'显示名称','hub.import':'导入项目','hub.noProjects':'还没有注册项目。','hub.injectTitle':'网关规则植入','hub.clients':'选择要植入网关规则的 Harness / 客户端入口。','hub.inject':'植入 / 更新规则','hub.refresh':'刷新中枢','hub.skillsTitle':'客户端 Skills 共享','hub.skillSearch':'检索 skill / 客户端 / 路径','hub.skillFilterShared':'仅已共享','hub.skillFilterAll':'全部 Skills','hub.skillFilterLocal':'仅未共享','hub.originAll':'全部来源','hub.originUser':'本机客户端','hub.originProject':'项目内','hub.originCustom':'导入目录','hub.importSkillDir':'导入目录','hub.copyCtxUrl':'复制共享上下文地址','hub.scan':'重新扫描','hub.noSkills':'没有发现本机 skills。','hub.noSharedSkills':'暂无已共享 skills（可将筛选切换为「全部 Skills」进行勾选共享）。','hub.mcpTitle':'MCP 报错知识库','hub.server':'MCP server','hub.error':'报错摘要','hub.solution':'修复 / 绕过方法','hub.shared':'共享','hub.report':'上报 MCP 报错','hub.noErrors':'还没有 MCP 报错。','hub.shareToggle':'跨项目/客户端共享','hub.skillAgentHint':'共享 skill 不只是参考：任务与某个 skill 匹配时，agent 应自行读取 sourcePath 指向的 SKILL.md 并按它调用/执行。','hub.injected':'已植入','hub.notInjected':'未植入','hub.selectProject':'先选择项目','hub.pathRequired':'先输入项目目录','hub.errorRequired':'先填写 MCP 报错摘要','hub.imported':'项目已导入：{project}','hub.injectDone':'网关规则已植入 {project}（{files} 个文件）','hub.reportDone':'MCP 报错已上报','hub.browse':'浏览选择','hub.pickTitle':'选择项目文件夹','hub.useFolder':'使用当前文件夹','hub.up':'上一级','hub.emptyDirs':'这里没有子文件夹','hub.detected':'已识别','hub.notDetected':'未识别','hub.discoverySummary':'已识别 {detected}/{total} 个主流客户端 · {roots} 个 skills 目录 · {extra} 个额外来源',
+    'sub.activeDetails':'活跃任务详情','sub.handoffRecent':'待接管与最近完成','sub.events':'实时事件流','sub.harnessMatrix':'Harness 矩阵','sub.runsClients':'执行记录与客户端目录','harness.addManual':'手动导入 CLI','sub.mesh':'实时协作拓扑图','sub.locks':'锁队列与写热度','sub.namespaces':'项目命名空间','sub.registry':'项目注册与规则注入','sub.skills':'客户端 Skills 共享','sub.mcp':'MCP 报错知识库','sub.deployStorage':'流水线与存储','sub.adapters':'主站适配器','sub.oplog':'实时操作日志',
+    'live.sse':'实时同步','live.poll':'轮询同步','live.reconnect':'正在重连','live.connecting':'连接中','live.disconnected':'已断连','live.revision':'任务板版本 #{rev}','live.retry':'重连','live.retryTitle':'立即重连任务板实时流并刷新'
+  }
+};
+var state = {
+  view: 'tasks', board: null, tasksPage: null, tasksPageError: '',
+  harnesses: {items: [], worktrees: []}, runsPage: null, eventsRecent: [], storageStats: null,
+  deploy: null, deployFull: null, skills: null, skillRows: null, audit: null, traces: null, backend: null,
+  recentPage: null, recentPageError: '', recentRequest: 0, recentPageNo: 1, recentRevision: 0, recentLoading: false, tasksDirty: false,
+  eventsPage: null, eventsPageError: '', eventsRequest: 0, eventsPageNo: 1, eventsRevision: 0, eventsLoading: false,
+  actionBusy: false, q: '', clientFamily: '', tasksRequest: 0, hubRequest: 0, detailRequest: 0, runsRequest: 0, project: '', status: '', sort: 'updated_desc',
+  page: 1, pageSize: 20, role: 'operator', revision: 0, liveRevision: 0, sseState: 'connecting', defaultProject: 'default',
+  selectedTaskId: null, selectedDetail: null, selectedDetailSig: '', workbenchDirty: false, selectedRunId: null,
+  logOffset: 0, logText: '', execMode: 'handoff', targetHarness: '',
+  pinnedIds: [], visibleTasks: [], prevConflicts: null,
+  hubProjects: null, hubSkills: null, hubMcp: null, hubSelectedProject: '', hubSkillView: 'all', hubSkillHarness: '', hubSkillRoot: '', hubSkillOrigin: '', hubSkillQ: '', hubSkillShared: '', folderPicker: null, folderPickerOpts: null, hubClientsTouched: false,
+  hubClients: ['codex','claude-code','opencode','workbuddy','codebuddy','devin','deepseek-harness','mimo-harness','gemini-cli','agy','aider','antigravity','trae','cursor','windsurf','copilot'],
+  supportsPagedApi: true, lang: 'en'
+};
+var $ = function(id){ return document.getElementById(id); };
+function boardProject(){ return state.defaultProject || 'default'; }
+function esc(v){ return String(v==null?'':v).replace(/[&<>"]/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function gatewayIcon(name){ return '<svg class="ui-icon" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><use href="#ui-'+esc(name)+'"/></svg>'; }
+function gatewayEmptyIcon(name){ return '<span class="empty-icon" aria-hidden="true">'+gatewayIcon(name)+'</span>'; }
+function num(v){ v=Number(v); return isFinite(v)?v:0; } function short(v,n){ v=String(v==null?'':v); n=n||20; return v.length>n?v.slice(0,n-1)+'…':v; } function harnessModel(h){ return (h.effectiveModel||h.detectedModel||h.configuredModel||'').trim(); } function harnessModelTag(h){ var s=h.modelSource||''; if(!s||s==='none') return t('harness.modelNone'); var k='harness.source'+s.charAt(0).toUpperCase()+s.slice(1); return t(k); } function harnessModelTitle(h){ return ['source: '+(h.modelSource||'none'),h.modelEvidence||'',h.modelUpdatedAt?('updated: '+h.modelUpdatedAt):'',h.modelIsFallback?'static catalog fallback':''].filter(function(x){return !!x;}).join(' | '); }
+function unwrap(b){ return b && typeof b==='object' && Object.prototype.hasOwnProperty.call(b,'data') ? b.data : b; }
+function pad(n){ return n<10?'0'+n:''+n; }
+function clock(){ var d=new Date(); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds()); }
+function setClock(){ $('s-clock').textContent = clock().slice(11); }
+function headers(extra){ var h={'X-Maintenance-Key':KEY}; if(extra){ for(var k in extra) h[k]=extra[k]; } return h; }
+function authHeaders(){ var tkn=''; try{tkn=localStorage.getItem('token')||'';}catch(e){} return tkn?{'Authorization':'Bearer '+tkn}:{}; }
+function translateOne(lang,key){
+  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+}
+function t(key, vars){
+  var s;
+  if(state.lang === 'both'){
+    var zh = translateOne('zh',key), en = translateOne('en',key);
+    s = zh === en ? zh : zh + ' / ' + en;
+  }else{
+    s = translateOne(state.lang,key);
+  }
+  if(vars){ for(var k in vars) s = s.replace(new RegExp('\\{'+k+'\\}','g'), String(vars[k])); }
+  return s;
+}
+function fetchJson(url, opts, timeoutMs){
+  opts = opts || {}; timeoutMs = timeoutMs || 7000;
+  var ctl = new AbortController(); var timer = setTimeout(function(){ ctl.abort(); }, timeoutMs);
+  opts.signal = ctl.signal; opts.cache = 'no-store';
+  return fetch(url, opts).then(function(resp){
+    return resp.json().catch(function(){ return {}; }).then(function(body){
+      return {status:resp.status, httpOk:resp.ok, ok:resp.ok && body && body.ok!==false, body:body};
+    });
+  }).catch(function(err){
+    return {status:0, httpOk:false, ok:false, error:String(err && err.name==='AbortError' ? 'timeout' : err)};
+  }).finally(function(){ clearTimeout(timer); });
+}
+function postBoard(route, payload, timeout){
+  return fetchJson('/_board/api/' + route, {
+    method: 'POST', headers: headers({'Content-Type':'application/json'}), body: JSON.stringify(payload || {})
+  }, timeout || 12000);
+}
+function operator(){
+  var v = ($('f-agent').value || '').trim() || 'gateway-operator';
+  lsSet('agent', v);
+  return v;
+}
+function toast(msg, isErr){
+  var el = document.createElement('div');
+  el.className = 'toast ' + (isErr ? 'err' : 'ok');
+  el.textContent = msg;
+  $('toast-root').appendChild(el);
+  setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); }, 3600);
+}
+function logOp(msg, bad){
+  var line = document.createElement('div');
+  line.innerHTML = harnessBadgeHtml('console',{compact:true,iconOnly:true,title:'Board console 操作'})+' <span class="'+(bad?'red-text':'green-text')+'">'+(bad?'ERR':'OK')+'</span> '+esc(clock().slice(11))+' '+esc(msg);
+  $('oplog').prepend(line);
+  while($('oplog').children.length > 30) $('oplog').removeChild($('oplog').lastChild);
+  toast(msg, !!bad);
+}
+function splitScope(text){
+  return String(text||'').split(/[\n,;、，；]+/).map(function(s){return s.trim();}).filter(Boolean).slice(0,100);
+}
+function contextPackage(task){
+  var scope = task.fullScope || task.scope || [];
+  return ['# '+task.id+' '+task.title, 'owner: '+task.agent, 'assignee: '+(task.assignee||''),
+    'harness: '+(task.activeHarness||(task.client&&task.client.harness)||''),
+    'client: '+((task.client&&task.client.label)||'')+' '+((task.client&&task.client.model)||''),
+    'project: '+(task.project||boardProject()), 'status: '+task.status+' / '+task.mode,
+    'scope:', scope.map(function(x){return '- '+x;}).join('\n'),
+    'lastMessage: '+(task.lastMsg||''), 'board: /_board/api/task?id='+task.id].join('\n');
+}
+function copyText(text, label){
+  function done(){ logOp(t('copy.copied',{label:(label||t('copy.content'))})); }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done, function(){ logOp(t('copy.unavailable'), true); });
+    return;
+  }
+  var ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); done(); }catch(e){ logOp(t('copy.unavailable'), true); }
+  ta.remove();
+}
+function statusChip(task){
+  var bits = [];
+  bits.push('<span class="chip">'+esc(task.kind||'dev')+'</span>');
+  if(task.mode==='exclusive') bits.push('<span class="chip red">'+t('status.lock')+' P'+esc(task.priority||5)+'</span>');
+  if(task.intent==='read') bits.push('<span class="chip">'+t('status.read')+'</span>');
+  if(task.stale) bits.push('<span class="chip warn">'+t('status.stale')+'</span>');
+  bits.unshift(clientFamilyBadge(taskClientFamily(task)));
+  if(task.project && task.project!==boardProject()) bits.push('<span class="chip green">'+esc(task.project)+'</span>');
+  if(task.assignee) bits.push('<span class="chip blue">→ '+esc(task.assignee)+'</span>');
+  if(task.latestRun && task.latestRun.status==='running') bits.push('<span class="chip green">'+t('status.runLive')+'</span>');
+  var out = bits.join('');
+  return typeof hvStatusChipHtml === 'function' ? hvStatusChipHtml(task, out) : out;
+}
+function clientInfo(task){
+  var c = task.client || {};
+  var harness = task.activeHarness || c.harness || inferHarnessFromActor(task.agent) || '';
+  var label = clientFamilyLabel(taskClientFamily(task));
+  return {label:label, model:c.model || '', harness:harness, source:c.modelSource || '', evidence:c.modelEvidence || '', updatedAt:c.modelUpdatedAt || ''};
+}
+function clientLineHtml(task){
+  var ci = clientInfo(task);
+  var subParts = [];
+  if(ci.model) subParts.push(ci.model+(ci.source?' ['+ci.source+']':''));
+  if(ci.harness && ci.harness.toLowerCase() !== ci.label.toLowerCase()) subParts.push(ci.harness);
+  if(!subParts.length && ci.harness) subParts.push('harness · '+ci.harness);
+  var sub = subParts.join(' · ') || t('active.unknownClient');
+  return '<div class="client-line">'+harnessIconTileHtml(ci.harness,'client-avatar',ci.label)+'<span class="client-text"><span class="client-name-row"><span class="client-name">'+esc(ci.label)+'</span></span><span class="client-sub" title="'+esc(ci.evidence+(ci.updatedAt?' | '+ci.updatedAt:''))+'">'+esc(sub)+'</span></span></div>';
+}
+function detailSummary(task){
+  var bits = [];
+  if(task.note) bits.push(String(task.note));
+  if(task.acceptance && task.acceptance.length) bits.push(t('active.acceptance')+': '+task.acceptance.slice(0,2).join(' / '));
+  if(task.lastMsg) bits.push(t('active.lastMsg')+': '+task.lastMsg);
+  return bits.join(' · ') || t('active.noDetail');
+}
+function leaseBar(task){
+  if(task.status !== 'active') return '';
+  var remain = num(task.remainingMin);
+  var width = Math.max(2, Math.min(100, remain/60*100));
+  var red = task.stale || remain <= 5;
+  return '<div class="lease'+(red?' red':'')+'" title="'+esc(t('status.leaseTitle',{min:remain}))+'"><i style="width:'+width+'%"></i></div>';
+}
+function parseBoardTs(s){ if(!s) return NaN; var d=new Date(String(s).trim().replace(' ','T')); return isNaN(d.getTime())?NaN:d.getTime(); } function fmtCardClock(s){ s=String(s||'').trim(); if(!s) return ''; var today=String((state.board&&state.board.asOf)||clock()).slice(0,10); return s.slice(0,10)===today?s.slice(11,16):s.slice(5,16); } function fmtCardDur(mins){ var m=Math.max(0,Math.round(num(mins))), zh=state.lang==='zh'; if(m<1) return zh?'<1 分钟':'<1m'; if(m<60) return zh?(m+' 分钟'):(m+'m'); var h=Math.floor(m/60), r=m%60; if(h<24) return zh?(r?h+'小时'+r+'分':h+'小时'):(r?h+'h '+r+'m':h+'h'); var d=Math.floor(h/24), rh=h%24; return zh?(rh?d+'天'+rh+'小时':d+'天'):(rh?d+'d '+rh+'h':d+'d'); }
+function taskRowHtml(task){
+  var id = num(task.id), sel = num(state.selectedTaskId) === id ? ' selected' : '', pinned = state.pinnedIds.indexOf(id) >= 0;
+  var cls = 'task-row' + sel + (task.mode==='exclusive'?' exclusive':'') + (task.stale?' stale':'');
+  var startRaw = task.grantedAt || task.createdAt || '', endRaw = task.closedAt || (task.status!=='active'&&task.status!=='waiting'?task.updatedAt:'') || '';
+  var startTxt = fmtCardClock(startRaw), endTxt = fmtCardClock(endRaw), isLive = task.status==='active'||task.status==='waiting';
+  var sTs = parseBoardTs(startRaw), eTs = parseBoardTs(endRaw), durMin = isLive ? (task.ageMin!=null?num(task.ageMin):(!isNaN(sTs)?(Date.now()-sTs)/60000:0)) : (!isNaN(sTs)&&!isNaN(eTs)&&eTs>=sTs?(eTs-sTs)/60000:num(task.ageMin));
+  var metrics = [], files = Math.max(num(task.scopeCount), (task.scope||[]).length);
+  if(startTxt) metrics.push('<span class="task-metric" title="'+esc(startRaw)+'">'+esc(t('card.started',{time:startTxt}))+'</span>');
+  if(startRaw || task.ageMin!=null) metrics.push('<span class="task-metric '+(isLive?'live':'done')+'" title="'+esc(startRaw+(endRaw?' → '+endRaw:''))+'">'+esc(t(isLive?'card.elapsed':'card.duration',{dur:fmtCardDur(durMin)}))+'</span>');
+  if(!isLive && endTxt) metrics.push('<span class="task-metric" title="'+esc(endRaw)+'">'+esc(t('card.ended',{time:endTxt}))+'</span>');
+  if(task.status==='active'){ var rem=num(task.remainingMin); metrics.push('<span class="task-metric '+(task.stale||rem<=5?'danger':(rem<=15?'warn':''))+'" title="'+esc(task.expiresAt||t('status.leaseTitle',{min:rem}))+'">'+esc(t('card.remaining',{dur:fmtCardDur(rem)}))+'</span>'); }
+  if(files>0){ var tip=(task.scope||[]).slice(0,8).join('\n')+(files>(task.scope||[]).length?'\n…':''); metrics.push('<span class="task-metric scope" title="'+esc(tip)+'">'+esc(files===1?t('card.fileOne'):t('card.files',{n:files}))+'</span>'); }
+  var stKey = 'card.status.'+String(task.status||'active'), stLabel = I18N.en[stKey] ? t(stKey) : String(task.status||''), mods = (task.modules||[]).slice(0,2).join(', ');
+  return '<div class="'+cls+'" data-select-task="'+id+'"><div class="task-top"><div class="task-title">#'+id+' '+esc(task.title||'untitled')+'</div><div class="actions"><button class="btn sm" type="button" data-cg-task-ctx="'+id+'">'+esc(state.lang==='zh'?'上下文':'Context')+'</button><button class="btn sm" type="button" data-act="pin" data-id="'+id+'">'+t(pinned?'action.unpin':'action.pin')+'</button>'+(task.status!=='done'?'<button class="btn sm" type="button" data-act="assign" data-id="'+id+'">'+t('action.assign')+'</button>':'')+(['expired','abandoned','revoked'].indexOf(task.status)>=0?'<button class="btn sm red" type="button" data-act="take" data-id="'+id+'">'+t('action.takeover')+'</button>':'')+'</div></div>'+
+    '<div class="task-meta">'+statusChip(task)+(task.agent?'<span class="task-agent" title="'+esc(task.agent)+'">'+esc(task.agent)+'</span>':'')+'</div>'+
+    (metrics.length?'<div class="task-telemetry">'+metrics.join('')+'</div>':'')+(typeof lrTaskStripHtml==='function'?lrTaskStripHtml(task):'')+leaseBar(task)+
+    '<div class="task-foot"><span class="task-foot-left"><i class="task-state-dot st-'+esc(task.status||'done')+(task.stale?' st-stale':'')+'"></i><span>'+esc(stLabel)+'</span><span>·</span><span>'+esc(task.project||boardProject())+'</span>'+(mods?'<span>·</span><span class="task-foot-mod">'+esc(mods)+'</span>':'')+'</span><span class="task-foot-right">'+(task.msgs?'<span class="task-foot-msg">'+esc(t('card.msgs',{n:task.msgs}))+'</span>':'')+'</span></div></div>';
+}
+function renderPinnedBar(){
+  var bar = $('pin-bar');
+  var head = '<span class="pinbar-lab">'+t('pin.label')+'</span>';
+  if(!state.pinnedIds.length){
+    bar.innerHTML = head + '<span class="dim mono" style="font-size:11px">'+esc(t('pin.emptyHint'))+'</span>';
+    return;
+  }
+  bar.innerHTML = head + state.pinnedIds.map(function(id){
+    var task = findTask(id);
+    var label = task ? ('#'+id+' '+short(task.title, 18)) : ('#'+id);
+    var act = num(state.selectedTaskId) === id ? ' active' : '';
+    return '<button class="pintab'+act+'" type="button" data-select-task="'+id+'"><span>'+esc(label)+'</span><span class="x" data-unpin="'+id+'" title="'+esc(t('pin.unpinTitle'))+'">'+gatewayIcon('close')+'</span></button>';
+  }).join('');
+}
+function renderTasks(){
+  var data = state.tasksPage || {};
+  var rows = data.items || [];
+  state.visibleTasks = rows;
+  var board = state.board || {};
+  var detected = (board.tasks || []).concat(board.queue || [], board.recent || []).map(taskClientFamily);
+  renderClientFilters($('flt-harness'), (data.facets || {}).clients || detected, state.clientFamily);
+  var emptyHtml = '<div class="empty">'+(state.tasksPageError?'':gatewayEmptyIcon('inbox'))+esc(state.tasksPageError ? t('tasks.loadFailed',{err:state.tasksPageError}) : t('tasks.empty'))+'</div>';
+  if(typeof window.abPatchTaskList==='function'){ window.abPatchTaskList($('task-list'), rows, taskRowHtml, emptyHtml, {selectedId:state.selectedTaskId, pinnedIds:state.pinnedIds, lang:state.lang}); }
+  else { $('task-list').innerHTML = rows.length ? rows.map(taskRowHtml).join('') : emptyHtml; }
+  var pages = num(data.pages) || 1;
+  var total = num(data.total);
+  $('page-label').textContent = t('page.summary',{page:state.page,pages:pages,total:total});
+  $('query-meta').textContent = data.queryMs != null
+    ? ('SQLite ' + data.queryMs + 'ms')
+    : (t('page.clientFilter') + (state.tasksPageError ? ' · ' + state.tasksPageError : ''));
+}
+function renderWorkbench(){
+  if(typeof ccRenderWorkbench === 'function'){
+    ccRenderWorkbench();
+    return;
+  }
+  var d = state.selectedDetail; state.workbenchDirty = false;
+  if(!d || !d.task){
+    $('wb-meta').textContent = t('workbench.noSelection');
+    $('wb-body').innerHTML = '<div class="empty">'+esc(t('workbench.emptyInstructions'))+'</div>';
+  }
+}
+function populateProjectFilters(){ if(typeof gpSyncCatalog==='function') gpSyncCatalog(state.board, state.hubProjects); }
+function renderConflicts(items, vd){
+  if(typeof window.wtRenderConflicts==='function'){ window.wtRenderConflicts(items, vd); return; }
+  if(!items || !items.length){ $('conflict-box').innerHTML=''; return; }
+  $('conflict-box').innerHTML = '<div class="notice"><b>'+esc(t('conflict.title'))+'</b>' + items.slice(0,4).map(function(c){
+    return '<div>#'+esc(c.a)+' × #'+esc(c.b)+' · '+esc((c.agents||[]).join(' / '))+' · '+esc(c.kind||'')+' ('+esc((c.paths||[]).slice(0,2).join(', '))+')</div>';
+  }).join('') + '</div>';
+}
+function renderQueue(data){
+  var q = data.queue || [];
+  $('queue-count').textContent = q.length + ' ' + t('queue.waiting');
+  if(!q.length){ $('queue-list').innerHTML = '<div class="empty">'+esc(t('queue.empty'))+'</div>'; return; }
+  $('queue-list').innerHTML = '<div class="rows">' + q.map(function(task){
+    var blockers = (task.blockers||[]).map(function(b){ return '#'+esc(b.id)+' '+esc(b.agent)+' '+t('status.remaining',{min:num(b.remainingMin)}); }).join('、') || '—';
+    return '<div class="row"><span class="k">P'+esc(task.priority||5)+' · #'+esc(task.position||'?')+'</span><span class="v"><b>#'+esc(task.id)+' '+esc(task.title)+'</b><div class="dim mono" style="font-size:11px">'+esc(task.agent)+' · '+esc(t('queue.waitingFor',{blockers:blockers}))+'</div></span><span class="n">'+num(task.waitingMin||task.ageMin)+'′</span></div>';
+  }).join('') + '</div>';
+}
+function renderHandoff(data){
+  var continued = {};
+  [(data.tasks||[]), (data.queue||[]), (data.recent||[])].forEach(function(list){
+    list.forEach(function(task){ if(num(task.continuedFrom)) continued[num(task.continuedFrom)] = true; });
+  });
+  var rows = (data.recent||[]).filter(function(task){
+    return ['expired','abandoned','revoked'].indexOf(task.status)>=0 && num(task.scopeCount)>0 && !continued[num(task.id)];
+  }).slice(-8).reverse();
+  $('handoff-list').innerHTML = rows.length ? '<div class="rows">' + rows.map(function(task){
+    return '<div class="row"><span class="k">#'+esc(task.id)+'</span><span class="v"><b>'+esc(task.title)+'</b><div class="dim mono" style="font-size:11px">'+esc(task.agent)+' · '+esc(task.status)+'</div></span><span class="actions"><button class="btn sm" data-act="assign" data-id="'+task.id+'">'+t('action.assign')+'</button><button class="btn sm red" data-act="take" data-id="'+task.id+'">'+t('action.takeover')+'</button></span></div>';
+  }).join('') + '</div>' : '<div class="empty">'+esc(t('handoff.empty'))+'</div>';
+}
+function renderProjects(data){
+  var rows = data.projects || [];
+  $('project-meta').textContent = rows.length + ' PROJECTS';
+  if(!rows.length){ $('project-list').innerHTML='<div class="empty">'+esc(t('projects.empty'))+'</div>'; return; }
+  $('project-list').innerHTML = rows.map(function(p){
+    var mods = (p.modules||[]).slice(0,8).map(function(m){ return '<span class="chip">'+esc(m)+'</span>'; }).join('');
+    return '<div style="padding:8px 0;border-top:1px solid var(--line)"><div class="task-top"><b>'+esc(p.label||p.key)+'</b><span class="mono dim" style="font-size:11px">'+num(p.active)+' ACT · '+num(p.locks)+' LOCK · '+num(p.waiting)+' QUE</span></div><div class="dim mono" style="font-size:11px;margin-top:3px">'+esc((p.agents||[]).join(' · ')||t('projects.noAgents'))+'</div><div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">'+(mods||'<span class="chip green">'+t('projects.external')+'</span>')+'</div></div>';
+  }).join('');
+}
+function renderHeat(data){
+  var heat = data.heat || {}; var names = Object.keys(heat);
+  if(!names.length){ $('heat-list').innerHTML='<div class="empty">'+esc(t('heat.empty'))+'</div>'; return; }
+  names.sort(function(a,b){ return (heat[b]||[]).length - (heat[a]||[]).length; });
+  var max = Math.max.apply(null, names.map(function(n){ return (heat[n]||[]).length; }).concat([1]));
+  $('heat-list').innerHTML = names.map(function(n){
+    var agents = heat[n] || []; var width = Math.max(8, Math.round(agents.length/max*100));
+    return '<div class="skillbar"><span>'+esc(n)+'</span><span class="bar"><i style="width:'+width+'%"></i></span><span>'+agents.length+'</span></div>';
+  }).join('');
+}
+var topoState = { panX: 320, panY: 195, zoom: 1, fitted: false, mode: 'smart',
+  positions: {}, pinned: {}, nodes: [], edges: [], bound: false, drag: null, lastData: null };
+function topoClamp(z){ return Math.max(0.32, Math.min(2.6, z)); }
+var HARNESS_COLORS={devin:'#22d3ee',codex:'#a78bfa','claude-code':'#fb923c',antigravity:'#f472b6',agy:'#f43f5e',cursor:'#60a5fa',windsurf:'#34d399',workbuddy:'#facc15',codebuddy:'#f87171',trae:'#c084fc','deepseek-harness':'#38bdf8','mimo-harness':'#4ade80',opencode:'#e879f9','gemini-cli':'#93c5fd',aider:'#fdba74',copilot:'#818cf8',idea:'#f97316',console:'#94a3b8',board:'#64748b',unknown:'#94a3b8'};
+function harnessColor(h){ h=(h||'').toLowerCase(); if(HARNESS_COLORS[h]) return HARNESS_COLORS[h];
+  var s=0,i,pal=['#38bdf8','#a78bfa','#fb923c','#34d399','#f472b6','#facc15','#60a5fa','#4ade80']; for(i=0;i<h.length;i++) s=(s*31+h.charCodeAt(i))>>>0; return pal[s%pal.length]; }
+function canonicalHarnessId(v){
+  var x=String(v||'').trim().toLowerCase(); if(!x) return '';
+  var compact=x.replace(/[^a-z0-9]+/g,'');
+  var aliases={claude:'claude-code',claudecode:'claude-code',gemini:'gemini-cli',geminicli:'gemini-cli','agy-cli':'agy',agycli:'agy','antigravity-cli':'agy',antigravitycli:'agy',chatgpt:'codex',openai:'codex',codexchatgpt:'codex',devincli:'devin',deepseek:'deepseek-harness',mimo:'mimo-harness',intellij:'idea',intellijidea:'idea',githubcopilot:'copilot'};
+  return aliases[x]||aliases[compact]||x;
+}
+function harnessShortLabel(id,fallback){
+  id=canonicalHarnessId(id); var zh=document.documentElement.lang.toLowerCase().indexOf('zh')===0;
+  var labels={codex:'Codex',devin:'Devin','claude-code':'Claude',opencode:'OpenCode','gemini-cli':'Gemini',agy:'AGY CLI',aider:'Aider',antigravity:'Antigravity',cursor:'Cursor',windsurf:'Windsurf',trae:'Trae',workbuddy:'WorkBuddy',codebuddy:'CodeBuddy',idea:'IDEA','deepseek-harness':'DeepSeek','mimo-harness':'Mimo',copilot:'Copilot',console:(zh?'控制台':'Console'),board:(zh?'任务板':'Board'),unknown:(zh?'未知客户端':'Unknown')};
+  var names = typeof harnessMarkKey === 'function' ? HARNESS_MARK_NAMES[harnessMarkKey(id)] : null;
+  return labels[id]||(names && names[0])||fallback||id||labels.unknown;
+}
+function clientFamilyOf(harness){
+  var id = canonicalHarnessId(harness);
+  if(id==='agy') return 'antigravity';
+  if(['unknown','board','console'].indexOf(id)>=0) return 'other';
+  if(Object.prototype.hasOwnProperty.call(HARNESS_COLORS,id)) return id;
+  return (typeof harnessMarkKey === 'function' && harnessMarkKey(id)) || 'other';
+}
+function taskClientFamily(task){
+  var family = clientFamilyOf(task.clientFamily);
+  if(family !== 'other') return family;
+  family = clientFamilyOf(task.activeHarness || (task.client && task.client.harness));
+  return family === 'other' && !task.clientFamily ? clientFamilyOf(actorHarness(task.agent)) : family;
+}
+function clientFamilyLabel(id){
+  if(id==='other') return state.lang==='zh'?'其他客户端':'Other';
+  return id==='claude-code'?'Claude Code':harnessShortLabel(id);
+}
+function clientFamilyBadge(id){
+  return harnessBadgeHtml(id==='other'?'unknown':id,{compact:true,label:clientFamilyLabel(id)});
+}
+function renderClientFilters(el, families, selected){
+  if(!el) return;
+  families = families || [];
+  var preferred=['codex','devin','claude-code','opencode','antigravity','deepseek-harness','gemini-cli','agy','aider'];
+  var seen={}, ids=[], available={}, items=(state.harnesses&&state.harnesses.items)||[];
+  items.forEach(function(h){ if(h&&h.available) available[clientFamilyOf(h.id)]=1; });
+  function add(id){ id=clientFamilyOf(id); if(id&&!seen[id]){ seen[id]=1; ids.push(id); } }
+  preferred.forEach(add); families.concat(selected||[]).forEach(add);
+  if(families.indexOf('other')>=0||selected==='other') add('other');
+  ids.sort(function(a,b){ var ra=preferred.indexOf(a),rb=preferred.indexOf(b); return (ra<0?99:ra)-(rb<0?99:rb)||clientFamilyLabel(a).localeCompare(clientFamilyLabel(b)); });
+  var installed=ids.filter(function(id){ return available[id]; });
+  var base=(installed.length?installed:ids.filter(function(id){ return preferred.indexOf(id)>=0; })).slice(0,8);
+  if(selected&&base.indexOf(selected)<0) base.push(selected);
+  if(!base.length) base=ids.slice(0,5);
+  var expanded=el.dataset.expanded==='1', visible=expanded?ids:base;
+  var hidden=ids.filter(function(id){ return visible.indexOf(id)<0; }), collapsible=ids.length>base.length;
+  var active=el.querySelector(':focus'), focused=active?active.getAttribute('data-client-filter'):null;
+  var signature=[state.lang,selected,expanded?'x':'c'].concat(ids).join('|');
+  if(el.dataset.filters===signature) return;
+  el.dataset.filters=signature;
+  el.innerHTML=[''].concat(visible).map(function(id){
+    return '<button type="button" class="client-filter" data-client-filter="'+esc(id)+'" aria-pressed="'+(id===selected)+'">'+
+      (id?harnessIconTileHtml(id==='other'?'unknown':id):'')+esc(id?harnessShortLabel(id):t('common.allHarnesses'))+'</button>';
+  }).join('')+(collapsible?'<button type="button" class="client-filter client-filter-more" data-client-filter-more="1" aria-expanded="'+expanded+'">'+esc(expanded?(state.lang==='zh'?'收起':'Less'):('+'+hidden.length))+'</button>':'');
+  var more=el.querySelector('[data-client-filter-more]');
+  if(more) more.addEventListener('click',function(ev){ ev.preventDefault(); ev.stopPropagation(); el.dataset.expanded=expanded?'0':'1'; el.dataset.filters=''; renderClientFilters(el,families,selected); });
+  if(focused!==null){ var next=Array.prototype.find.call(el.children,function(btn){ return btn.getAttribute('data-client-filter')===focused; }); if(next) next.focus(); }
+}
+function harnessIconSvg(mark){
+  var glyph = mark ? mark[2] : '<path d="m8 2.2 5 2.9v5.8l-5 2.9-5-2.9V5.1Z"/><path d="m3 5.1 5 2.9 5-2.9M8 8v5.8"/>';
+  return '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">'+glyph+'</svg>';
+}
+function harnessIconTileHtml(harness,cls,label){
+  var id=canonicalHarnessId(harness);
+  var key=typeof harnessMarkKey === 'function' ? (harnessMarkKey(id)||harnessMarkKey(label)) : '';
+  var mark=key ? HARNESS_MARKS[key] : null;
+  var palette=mark ? ' style="--harness-mark-light:'+mark[0]+';--harness-mark-dark:'+mark[1]+'"' : '';
+  return '<span class="harness-ico'+(cls?' '+cls:'')+'"'+palette+'>'+harnessIconSvg(mark)+'</span>';
+}
+function harnessBadgeHtml(harness,opts){
+  opts=opts||{}; var id=canonicalHarnessId(harness)||inferHarnessFromActor(harness)||'unknown';
+  var label=opts.label||harnessShortLabel(id,harness), title=opts.title||(label+' · '+id);
+  var accessibleName=opts.iconOnly ? ' role="img" aria-label="'+esc(label)+'"' : '';
+  return '<span class="harness-badge'+(opts.compact?' compact':'')+'" title="'+esc(title)+'"'+accessibleName+'>'+harnessIconTileHtml(id,'',opts.label)+(opts.iconOnly?'':'<span class="harness-name">'+esc(label)+'</span>')+'</span>';
+}
+function inferHarnessFromActor(actor){
+  var low=String(actor||'').trim().toLowerCase(); if(!low) return '';
+  if(['operator','gateway-operator','console','cockpit','board-console'].indexOf(low)>=0) return 'console';
+  if(['board','system','agent-board'].indexOf(low)>=0) return 'board';
+  var direct=canonicalHarnessId(low); if(HARNESS_COLORS[direct]) return direct;
+  var compact=low.replace(/[^a-z0-9]+/g,''), ids=['deepseek-harness','mimo-harness','claude-code','gemini-cli','antigravity','agy','workbuddy','codebuddy','windsurf','opencode','copilot','cursor','devin','codex','aider','trae','idea'];
+  for(var i=0;i<ids.length;i++){ var flat=ids[i].replace(/-/g,''); if(low.indexOf(ids[i])===0||compact.indexOf(flat)===0) return ids[i]; }
+  return '';
+}
+function registryHarness(actor){
+  var rows=[]; if(state.board) rows=(state.board.directory||[]).concat(state.board.agents||[]);
+  for(var i=0;i<rows.length;i++) if((rows[i].name||'')===actor) return canonicalHarnessId(rows[i].harness||'');
+  return '';
+}
+function actorHarness(actor){ return inferHarnessFromActor(actor)||registryHarness(actor)||canonicalHarnessId(actor)||''; }
+function taskHarnessById(taskId){
+  var id=num(taskId), rows=[]; if(state.board) rows=(state.board.tasks||[]).concat(state.board.queue||[],state.board.recent||[]);
+  rows=rows.concat(state.visibleTasks||[]);
+  for(var i=0;i<rows.length;i++) if(num(rows[i].id)===id) return canonicalHarnessId(rows[i].activeHarness||(rows[i].client&&rows[i].client.harness)||'');
+  return '';
+}
+function eventHarness(e){
+  var p=(e&&e.payload)||{}, actor=(e&&e.actor)||'';
+  return canonicalHarnessId(p.actorHarness)||actorHarness(actor)||canonicalHarnessId(p.taskHarness)||taskHarnessById(e&&e.taskId)||canonicalHarnessId(p.harness)||'board';
+}
+function eventActorLabel(e){
+  var p=(e&&e.payload)||{};
+  return e.actor||p.actorLabel||(eventHarness(e)==='board'?(document.documentElement.lang.toLowerCase().indexOf('zh')===0?'任务板系统':'Board system'):'unknown');
+}
+function topoBoxAnchor(n, dx, dy){
+  var adx = Math.abs(dx), ady = Math.abs(dy);
+  if(adx < 0.001 && ady < 0.001) return {x:n.x, y:n.y};
+  var hw = (n.w || 140)/2 + 1, hh = (n.h || 44)/2 + 1;
+  var tx = adx > 0.001 ? hw / adx : 1e9;
+  var ty = ady > 0.001 ? hh / ady : 1e9;
+  var t = Math.min(tx, ty);
+  return {x: n.x + dx * t, y: n.y + dy * t};
+}
+function topoEdgePath(a, b){
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var p1 = topoBoxAnchor(a, dx, dy), p2 = topoBoxAnchor(b, -dx, -dy);
+  var edx = p2.x - p1.x, edy = p2.y - p1.y;
+  if(Math.abs(edx) >= Math.abs(edy)){
+    var cx = edx * 0.45;
+    return 'M'+p1.x.toFixed(1)+','+p1.y.toFixed(1)+' C'+(p1.x+cx).toFixed(1)+','+p1.y.toFixed(1)+' '+(p2.x-cx).toFixed(1)+','+p2.y.toFixed(1)+' '+p2.x.toFixed(1)+','+p2.y.toFixed(1);
+  }
+  var cy = edy * 0.45;
+  return 'M'+p1.x.toFixed(1)+','+p1.y.toFixed(1)+' C'+p1.x.toFixed(1)+','+(p1.y+cy).toFixed(1)+' '+p2.x.toFixed(1)+','+(p2.y-cy).toFixed(1)+' '+p2.x.toFixed(1)+','+p2.y.toFixed(1);
+}
+function topoResolveOverlaps(nodes, pinned, padX, padY){
+  padX = padX || 24; padY = padY || 20;
+  for(var iter=0; iter<160; iter++){
+    var moved = false;
+    for(var i=0; i<nodes.length; i++){
+      for(var j=i+1; j<nodes.length; j++){
+        var a=nodes[i], b=nodes[j], dx=b.x-a.x, dy=b.y-a.y;
+        var ox=(a.w+b.w)/2+padX-Math.abs(dx), oy=(a.h+b.h)/2+padY-Math.abs(dy);
+        if(ox>0.5 && oy>0.5){
+          moved = true;
+          var fixA = (a.kind==='hub' || (pinned && pinned[a.id]));
+          var fixB = (b.kind==='hub' || (pinned && pinned[b.id]));
+          var wa = fixA && !fixB ? 0 : (!fixA && fixB ? 1 : 0.5);
+          var wb = 1 - wa;
+          var sx = dx > 0.01 ? 1 : (dx < -0.01 ? -1 : (i % 2 === 0 ? 1 : -1));
+          var sy = dy > 0.01 ? 1 : (dy < -0.01 ? -1 : (j % 2 === 0 ? 1 : -1));
+          if(ox < oy){ a.x -= sx*ox*wa; b.x += sx*ox*wb; }
+          else { a.y -= sy*oy*wa; b.y += sy*oy*wb; }
+        }
+      }
+    }
+    if(!moved) break;
+  }
+}
+function topoApplyTransform(){
+  var vp = $('topo-viewport'), pat = $('topo-dot-grid'), zBtn = $('topo-zoom-val');
+  if(vp) vp.setAttribute('transform', 'translate('+topoState.panX.toFixed(1)+','+topoState.panY.toFixed(1)+') scale('+topoState.zoom.toFixed(3)+')');
+  if(pat) pat.setAttribute('patternTransform', 'translate('+topoState.panX.toFixed(1)+','+topoState.panY.toFixed(1)+') scale('+topoState.zoom.toFixed(3)+')');
+  if(zBtn) zBtn.textContent = Math.round(topoState.zoom * 100) + '%';
+}
+function topoFitView(){
+  var wrap = $('topology');
+  if(!wrap || !topoState.nodes.length) return;
+  var rect = wrap.getBoundingClientRect(), w = rect.width || 640, h = rect.height || 390;
+  var minX=1e9, minY=1e9, maxX=-1e9, maxY=-1e9;
+  topoState.nodes.forEach(function(n){
+    minX = Math.min(minX, n.x - n.w/2); maxX = Math.max(maxX, n.x + n.w/2);
+    minY = Math.min(minY, n.y - n.h/2); maxY = Math.max(maxY, n.y + n.h/2);
+  });
+  var bw = Math.max(120, maxX - minX), bh = Math.max(100, maxY - minY), pad = 48;
+  var z = topoClamp(Math.min((w - pad*2)/bw, (h - pad*2)/bh, 1.15));
+  topoState.zoom = z;
+  topoState.panX = w/2 - ((minX + maxX)/2)*z;
+  topoState.panY = h/2 - ((minY + maxY)/2)*z;
+  if(rect.width > 0 && rect.height > 0) topoState.fitted = true;
+  topoApplyTransform();
+}
+function topoBuildGraph(data){
+  var allAgents = data.agents || [], projects = data.projects || [], links = data.links || [], conflicts = data.conflicts || [];
+  var conflictAgents = {};
+  conflicts.forEach(function(c){ (c.agents||[]).forEach(function(n){ conflictAgents[n]=true; }); });
+  var picked = [];
+  if(topoState.mode === 'active'){
+    picked = allAgents.filter(function(a){ return a.busy || num(a.locks)>0 || conflictAgents[a.name] || a.handoffActive; });
+  } else if(topoState.mode === 'all'){
+    picked = allAgents.slice(0, 28);
+  } else {
+    // smart 只画在干活的：闲置/挂名 agent 不上图，全量请切 All
+    picked = allAgents.filter(function(a){ return a.busy || num(a.locks)>0 || conflictAgents[a.name] || a.handoffActive; });
+  }
+  var nodes = [{id:'hub', kind:'hub', w:152, h:52, x:0, y:0}];
+  var projMap = {}, agentProj = {};
+  links.forEach(function(l){ if(l.agent && l.project && !agentProj[l.agent]) agentProj[l.agent] = l.project; });
+  var projList = projects.slice();
+  if(!projList.length){
+    var pKeys = {};
+    links.forEach(function(l){ if(l.project) pKeys[l.project]=1; });
+    Object.keys(pKeys).forEach(function(k){ projList.push({key:k, label:k, active:0, locks:0}); });
+  }
+  if(!projList.length && (data.registeredProjects||[]).length){
+    (data.registeredProjects||[]).slice(0,4).forEach(function(p){ var pk=p.project||p.key||p.name||''; if(pk) projList.push({key:pk,label:p.label||pk,active:0,locks:0}); });
+  }
+  projList.forEach(function(p, idx){
+    var id = 'proj:' + p.key; projMap[p.key] = id;
+    var ang = projList.length === 1 ? -Math.PI/2 : (-Math.PI/2 + idx * Math.PI * 2 / projList.length);
+    var r = projList.length === 1 ? 118 : 152;
+    nodes.push({id:id, kind:'project', w:156, h:46, x:Math.cos(ang)*r, y:Math.sin(ang)*r, data:p, ang:ang});
+  });
+  // 按 (项目, 客户端) 分层树形布局：自底向上计算子树宽度，再配合 AABB 碰撞消除保证零重叠
+  var clusters = {}, clusterOrder = [], perProj = {};
+  topoState.standby = !picked.length;
+  picked.forEach(function(a){
+    var pk = agentProj[a.name] || (a.projects && a.projects[0]) || '__hub__';
+    var key = pk + '|' + (a.harness || 'other').toLowerCase();
+    if(!clusters[key]){ clusters[key] = {pk:pk, harness:a.harness || 'other', agents:[]}; clusterOrder.push(key); }
+    clusters[key].agents.push(a);
+  });
+  clusterOrder.forEach(function(k){ (perProj[clusters[k].pk] = perProj[clusters[k].pk] || []).push(k); });
+  var AGENT_W = 152, AGENT_H = 54, CLIENT_W = 170, CLIENT_H = 56, PROJ_W = 156, PROJ_H = 46;
+  var GAP_X = 28, GAP_Y = 54;
+  var clientLayout = {};
+  clusterOrder.forEach(function(key){
+    var g = clusters[key], nA = g.agents.length;
+    var cols = nA <= 3 ? Math.max(1, nA) : Math.min(3, Math.ceil(Math.sqrt(nA)));
+    var spanW = cols * AGENT_W + Math.max(0, cols - 1) * 20;
+    clientLayout[key] = {cols: cols, w: Math.max(CLIENT_W, spanW)};
+  });
+  var projNodes = nodes.filter(function(n){ return n.kind === 'project'; });
+  var projSubW = {};
+  projNodes.forEach(function(pn){
+    var pk = pn.data.key, keys = perProj[pk] || [];
+    var sumW = 0;
+    keys.forEach(function(k, idx){ sumW += clientLayout[k].w + (idx > 0 ? GAP_X : 0); });
+    projSubW[pk] = Math.max(PROJ_W, sumW);
+  });
+  var directKeys = perProj['__hub__'] || [];
+  var totalTopW = 0, topItems = [];
+  projNodes.forEach(function(pn){ topItems.push({type:'proj', node:pn, w:projSubW[pn.data.key]}); });
+  directKeys.forEach(function(k){ topItems.push({type:'direct', key:k, w:clientLayout[k].w}); });
+  topItems.forEach(function(it, idx){ totalTopW += it.w + (idx > 0 ? GAP_X * 1.2 : 0); });
+  var curX = -totalTopW / 2;
+  var placeClientTree = function(key, cx, cy){
+    var g = clusters[key], cl = clientLayout[key];
+    var cNode = {id:'client:' + key, kind:'client', w:CLIENT_W, h:CLIENT_H, data:{harness:g.harness, label:g.label, standby:!!g.standby, count:g.agents.length, agents:g.agents}, x:cx, y:cy};
+    nodes.push(cNode);
+    var nA = g.agents.length, cols = cl.cols;
+    var agentBaseY = cy + CLIENT_H/2 + GAP_Y + AGENT_H/2;
+    for(var i=0; i<nA; i++){
+      var r = Math.floor(i / cols), c = i % cols;
+      var rowCount = Math.min(cols, nA - r * cols);
+      var rowW = rowCount * AGENT_W + Math.max(0, rowCount - 1) * 20;
+      var ax = cx - rowW/2 + AGENT_W/2 + c * (AGENT_W + 20);
+      var ay = agentBaseY + r * (AGENT_H + 20);
+      nodes.push({id:'agent:' + g.agents[i].name, kind:'agent', w:AGENT_W, h:AGENT_H, data:g.agents[i], x:ax, y:ay});
+    }
+  };
+  var layer1Y = 52/2 + GAP_Y + PROJ_H/2;
+  topItems.forEach(function(it){
+    var centerX = curX + it.w / 2;
+    if(it.type === 'proj'){
+      var pn = it.node, pk = pn.data.key, keys = perProj[pk] || [];
+      pn.x = centerX; pn.y = layer1Y;
+      var cSum = 0; keys.forEach(function(k, idx){ cSum += clientLayout[k].w + (idx > 0 ? GAP_X : 0); });
+      var cCurX = centerX - cSum / 2;
+      var layer2Y = layer1Y + PROJ_H/2 + GAP_Y + CLIENT_H/2;
+      keys.forEach(function(k){
+        var cw = clientLayout[k].w;
+        placeClientTree(k, cCurX + cw/2, layer2Y);
+        cCurX += cw + GAP_X;
+      });
+    } else {
+      placeClientTree(it.key, centerX, layer1Y);
+    }
+    curX += it.w + GAP_X * 1.2;
+  });
+  nodes.forEach(function(n){
+    if(topoState.pinned && topoState.pinned[n.id] && topoState.positions[n.id]){
+      n.x = topoState.positions[n.id].x; n.y = topoState.positions[n.id].y;
+    }
+  });
+  topoResolveOverlaps(nodes, topoState.pinned, 24, 20);
+  nodes.forEach(function(n){ topoState.positions[n.id] = {x:n.x, y:n.y}; });
+  var nodeById = {}; nodes.forEach(function(n){ nodeById[n.id]=n; });
+  var edges = [];
+  projList.forEach(function(p){ edges.push({from:'hub', to:'proj:'+p.key, cls:'proj'}); });
+  clusterOrder.forEach(function(key){
+    var g = clusters[key], cid = 'client:' + key;
+    edges.push({from:nodeById['proj:'+g.pk] ? 'proj:'+g.pk : 'hub', to:cid, cls:'client'});
+    g.agents.forEach(function(a){
+      edges.push({from:cid, to:'agent:'+a.name, cls:num(a.locks)>0 ? 'lock' : (a.busy ? 'active' : 'idle')});
+    });
+  });
+  conflicts.forEach(function(c){
+    var ags = c.agents || [];
+    if(ags.length >= 2 && nodeById['agent:'+ags[0]] && nodeById['agent:'+ags[1]]){
+      edges.push({from:'agent:'+ags[0], to:'agent:'+ags[1], cls:'conflict'});
+    }
+  });
+  if(typeof hvAugmentTopoEdges === 'function') hvAugmentTopoEdges(data, nodeById, edges);
+  topoState.nodes = nodes; topoState.edges = edges;
+}
+function topoBindEvents(){
+  if(topoState.bound) return;
+  var wrap = $('topology'); if(!wrap) return;
+  topoState.bound = true;
+  wrap.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var rect=wrap.getBoundingClientRect(), mx=e.clientX-rect.left, my=e.clientY-rect.top, nz=topoClamp(topoState.zoom*(e.deltaY<0?1.12:1/1.12));
+    topoState.panX = mx-(mx-topoState.panX)*(nz/topoState.zoom); topoState.panY = my-(my-topoState.panY)*(nz/topoState.zoom);
+    topoState.zoom = nz; topoApplyTransform();
+  }, {passive:false});
+  wrap.addEventListener('pointerdown', function(e){
+    if(e.target.closest('.topo-bar')) return;
+    var g = e.target.closest('.topo-g');
+    if(g){
+      var nid=g.getAttribute('data-nid'), node=topoState.nodes.filter(function(n){ return n.id===nid; })[0];
+      if(!node) return;
+      g.classList.add('dragging'); topoState.drag={type:'node',node:node,g:g,sx:e.clientX,sy:e.clientY,ox:node.x,oy:node.y}; return;
+    }
+    wrap.classList.add('panning'); topoState.drag={type:'pan',sx:e.clientX,sy:e.clientY,ox:topoState.panX,oy:topoState.panY};
+  });
+  window.addEventListener('pointermove', function(e){
+    var d = topoState.drag; if(!d) return;
+    if(d.type==='pan'){ topoState.panX=d.ox+(e.clientX-d.sx); topoState.panY=d.oy+(e.clientY-d.sy); topoApplyTransform(); return; }
+    var nx=d.ox+(e.clientX-d.sx)/topoState.zoom, ny=d.oy+(e.clientY-d.sy)/topoState.zoom;
+    d.node.x=nx; d.node.y=ny; topoState.positions[d.node.id]={x:nx,y:ny}; topoState.pinned[d.node.id]=true;
+    d.g.setAttribute('transform', 'translate('+nx.toFixed(1)+','+ny.toFixed(1)+')');
+    var nodeById={}; topoState.nodes.forEach(function(n){ nodeById[n.id]=n; });
+    wrap.querySelectorAll('path[data-from]').forEach(function(p){
+      var f=p.getAttribute('data-from'), to=p.getAttribute('data-to');
+      if((f===d.node.id||to===d.node.id)&&nodeById[f]&&nodeById[to]) p.setAttribute('d', topoEdgePath(nodeById[f],nodeById[to]));
+    });
+    if(typeof hvTopoSyncEdgeBadge === 'function') hvTopoSyncEdgeBadge(wrap, nodeById, d.node.id);
+  });
+  window.addEventListener('pointerup', function(){
+    if(!topoState.drag) return;
+    if(topoState.drag.g) topoState.drag.g.classList.remove('dragging');
+    wrap.classList.remove('panning'); topoState.drag=null;
+  });
+  wrap.addEventListener('mousemove', function(e){ topoTipMove(e, wrap); });
+  wrap.addEventListener('mouseleave', function(){ var tip=$('topo-tip'); if(tip) tip.style.display='none'; });
+  wrap.addEventListener('click', function(e){
+    var btn=e.target.closest('[data-topo-act]'); if(!btn) return;
+    var act=btn.getAttribute('data-topo-act');
+    if(act==='in'||act==='out'){
+      var rect=wrap.getBoundingClientRect(), cx=(rect.width||640)/2, cy=(rect.height||390)/2, nz=topoClamp(topoState.zoom*(act==='in'?1.2:1/1.2));
+      topoState.panX=cx-(cx-topoState.panX)*(nz/topoState.zoom); topoState.panY=cy-(cy-topoState.panY)*(nz/topoState.zoom);
+      topoState.zoom=nz; topoApplyTransform();
+    } else if(act==='fit'){ topoFitView(); }
+    else if(act==='relayout'){ topoState.positions={}; topoState.pinned={}; topoState.fitted=false; if(topoState.lastData) renderTopology(topoState.lastData); }
+    else if(act==='mode'){
+      topoState.mode=topoState.mode==='smart'?'active':(topoState.mode==='active'?'all':'smart');
+      topoState.fitted=false; if(topoState.lastData) renderTopology(topoState.lastData);
+    }
+  });
+}
+function topoTaskLine(tk){
+  var bits = []; if(tk.status==='waiting') bits.push(state.lang==='zh'?'排队':'WAIT'); if(num(tk.remainingMin)>0) bits.push(num(tk.remainingMin)+'m'); if(tk.stale) bits.push('STALE');
+  return '<div class="topo-tip-task">#'+num(tk.id)+' '+esc(short(tk.title||'',44))+(bits.length?' <span class="topo-tip-dim">'+bits.join(' · ')+'</span>':'')+'</div>';
+}
+function topoTipHtml(n){
+  var tk = topoState.taskById || {};
+  if(n.kind === 'agent'){
+    if(typeof hvTopoTipHtml === 'function') return hvTopoTipHtml(n, tk, topoState.lastData);
+    var a = n.data || {}, out = ['<div class="topo-tip-title">'+esc(a.name||'agent')+'</div>'];
+    var meta = []; if(a.harness) meta.push(esc(a.harness)); if(a.model) meta.push(esc(a.model));
+    if(meta.length) out.push('<div class="topo-tip-dim">'+meta.join(' · ')+'</div>');
+    var ids = a.taskIds || [];
+    if(!ids.length) out.push('<div class="topo-tip-dim">'+(state.lang==='zh'?'空闲 · 无在办任务':'Idle · no active task')+'</div>');
+    ids.slice(0,5).forEach(function(id){ var t0 = tk[id]; out.push(t0 ? topoTaskLine(t0) : '<div class="topo-tip-task">#'+num(id)+'</div>'); });
+    if(ids.length > 5) out.push('<div class="topo-tip-dim">+'+(ids.length-5)+' more</div>');
+    return out.join('');
+  }
+  if(n.kind === 'client'){
+    var rows = (n.data && n.data.agents) || [];
+    if(!rows.length) return '';
+    var res = ['<div class="topo-tip-title">'+esc(((n.data||{}).harness||'client').toUpperCase())+' · '+rows.length+' AGENT'+(rows.length>1?'S':'')+'</div>'];
+    rows.slice(0,6).forEach(function(a){
+      var ids = a.taskIds || [], t0 = ids.length ? tk[ids[0]] : null;
+      res.push('<div class="topo-tip-task"><span class="topo-tip-agent">'+esc(short(a.name||'agent',16))+'</span> '+
+        (t0 ? '#'+num(t0.id)+' '+esc(short(t0.title||'',34)) : '<span class="topo-tip-dim">'+(state.lang==='zh'?'空闲':'idle')+'</span>')+'</div>');
+    });
+    if(rows.length > 6) res.push('<div class="topo-tip-dim">+'+(rows.length-6)+' agents</div>');
+    return res.join('');
+  }
+  return '';
+}
+function topoTipMove(e, wrap){
+  var tip = $('topo-tip'); if(!tip) return;
+  if(topoState.drag){ tip.style.display='none'; return; }
+  var g = e.target.closest && e.target.closest('.topo-g');
+  var n = g ? topoState.nodes.filter(function(x){ return x.id===g.getAttribute('data-nid'); })[0] : null;
+  var edgeEl = (!n && e.target.closest) ? e.target.closest('.topo-link.handoff, .topo-handoff-badge') : null;
+  var html = n ? topoTipHtml(n) : (edgeEl && typeof hvTopoEdgeTipHtml === 'function' ? hvTopoEdgeTipHtml(edgeEl, topoState.lastData) : ''); if(!html){ tip.style.display='none'; return; }
+  tip.innerHTML = html; tip.style.display = 'block';
+  var r=wrap.getBoundingClientRect(), x=e.clientX-r.left+14, y=e.clientY-r.top+14;
+  if(x+tip.offsetWidth>r.width-8) x=e.clientX-r.left-tip.offsetWidth-12;
+  if(y+tip.offsetHeight>r.height-8) y=e.clientY-r.top-tip.offsetHeight-12;
+  tip.style.left=Math.max(4,x)+'px'; tip.style.top=Math.max(4,y)+'px';
+}
+function renderTopology(data){
+  topoState.lastData = data;
+  var taskById = {};
+  (data.tasks||[]).concat(data.queue||[]).forEach(function(tk){ taskById[tk.id] = tk; });
+  topoState.taskById = taskById;
+  topoBindEvents();
+  topoBuildGraph(data);
+  var nodeById = {}; topoState.nodes.forEach(function(n){ nodeById[n.id]=n; });
+  var svg = [
+    '<svg role="img" aria-label="'+esc(t('mesh.aria'))+'">',
+    '<defs>',
+    '<pattern id="topo-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="translate('+topoState.panX.toFixed(1)+','+topoState.panY.toFixed(1)+') scale('+topoState.zoom.toFixed(3)+')">',
+    '<circle cx="12" cy="12" r="1.05" class="topo-grid-dot"/>',
+    '</pattern>',
+    '<radialGradient id="topo-hub-aura" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#6366f1" stop-opacity=".18"/><stop offset="48%" stop-color="#06b6d4" stop-opacity=".07"/><stop offset="100%" stop-color="#6366f1" stop-opacity="0"/></radialGradient>',
+    '<linearGradient id="topo-hub-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563eb"/><stop offset="55%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#6366f1"/></linearGradient>',
+    (typeof hvTopoDefs === 'function' ? hvTopoDefs() : ''),
+    '</defs>',
+    '<rect width="100%" height="100%" fill="url(#topo-dot-grid)"/>',
+    '<g id="topo-viewport" transform="translate('+topoState.panX.toFixed(1)+','+topoState.panY.toFixed(1)+') scale('+topoState.zoom.toFixed(3)+')">',
+    '<circle cx="0" cy="0" r="220" fill="url(#topo-hub-aura)" class="topo-hub-aura"/>'
+  ];
+  topoState.edges.forEach(function(e){
+    var a = nodeById[e.from], b = nodeById[e.to];
+    if(a && b){
+      var mEnd = String(e.cls||'').indexOf('handoff')>=0 ? ' marker-end="url(#topo-handoff-arrow)"' : '';
+      svg.push('<path class="topo-link '+e.cls+'" data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'" d="'+topoEdgePath(a,b)+'"'+mEnd+'/>');
+      if(typeof hvTopoEdgeExtra === 'function') svg.push(hvTopoEdgeExtra(e, a, b));
+    }
+  });
+  topoState.nodes.forEach(function(n){
+    svg.push('<g class="topo-g" data-nid="'+esc(n.id)+'" transform="translate('+n.x.toFixed(1)+','+n.y.toFixed(1)+')">');
+    if(n.kind === 'hub'){
+      svg.push('<rect class="topo-center" rx="12" x="'+(-n.w/2)+'" y="'+(-n.h/2)+'" width="'+n.w+'" height="'+n.h+'"/><circle cx="'+(-n.w/2+14)+'" cy="0" r="4" fill="#93c5fd"/><text class="topo-center-text" x="4" y="-4" text-anchor="middle">ALLHARNESS</text><text class="topo-center-text" x="4" y="13" text-anchor="middle" style="opacity:.88">'+esc(t('mesh.controlHub'))+'</text>');
+    } else if(n.kind === 'project'){
+      var p = n.data || {};
+      svg.push('<rect class="topo-proj" rx="10" x="'+(-n.w/2)+'" y="'+(-n.h/2)+'" width="'+n.w+'" height="'+n.h+'"/><rect rx="2" x="'+(-n.w/2+10)+'" y="'+(-n.h/2)+'" width="'+(n.w-20)+'" height="3" fill="#3b82f6" opacity="0.85"/><text class="topo-badge" x="0" y="-7" text-anchor="middle">PROJECT</text><text class="topo-text" x="0" y="9" text-anchor="middle">'+esc(short(p.label||p.key||'project',18))+'</text>');
+    } else if(n.kind === 'client'){
+      var h = n.data || {}, hc = harnessColor(h.harness||'');
+      var sub = h.standby ? t('mesh.standby') : (num(h.count)+' AGENT'+(num(h.count)>1?'S':''));
+      svg.push('<rect class="topo-client-bg" rx="10" x="'+(-n.w/2)+'" y="'+(-n.h/2)+'" width="'+n.w+'" height="'+n.h+'"/><rect rx="10" x="'+(-n.w/2)+'" y="'+(-n.h/2)+'" width="'+n.w+'" height="'+n.h+'" fill="'+hc+'14" stroke="'+hc+'" stroke-width="1.5"/><rect rx="2" x="'+(-n.w/2+12)+'" y="'+(-n.h/2)+'" width="'+(n.w-24)+'" height="3" fill="'+hc+'" opacity="0.9"/><circle cx="'+(-n.w/2+12)+'" cy="-6" r="3.2" fill="'+hc+'"/><text x="4" y="-3" text-anchor="middle" style="font:800 11px var(--mono);fill:'+hc+'">'+esc(short((h.label||h.harness||'client').toUpperCase(),16))+'</text><text class="topo-dim" x="0" y="14" text-anchor="middle">'+esc(sub)+'</text>');
+    } else {
+      var a = n.data || {}, st = num(a.locks)>0 ? 'lock' : (a.stale ? 'stale' : (a.busy ? 'active' : 'idle'));
+      var extraNode = typeof hvTopoNodeExtra === 'function' ? hvTopoNodeExtra(n) : '';
+      svg.push('<rect class="topo-node '+st+'" rx="9" x="'+(-n.w/2)+'" y="'+(-n.h/2)+'" width="'+n.w+'" height="'+n.h+'"/><circle cx="'+(-n.w/2+10)+'" cy="'+(extraNode?-7:0)+'" r="3.4" fill="'+harnessColor(a.harness||'')+'"/><text class="topo-text" x="3" y="'+(extraNode?-9:-4)+'" text-anchor="middle">'+esc(short(a.name||'agent',18))+'</text><text class="topo-dim" x="0" y="'+(extraNode?7:13)+'" text-anchor="middle">'+num(a.active)+' ACT · '+num(a.locks)+' LOCK'+(a.busy?'':' · IDLE')+'</text>'+extraNode);
+    }
+    svg.push('</g>');
+  });
+  var modeLabel = topoState.mode === 'active' ? t('mesh.modeActive') : (topoState.mode === 'all' ? t('mesh.modeAll') : t('mesh.modeSmart'));
+  svg.push('</g></svg>');
+  var counts = data.counts || {};
+  var pillCls = topoState.standby ? ' standby' : '';
+  var pillTxt = topoState.standby ? t('mesh.standbyPill') : t('mesh.activePill', {active:num(counts.active), locks:num(counts.locked)});
+  svg.push('<div class="topo-status-pill'+pillCls+'"><span class="dot"></span><span>'+esc(pillTxt)+'</span></div>');
+  svg.push('<div class="topo-legend"><span><i class="topo-dot-i" style="background:var(--accent)"></i>'+esc(t('mesh.legendProj'))+'</span><span><i class="topo-dot-i" style="background:var(--ink-2)"></i>'+esc(t('mesh.legendClient'))+'</span><span><i class="topo-dot-i" style="background:var(--ok)"></i>'+esc(t('mesh.legendActive'))+'</span><span><i class="topo-dot-i" style="background:var(--danger)"></i>'+esc(t('mesh.legendLock'))+'</span><span><i class="topo-dot-i" style="background:#22d3ee"></i>'+esc(state.lang==='zh'?'交接接管':'Handoff')+'</span><span><i class="topo-dot-i" style="background:var(--dim)"></i>'+esc(t('mesh.legendIdle'))+'</span></div>');
+  svg.push('<div class="topo-bar"><button class="topo-btn" type="button" data-topo-act="mode">'+esc(modeLabel)+'</button><button class="topo-btn" type="button" data-topo-act="relayout">'+esc(t('mesh.relayout'))+'</button><button class="topo-btn" type="button" data-topo-act="out">−</button><button class="topo-btn" type="button" id="topo-zoom-val" data-topo-act="fit">'+Math.round(topoState.zoom*100)+'%</button><button class="topo-btn" type="button" data-topo-act="in">+</button><button class="topo-btn" type="button" data-topo-act="fit">'+esc(t('mesh.fit'))+'</button></div>');
+  svg.push('<div class="topo-tip" id="topo-tip"></div>');
+  $('topology').innerHTML = svg.join('');
+  if(!topoState.fitted) topoFitView();
+  $('mesh-meta').textContent = (data.agents||[]).length + ' AGENTS · ' + (data.links||[]).length + ' LINKS · ' + topoState.nodes.length + ' NODES';
+}
+function renderRecent(data){
+  var pg = state.recentPage || null;
+  var failed = !!(pg && pg.ok === false && state.recentPageError);
+  var fallbackRows = (data.recent || []).filter(function(task){ return task.status==='done'; }).slice().reverse().slice(0, RECENT_PAGE_SIZE);
+  var useArchive = !!(pg && !failed);
+  var rows = useArchive ? (pg.items || []) : fallbackRows;
+  var total = useArchive ? num(pg.total) : rows.length;
+  var pages = useArchive ? Math.max(1, num(pg.pages) || 1) : 1;
+  var pageNo = useArchive ? Math.max(1, num(pg.page) || 1) : 1;
+  var meta = $('recent-meta');
+  if(meta) meta.textContent = state.recentLoading ? 'SQLITE LOADING…' : (useArchive ? ('SQLITE '+(num(pg.queryMs) || 0)+'ms · '+total+' DONE') : (failed ? 'LIVE CACHE · RETRY' : 'LIVE CACHE'));
+  var errorHtml = failed ? '<div class="notice" style="margin-bottom:8px">'+esc(t('tasks.loadFailed',{err:state.recentPageError}))+'</div>' : '';
+  if(state.recentPageError && !rows.length){
+    $('recent-list').innerHTML = '<div class="empty">'+esc(t('tasks.loadFailed',{err:state.recentPageError}))+'</div>';
+    return;
+  }
+  if(!rows.length){
+    $('recent-list').innerHTML = '<div class="empty">'+esc(t('recent.empty'))+'</div>';
+    return;
+  }
+  var html = '<div class="paged-scroll">' + errorHtml + '<table class="table"><thead><tr><th>#</th><th>'+t('table.client')+'</th><th>'+t('table.task')+'</th><th>'+t('table.status')+'</th></tr></thead><tbody>' + rows.map(function(task){
+    var th = task.activeHarness || (task.client && task.client.harness) || inferHarnessFromActor(task.agent);
+    var when = String(task.closedAt || task.updatedAt || '').slice(5, 16);
+    var sub = '<div class="dim mono" style="font-size:10px;margin-top:2px">'+esc(task.project || '')+(when ? ' · '+esc(when) : '')+'</div>';
+    return '<tr data-select-task="'+esc(task.id)+'" style="cursor:pointer"><td class="mono">#'+esc(task.id)+'</td><td><span class="event-actor">'+harnessBadgeHtml(th,{compact:true})+'<span class="mono dim">'+esc(task.agent)+'</span></span></td><td>'+esc(short(task.title,34))+sub+'</td><td class="'+(task.status==='done'?'green-text':'red-text')+' mono">'+esc(task.status)+'</td></tr>';
+  }).join('') + '</tbody></table></div>';
+  if(useArchive){
+    html += '<div class="pager"><span>SQLite '+(num(pg.queryMs) || 0)+'ms</span><div style="display:flex;align-items:center;gap:6px">'+
+      '<button class="btn sm" type="button" data-recent-page="'+(pageNo-1)+'"'+(pageNo<=1?' disabled':'')+'>'+esc(t('page.previous'))+'</button>'+
+      '<span class="dim mono" style="font-size:11px">'+esc(t('page.summary',{page:pageNo,pages:pages,total:total}))+'</span>'+
+      '<button class="btn sm" type="button" data-recent-page="'+(pageNo+1)+'"'+(pageNo>=pages?' disabled':'')+'>'+esc(t('page.next'))+'</button></div></div>';
+  }else{
+    html += '<div class="pager"><span>'+esc(t('page.clientFilter'))+'</span><span class="dim mono" style="font-size:11px">'+esc(t('page.summary',{page:1,pages:1,total:total}))+'</span></div>';
+  }
+  $('recent-list').innerHTML = html;
+}
+function refreshRecentPage(page, force){
+  var target = Math.max(1, num(page || state.recentPageNo || 1));
+  if(!force && state.recentPage && target === (num(state.recentPage.page) || 1) && state.recentRevision === state.revision) return Promise.resolve();
+  state.recentPageNo = target;
+  state.recentLoading = true;
+  renderRecent(state.board || {recent:[]});
+  var request = ++state.recentRequest;
+  var qs = 'status=done&sort=updated_desc&page='+target+'&pageSize='+RECENT_PAGE_SIZE+
+    '&project='+encodeURIComponent(state.project || '');
+  return fetchJson('/_board/api/tasks?'+qs, {headers:headers()}, 6500).then(function(res){
+    if(request !== state.recentRequest) return;
+    state.recentLoading = false;
+    if(res.ok){
+      state.recentPageError = '';
+      state.recentPage = res.body;
+      state.recentPageNo = num(res.body.page) || target;
+      state.recentRevision = num(res.body.revision) || state.revision;
+    }else{
+      state.recentPageError = res.status ? ('HTTP '+res.status) : (res.error || 'offline');
+      if(!state.recentPage) state.recentPage = {ok:false,total:0,page:target,pageSize:RECENT_PAGE_SIZE,pages:1,items:[]};
+    }
+    renderRecent(state.board || {recent:[]});
+  });
+}
+function overviewSub(){
+  var btn = document.querySelector('#view-overview [data-subtab].active');
+  return btn ? btn.getAttribute('data-subtab') : 'active';
+}
+function refreshOverviewPanel(force){
+  if(state.view !== 'overview') return;
+  var sub = overviewSub();
+  if(sub === 'handoff') refreshRecentPage(null, !!force);
+  else if(sub === 'events') refreshEventsRecent(null, !!force);
+}
+function renderDirectory(data){
+  var rows = (data.directory||[]).slice().sort(function(a,b){ return (b.tasks||0)-(a.tasks||0); }).slice(0,14);
+  $('directory-meta').textContent = rows.length + ' CLIENTS';
+  if(!rows.length){ $('directory-list').innerHTML='<div class="empty">'+esc(t('directory.empty'))+'</div>'; return; }
+  $('directory-list').innerHTML = '<div class="rows">' + rows.map(function(r){
+    return '<div class="row"><span class="k">'+esc(r.harness||'agent')+'</span><span class="v"><span class="event-actor">'+harnessBadgeHtml(r.harness,{compact:true})+'<b>'+esc(r.name)+'</b></span> <span class="dim">'+esc(r.label||'')+(r.model?' · '+esc(r.model):'')+'</span></span><span class="n">'+num(r.tasks)+'T / '+num(r.done)+'D</span></div>';
+  }).join('') + '</div>';
+}
+// renderHarnessCatalog 已拆到 cockpit/harness-catalog.js（顶部选择条 + 单客户端详情面板）
+function renderRuns(){
+  var rp = state.runsPage;
+  var items = (rp && rp.items) || (state.board && state.board.activeRuns) || [];
+  $('runs-meta').textContent = (rp ? rp.total : items.length) + ' RUNS';
+  if(!items.length){ $('runs-list').innerHTML='<div class="empty">'+esc(t('runs.empty'))+'</div>'; return; }
+  $('runs-list').innerHTML = '<div class="rows">' + items.slice(0,15).map(function(r){
+    var cls = r.status==='succeeded'?'green':(r.status==='running'?'blue':(r.status==='failed'?'red':''));
+    return '<div class="row" data-open-run-detail="'+r.id+'" style="cursor:pointer"><span class="k">#'+r.id+' · T#'+r.taskId+'</span><span class="v">'+harnessBadgeHtml(r.harness,{compact:true})+' <span class="dim mono">['+esc(r.execMode)+']</span> <span class="chip '+cls+'">'+esc(r.status)+'</span></span><span class="n">'+(r.durationMs?(r.durationMs/1000).toFixed(1)+'s':'--')+' · '+gatewayIcon('open')+'</span></div>';
+  }).join('') + '</div>';
+}
+function renderEvents(){
+  var pg = state.eventsPage || null;
+  var failed = !!(pg && pg.ok === false && state.eventsPageError);
+  var items = (pg && !failed) ? (pg.items || []) : (state.eventsRecent || []);
+  var total = (pg && !failed) ? num(pg.total) : items.length;
+  var pages = (pg && !failed) ? Math.max(1, num(pg.pages) || 1) : 1;
+  var pageNo = (pg && !failed) ? Math.max(1, num(pg.page) || 1) : 1;
+  $('events-meta').textContent = state.eventsLoading ? 'SQLITE LOADING…' : ((pg && !failed) ? ('SQLITE '+(num(pg.queryMs)||0)+'ms · '+total+' EVENTS · REV #'+state.revision) : ('REV #'+state.revision));
+  if(state.eventsPageError && !items.length){ $('events-list').innerHTML='<div class="empty">'+esc(t('tasks.loadFailed',{err:state.eventsPageError}))+'</div>'; return; }
+  if(!items.length){ $('events-list').innerHTML='<div class="empty">'+esc(t('events.empty'))+'</div>'; return; }
+  var html = '<div class="paged-scroll"><div class="rows">' + items.map(function(e){
+    var eh=eventHarness(e); return '<div class="row"><span class="k">rev#'+e.revision+'</span><span class="v"><b>'+esc(e.type)+'</b> '+(e.taskId?'<span class="mono">Task #'+e.taskId+'</span> ':'')+'<span class="event-actor">'+harnessBadgeHtml(eh,{compact:true})+'<span class="dim">'+esc(eventActorLabel(e))+'</span></span></span><span class="n">'+esc(e.at||'')+'</span></div>';
+  }).join('') + '</div></div>';
+  if(pg && !failed){
+    html += '<div class="pager"><span>SQLite '+(num(pg.queryMs)||0)+'ms</span><div style="display:flex;align-items:center;gap:6px">'+
+      '<button class="btn sm" type="button" data-events-page="'+(pageNo-1)+'"'+(pageNo<=1?' disabled':'')+'>'+esc(t('page.previous'))+'</button>'+
+      '<span class="dim mono" style="font-size:11px">'+esc(t('page.summary',{page:pageNo,pages:pages,total:total}))+'</span>'+
+      '<button class="btn sm" type="button" data-events-page="'+(pageNo+1)+'"'+(pageNo>=pages?' disabled':'')+'>'+esc(t('page.next'))+'</button></div></div>';
+  }
+  $('events-list').innerHTML = html;
+}
+function renderStorage(){
+  var s = state.storageStats || (state.board && state.board.storage);
+  if(!s){ $('storage-panel').innerHTML='<div class="empty">'+esc(t('storage.unavailable'))+'</div>'; return; }
+  $('storage-meta').textContent = (s.engine || 'sqlite-wal').toUpperCase();
+  $('storage-panel').innerHTML =
+    '<div class="row"><span class="k">ENGINE</span><span class="v mono">'+esc(s.engine)+'</span><span class="n">REV #'+num(s.revision)+'</span></div>'+
+    '<div class="row"><span class="k">TASKS</span><span class="v mono">'+esc(t('storage.total',{total:num(s.tasksTotal),active:num(s.tasksActive)}))+'</span><span class="n">'+num(s.messagesTotal)+' msgs</span></div>'+
+    '<div class="row"><span class="k">RUNS</span><span class="v mono">'+esc(t('storage.runsTotal',{total:num(s.runsTotal),active:num(s.runsActive)}))+'</span><span class="n">'+Math.round(num(s.dbSizeBytes)/1024)+' KB</span></div>';
+}
+function renderActiveOverview(data){
+  var rows = (data.tasks || []).filter(function(task){ return task.status === 'active'; });
+  $('active-count').textContent = t('active.count',{count:rows.length});
+  if(!rows.length){
+    $('active-list').innerHTML = '<div class="empty">'+esc(t('active.empty'))+'</div>';
+    return;
+  }
+  $('active-list').innerHTML = rows.map(function(task){
+    var id = num(task.id);
+    var scopeItems = task.scope || [];
+    var scope = scopeItems.slice(0,4).map(esc).join(' · ');
+    if(num(task.scopeCount) > scopeItems.length) scope += ' (+'+(num(task.scopeCount)-scopeItems.length)+')';
+    var cls = 'active-row' + (task.stale ? ' stale' : '');
+    return '<div class="'+cls+'" data-select-task="'+id+'" title="'+esc(t('active.open'))+'">'+
+      '<div class="active-main">'+
+        '<div class="task-top"><div class="active-title">#'+id+' '+esc(task.title||'untitled')+'</div><div class="actions"><button class="btn sm" type="button" data-act="pin" data-id="'+id+'">'+t('action.pin')+'</button></div></div>'+
+        '<div class="task-meta">'+statusChip(task)+(task.agent?'<span class="task-agent" title="'+esc(task.agent)+'">'+esc(task.agent)+'</span>':'')+'</div>'+
+        '<div class="active-summary">'+esc(detailSummary(task))+'</div>'+
+        (scope ? '<div class="active-scope">'+scope+'</div>' : '')+
+        leaseBar(task)+
+      '</div>'+
+      '<div class="active-client"><div class="active-kv">'+esc(t('active.client'))+'</div>'+clientLineHtml(task)+
+        '<div class="active-client-meta">'+esc(task.status)+' · '+esc(task.project||boardProject())+' · '+esc(t('status.remaining',{min:num(task.remainingMin)}))+'</div>'+
+      '</div>'+
+    '</div>';
+  }).join('');
+}
+function renderBoard(data){
+  state.board = data;
+  if(data.defaultProject) state.defaultProject = data.defaultProject;
+  if(data.revision){ state.revision = data.revision; if(num(data.revision) > num(state.liveRevision)) state.liveRevision = data.revision; }
+  if(data.harnesses && data.harnesses.items){ state.harnesses = data.harnesses; if(typeof saveCachedHarnesses==='function') saveCachedHarnesses(data.harnesses); }
+  if(data.storage) state.storageStats = data.storage;
+  if(typeof gpSyncCatalog==='function') gpSyncCatalog(data, state.hubProjects);
+  var vd = typeof gpFilterBoardData==='function' ? gpFilterBoardData(data) : data;
+  var counts = vd.counts || {};
+  $('m-active').textContent = num(counts.active);
+  $('m-agents').textContent = num(counts.agents);
+  $('m-locks').textContent = num(counts.locked);
+  var liveConf = counts.liveConflictClusters != null ? num(counts.liveConflictClusters) : (vd.conflictClusters ? vd.conflictClusters.filter(function(cl){ return cl.relation !== 'merge_watch'; }).length : (vd.conflicts||[]).filter(function(c){ return !c.isolated; }).length);
+  $('m-conflicts').textContent = liveConf;
+  $('nb-tasks').textContent = num(counts.active) + num(counts.waiting);
+  $('nb-runs').textContent = (vd.activeRuns||[]).length;
+  $('nb-locks').textContent = num(counts.locked) + num(counts.waiting);
+  if(data.registeredProjects) $('nb-projects').textContent = (typeof gpIsLocked==='function' && gpIsLocked()) ? (vd.registeredProjects||[]).length : data.registeredProjects.length;
+  $('nb-role').textContent = state.role === 'operator' ? 'OP' : 'VIEW';
+  $('board-asof').textContent = 'REV #' + state.revision + ' · ' + esc(data.asOf||'--');
+  // 冲突数变多要主动喊人（按项目隔离基准，仅统计主仓实时冲突）
+  var pKey = (typeof gpCurrentProject==='function' && gpCurrentProject()) || '_all';
+  state.prevConflictsByProject = state.prevConflictsByProject || {};
+  var prevConf = state.prevConflictsByProject[pKey];
+  if(prevConf !== undefined && liveConf > prevConf) toast(t('conflict.newAlert',{n:liveConf}), true);
+  state.prevConflictsByProject[pKey] = liveConf;
+  renderConflicts(vd.conflicts || [], vd);
+  renderPinnedBar(); if(typeof gwNoticesSync==='function') gwNoticesSync(data.notices);
+  state.dirtyViews = {overview:true, topology:true, harnesses:true, ops:true};
+  renderViewData(state.view);
+  if(!state.supportsPagedApi) applyClientFallbackTasks();
+}
+function renderViewData(v){
+  var data = typeof gpFilterBoardData==='function' ? gpFilterBoardData(state.board) : state.board;
+  if(!data) return;
+  if(state.dirtyViews) state.dirtyViews[v] = false;
+  if(v==='overview'){ renderActiveOverview(data); renderHandoff(data); renderRecent(data); }
+  else if(v==='topology'){ renderQueue(data); renderTopology(data); renderProjects(data); renderHeat(data); }
+  else if(v==='harnesses'){ renderDirectory(data); renderHarnessCatalog(); }
+  else if(v==='ops'){ renderStorage(); }
+}
+function applyClientFallbackTasks(){
+  if(!state.board){
+    // 看板本体也没拿到：渲染可见失败态，而不是无限“连接中”
+    state.tasksPage = {ok:false, total:0, page:1, pageSize:state.pageSize, pages:1, items:[]};
+    renderTasks();
+    return;
+  }
+  var rows = (state.board.tasks||[]).concat(state.board.queue||[]);
+  var q = (state.q||'').toLowerCase();
+  if(state.clientFamily) rows = rows.filter(function(task){ return taskClientFamily(task)===state.clientFamily; });
+  if(state.project) rows = rows.filter(function(task){ return (task.project||boardProject())===state.project; });
+  if(state.status==='active') rows = rows.filter(function(task){ return task.status==='active' && !task.stale; });
+  if(state.status==='stale') rows = rows.filter(function(task){ return !!task.stale; });
+  if(state.status==='exclusive') rows = rows.filter(function(task){ return task.mode==='exclusive'; });
+  if(q) rows = rows.filter(function(task){ return JSON.stringify(task).toLowerCase().indexOf(q)>=0; });
+  var pages = Math.max(1, Math.ceil(rows.length/state.pageSize));
+  if(state.page > pages) state.page = pages;
+  var start = (state.page-1)*state.pageSize;
+  state.tasksPage = {ok:true, total:rows.length, page:state.page, pageSize:state.pageSize, pages:pages, items:rows.slice(start, start+state.pageSize)};
+  renderTasks();
+}
+function renderDeploy(){
+  var d = state.deployFull && state.deployFull.ok ? unwrap(state.deployFull.body) : null;
+  var pub = state.deploy && state.deploy.ok ? state.deploy.body : null;
+  if(!d && !pub){ $('deploy-panel').innerHTML='<div class="empty">'+esc(t('deploy.unavailable'))+'</div>'; $('s-deploy').textContent=t('deploy.offline'); return; }
+  var payload = d || pub || {}, round = payload.round || null, q = num(payload.queueLength), stage = (round && round.stage) || {}, pct = num(stage.pct);
+  $('s-deploy').textContent = 'DEPLOY: ' + (round ? (stage.label||round.status||'RUN')+' '+pct+'%' : (q?'QUEUED '+q:'IDLE'));
+  $('deploy-meta').textContent = (payload.workerAlive===false?t('deploy.workerDown'):t('deploy.workerLive')) + ' · QUE ' + q;
+  var html = '<div class="task-top"><b>'+esc(round?('ROUND #'+(round.id||'—')+' · '+(round.status||'')):t('deploy.idle'))+'</b><span class="mono">'+pct+'%</span></div><div class="pct"><i style="width:'+Math.max(0,Math.min(100,pct))+'%"></i></div><div class="dim mono" style="font-size:11px">'+esc(stage.label||t('deploy.noRound'))+'</div>';
+  if(d && d.requests && d.requests.length){
+    html += '<div class="rows" style="margin-top:8px">'+d.requests.slice(-4).reverse().map(function(r){ return '<div class="row"><span class="k">#'+esc(r.id)+'</span><span class="v">'+esc(r.agent)+' · '+esc(r.task)+'</span><span class="n">'+esc(r.status)+'</span></div>'; }).join('')+'</div>';
+  }
+  $('deploy-panel').innerHTML = html;
+}
+function renderBackend(){
+  var ok = state.backend && state.backend.ok;
+  $('s-backend').innerHTML = '<span class="dot '+(ok?'ok':'bad')+'"></span><span>'+esc(ok?t('status.backendOnline'):t('status.backendOffline'))+'</span>';
+}
+function renderSkills(){
+  var st=state.skills, rows=state.skillRows;
+  if(!st||!st.ok){ $('s-ccp').textContent='CCP: OFF'; $('skills-panel').innerHTML='<div class="empty">'+esc(t('skills.loginRequired'))+'</div>'; return; }
+  var s=unwrap(st.body)||{};
+  $('s-ccp').textContent = 'CCP: ' + (s.enabled ? (num(s.sharedCount)+'/'+num(s.totalSkills)) : 'OFF');
+  var groups=(s.groups||[]).map(function(g){ var total=num(g.total),shared=num(g.shared),w=total?Math.round(shared/total*100):0; return '<div class="skillbar"><span>'+esc(g.label||g.key)+'</span><span class="bar"><i style="width:'+w+'%"></i></span><span>'+shared+'/'+total+'</span></div>'; }).join('');
+  var sharedRows=(rows&&rows.ok?(unwrap(rows.body)||{}).items:[])||[];
+  var chips=sharedRows.slice(0,12).map(function(x){ return '<span class="chip'+(x.dangerLevel==='danger'?' red':'')+'">'+esc(x.name)+'</span>'; }).join('');
+  $('skills-panel').innerHTML = '<div class="rows"><div class="row"><span class="k">STATE</span><span class="v">'+(s.enabled?'<span class="green-text">'+t('skills.enabled')+'</span>':'<span class="red-text">'+t('skills.disabled')+'</span>')+'</span><span class="n">'+num(s.sseSessions)+' SSE</span></div></div>'+groups+'<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px">'+(chips||'<span class="dim">'+esc(t('skills.noShared'))+'</span>')+'</div>';
+}
+function renderEngine(){
+  var tr=state.traces;
+  if(!tr||!tr.ok){ $('engine-panel').innerHTML='<div class="empty">'+esc(t('engine.loginRequired'))+'</div>'; return; }
+  var rows=unwrap(tr.body)||[];
+  if(!Array.isArray(rows)||!rows.length){ $('engine-panel').innerHTML='<div class="empty">'+esc(t('engine.empty'))+'</div>'; return; }
+  $('engine-panel').innerHTML='<div class="rows">'+rows.slice(0,7).map(function(r){ var ms=num(r.durationMs); return '<div class="row"><span class="k">'+esc(r.status||'')+'</span><span class="v"><b>'+esc(r.operator||r.model||'agent')+'</b> <span class="dim">'+esc(r.message||r.scope||'')+'</span></span><span class="n">'+(ms?(ms/1000).toFixed(1)+'s':'--')+'</span></div>'; }).join('')+'</div>';
+}
+function hubPagerHtml(kind, page, pages, total){
+  pages = Math.max(1, num(pages) || 1); page = Math.max(1, num(page) || 1); total = num(total) || 0;
+  if(pages <= 1 && total <= 20) return '';
+  return '<button class="btn sm" type="button" data-hub-page="'+esc(kind)+'" data-page="'+Math.max(1,page-1)+'"'+(page<=1?' disabled':'')+'>'+esc(t('page.previous'))+'</button>'+
+    '<span class="dim mono" style="font-size:11px">'+esc(t('page.summary',{page:page,pages:pages,total:total}))+'</span>'+
+    '<button class="btn sm" type="button" data-hub-page="'+esc(kind)+'" data-page="'+Math.min(pages,page+1)+'"'+(page>=pages?' disabled':'')+'>'+esc(t('page.next'))+'</button>';
+}
+function refreshHub(forceScan){
+  var req=++state.hubRequest, pPage=state.hubProjectPage||1, mPage=state.hubMcpPage||1, gp=typeof gpGetProject==='function'?gpGetProject():'', skillQs=typeof shSkillQueryString==='function'?shSkillQueryString(forceScan):('page='+(state.hubSkillPage||1)+'&pageSize=60');
+  return Promise.all([
+    fetchJson('/_board/api/projects?page='+pPage+'&pageSize=20', {headers:headers()}, 7000),
+    fetchJson('/_board/api/skills/local?'+skillQs, {headers:headers()}, forceScan?15000:8000),
+    fetchJson('/_board/api/mcp-errors?page='+mPage+'&pageSize=30'+(gp?'&project='+encodeURIComponent(gp):''), {headers:headers()}, 7000)
+  ]).then(function(rs){
+    if(req!==state.hubRequest) return;
+    if(rs[0]&&rs[0].ok&&rs[0].body) state.hubProjects=rs[0].body;
+    if(rs[1]&&rs[1].ok&&rs[1].body) state.hubSkills=rs[1].body;
+    if(rs[2]&&rs[2].ok&&rs[2].body) state.hubMcp=rs[2].body;
+    if(typeof gpSyncCatalog==='function') gpSyncCatalog(state.board, state.hubProjects);
+    if(!state.hubClientsTouched){ var dc=((state.hubSkills&&state.hubSkills.clients)||[]).filter(function(c){return c.detected;}).map(function(c){return c.id;}); if(dc.length) state.hubClients=dc; }
+    renderHub();
+  });
+}
+function renderHubClients(){
+  var box=$('hub-clients'); if(!box) return;
+  var clients=(state.hubSkills&&state.hubSkills.clients)||(state.hubProjects&&state.hubProjects.clients)||[];
+  if(!clients.length){ box.innerHTML='<div class="empty">--</div>'; return; }
+  box.innerHTML=clients.map(function(c){
+    var on=state.hubClients.indexOf(c.id)>=0;
+    var meta=esc(c.kind||'')+(typeof c.detected==='boolean'?(' · '+esc(c.detected?t('hub.detected'):t('hub.notDetected'))):'');
+    return '<label class="hub-check" title="'+esc((c.evidence||[]).join('\n'))+'"><input type="checkbox" data-hub-client="'+esc(c.id)+'"'+(on?' checked':'')+'> <span><b>'+esc(c.label||c.id)+'</b><small>'+meta+'</small></span></label>';
+  }).join('');
+}
+function renderHubProjects(){
+  var hp = state.hubProjects || {}, allRows = hp.items || [], gp = typeof gpGetProject==='function' ? gpGetProject() : '';
+  var rows = gp ? allRows.filter(function(p){ return p && p.key === gp; }) : allRows, total = gp ? rows.length : (num(hp.total) || rows.length);
+  $('hub-project-meta').textContent=total+' PROJECTS';
+  $('nb-projects').textContent=total;
+  if(gp) state.hubSelectedProject=gp;
+  else if(!state.hubSelectedProject && rows.length) state.hubSelectedProject=rows[0].key;
+  var sel=state.hubSelectedProject;
+  $('hub-selected-meta').textContent=sel?((gp?'LOCKED: ':'SELECTED: ')+sel):t('hub.selectProject');
+  var pager = $('hub-project-pager'); if(pager) pager.innerHTML = hubPagerHtml('project', hp.page||1, hp.pages||1, total);
+  if(!rows.length){ $('hub-projects').innerHTML='<div class="empty">'+esc(t('hub.noProjects'))+'</div>'; return; }
+  $('hub-projects').innerHTML=rows.map(function(p){
+    var inj=p.injection||{}, files=(inj.files||[]).length, active=sel===p.key;
+    var status=p.lastInjectedAt?('<span class="chip green">'+t('hub.injected')+' · '+files+' files</span>'):('<span class="chip">'+t('hub.notInjected')+'</span>');
+    return '<div class="row hub-project'+(active?' selected':'')+'" data-hub-project="'+esc(p.key)+'"><span class="k">'+esc(p.key)+'</span><span class="v"><b>'+esc(p.label||p.key)+'</b><div class="dim mono" style="font-size:11px">'+esc(short(p.rootPath,72))+'</div><div style="margin-top:4px">'+status+'</div></span><span class="n">'+(p.lastInjectedAt||'--')+'</span></div>';
+  }).join('');
+}
+function renderHubMcp(){
+  var hm = state.hubMcp || {}, rows = hm.items || [];
+  var total = num(hm.total) || rows.length;
+  var shared=typeof hm.sharedCount==='number' ? hm.sharedCount : rows.filter(function(x){return x.shared;}).length;
+  $('hub-mcp-meta').textContent=shared+' / '+total+' SHARED';
+  var pager = $('hub-mcp-pager'); if(pager) pager.innerHTML = hubPagerHtml('mcp', hm.page||1, hm.pages||1, total);
+  if(!rows.length){ $('hub-mcp-errors').innerHTML='<div class="empty">'+esc(t('hub.noErrors'))+'</div>'; return; }
+  $('hub-mcp-errors').innerHTML=rows.map(function(e){
+    return '<div class="share-item"><label class="share-check" title="'+esc(t('hub.shareToggle'))+'"><input type="checkbox" data-hub-mcp-share="'+num(e.id)+'"'+(e.shared?' checked':'')+'></label>'+
+      '<div class="share-body"><div class="share-title"><b>'+esc(e.server||'mcp')+'</b><span class="dim mono hc-tag">'+esc(e.harness||'unknown')+'</span><span class="share-state'+(e.shared?' on':'')+'">'+(e.shared?'SHARED':'local')+'</span></div>'+
+      '<div class="share-desc"><span class="red-text">'+esc(short(e.error,100))+'</span></div>'+
+      (e.solution||e.context?'<div class="dim share-desc">'+esc(short(e.solution||e.context||'',110))+'</div>':'')+
+      '<div class="dim mono share-path">×'+num(e.occurrences)+' · '+esc(e.lastSeen||'')+'</div></div></div>';
+  }).join('');
+}
+function renderHub(){
+  renderHubClients(); renderHubProjects(); if(typeof renderHubSkills==='function') renderHubSkills(); renderHubMcp();
+}
+function closeFolderPicker(){ var root=$('modal-root'); root.classList.remove('open'); root.innerHTML=''; }
+function openFolderPicker(path, opts){ if(opts !== undefined) state.folderPickerOpts = opts || null; var mode=(state.folderPickerOpts&&state.folderPickerOpts.mode)||'project'; fetchJson('/_board/api/fs/browse?path='+encodeURIComponent(path||'')+'&mode='+encodeURIComponent(mode), {headers:headers()}, 7000).then(function(res){ if(res.ok) renderFolderPicker(res.body||{}); else { logOp((res.body&&res.body.error)||res.error||'folder browse failed',true); if(path) openFolderPicker(''); } }); }
+function renderFolderPicker(d){
+  d=d||{}; state.folderPicker=d; var rows=(d.entries||[]).map(function(x){ return '<div class="row folder-row" data-pick-dir="'+esc(x.path)+'"><span class="k">DIR</span><span class="v"><b>'+esc(x.name)+'</b><div class="dim mono" style="font-size:11px">'+esc(short(x.path,86))+'</div></span><span class="n">›</span></div>'; }).join('') || '<div class="empty">'+esc(t('hub.emptyDirs'))+'</div>';
+  var shortcuts=(d.shortcuts||[]).map(function(x){ return '<button class="btn sm" type="button" data-pick-dir="'+esc(x.path)+'">'+esc(x.name)+'</button>'; }).join('');
+  $('modal-root').innerHTML='<div class="modal folder-modal"><div class="folder-head"><div class="folder-title">'+esc(t('hub.pickTitle'))+'</div><button class="btn sm" type="button" data-close-picker>'+esc(t('modal.close'))+'</button></div><div class="folder-path">'+esc(d.path||'')+'</div><div class="folder-shortcuts">'+shortcuts+'</div><div class="folder-list">'+rows+'</div>'+(d.importError?'<div class="folder-error red-text">'+esc(d.importError)+'</div>':'')+'<div class="folder-footer"><button class="btn" type="button" data-picker-up>'+esc(t('hub.up'))+'</button><button class="btn primary" type="button" data-pick-current>'+esc(t('hub.useFolder'))+'</button></div></div>';
+  $('modal-root').classList.add('open'); }
+function usePickedFolder(){ var d=state.folderPicker||{}; if(!d.path) return; if(d.canImport===false){ logOp(d.importError||t('hub.pathRequired'),true); return; } var opts=state.folderPickerOpts; state.folderPickerOpts=null; closeFolderPicker(); if(opts&&typeof opts.onPick==='function'){ opts.onPick(d.path); return; } $('hub-project-path').value=d.path; if(!($('hub-project-label').value||'').trim()) $('hub-project-label').value=(d.path.split(/[\\/]/).pop()||''); }
+function hubImport(){
+  var path=($('hub-project-path').value||'').trim();
+  if(!path){ logOp(t('hub.pathRequired'),true); return; }
+  postBoard('projects/import',{path:path,label:($('hub-project-label').value||'').trim(),actor:operator()}).then(function(res){
+    var b=res.body||{};
+    if(res.ok&&b.ok){ logOp(t('hub.imported',{project:(b.project||{}).key||path})); $('hub-project-path').value=''; $('hub-project-label').value=''; if(b.project) state.hubSelectedProject=b.project.key; }
+    else logOp((b.error||('HTTP '+res.status)),true);
+    refreshHub(false); refreshCore(true);
+  });
+}
+function hubInject(){
+  var key=state.hubSelectedProject || ($('hub-project-path').value||'').trim();
+  if(!key){ logOp(t('hub.selectProject'),true); return; }
+  postBoard('projects/inject',{key:key,clients:state.hubClients,actor:operator()}).then(function(res){
+    var b=res.body||{};
+    if(res.ok&&b.ok) logOp(t('hub.injectDone',{project:key,files:(b.files||[]).length}));
+    else logOp((b.error||('HTTP '+res.status)),true);
+    refreshHub(false); refreshCore(true);
+  });
+}
+function hubReportMcp(){
+  var err=($('hub-mcp-error').value||'').trim();
+  if(!err){ logOp(t('hub.errorRequired'),true); return; }
+  postBoard('mcp-errors/report',{harness:($('hub-mcp-harness').value||'').trim(),project:state.hubSelectedProject||'',server:($('hub-mcp-server').value||'').trim(),error:err,solution:($('hub-mcp-solution').value||'').trim(),shared:$('hub-mcp-shared').checked,actor:operator()}).then(function(res){
+    var b=res.body||{};
+    if(res.ok&&b.ok){ logOp(t('hub.reportDone')); $('hub-mcp-error').value=''; $('hub-mcp-solution').value=''; }
+    else logOp((b.error||('HTTP '+res.status)),true);
+    refreshHub(false);
+  });
+}
+function refreshTasksPage(){
+  var request = ++state.tasksRequest;
+  var qs = 'page='+state.page+'&pageSize='+state.pageSize+'&sort='+encodeURIComponent(state.sort)+
+    '&q='+encodeURIComponent(state.q)+'&client='+encodeURIComponent(state.clientFamily)+
+    '&project='+encodeURIComponent(state.project)+'&status='+encodeURIComponent(state.status);
+  return fetchJson('/_board/api/tasks?'+qs, {headers:headers()}, 7000).then(function(res){
+    if(request!==state.tasksRequest) return;
+    if(res.ok){
+      state.supportsPagedApi = true;
+      state.tasksPageError = '';
+      state.tasksPage = res.body;
+      state.page = num(res.body.page) || 1;
+      renderTasks();
+    }else{
+      // 旧网关没有分页接口会回 405，超时/500 也要回退，否则任务列表永远停在“连接中”
+      state.supportsPagedApi = false;
+      state.tasksPageError = res.status ? ('HTTP ' + res.status) : (res.error || 'offline');
+      applyClientFallbackTasks();
+    }
+  });
+}
+function selectTask(id, opts){
+  var bg = !!(opts && opts.background && num(id) === num(state.selectedTaskId));
+  var req = ++state.detailRequest;
+  state.selectedTaskId = num(id);
+  if(!bg){ state.selectedRunId=null; state.logOffset=0; state.logText=''; renderPinnedBar(); renderTasks(); }
+  return fetchJson('/_board/api/task?id='+encodeURIComponent(id), {headers:headers()}, 7000).then(function(res){
+    if(req!==state.detailRequest || num(state.selectedTaskId)!==num(id)) return;
+    if(!res.ok){ if(!bg && $('wb-body')) $('wb-body').innerHTML='<div class="empty">'+esc(t('tasks.loadFailed',{err:res.status?('HTTP '+res.status):(res.error||'offline')}))+'<div style="margin-top:10px"><button type="button" class="btn sm primary" data-select-task="'+num(id)+'">'+esc(t('action.refresh'))+'</button></div></div>'; return; }
+    var sig = JSON.stringify(res.body);
+    if(bg && sig===state.selectedDetailSig && $('wb-body').querySelector('.wb-stack, .cc-hero, .harness-grid')) return;
+    state.selectedDetail = res.body; state.selectedDetailSig = sig;
+    var runs = res.body.runs || [];
+    if(runs.length && (!bg || !state.selectedRunId)) state.selectedRunId = runs[0].id;
+    if(bg && cliSetupAvailable && typeof cliWorkbenchInteracting==='function' && cliWorkbenchInteracting()){ state.workbenchDirty=true; return; }
+    renderWorkbench();
+    if(state.selectedRunId && !bg) pollRunLog(true);
+  });
+}
+function pollRunLog(reset){
+  if(!state.selectedRunId) return;
+  if(reset){ state.logOffset = 0; state.logText = ''; }
+  fetchJson('/_board/api/runs/log?id='+encodeURIComponent(state.selectedRunId)+'&offset='+state.logOffset, {headers:headers()}, 6000).then(function(res){
+    if(!res.ok) return;
+    var b = res.body || {};
+    if(b.chunk){
+      state.logText += (typeof riStripAnsi === 'function') ? riStripAnsi(b.chunk) : b.chunk; // 剥 ANSI：harness 带色输出否则会糊成转义乱码（riStripAnsi 与本函数同处打包闭包）
+      if(state.logText.length > 48000) state.logText = state.logText.slice(-40000);
+      state.logOffset = num(b.nextOffset);
+      var term = $('wb-term'), follow = $('wb-follow');
+      if(term){ term.textContent = state.logText; if(!follow || follow.checked) term.scrollTop = term.scrollHeight; }
+    }
+  });
+}
+function scheduleCoreRefresh(forceCockpit){ if(coreRefreshTimer) return; coreRefreshTimer=setTimeout(function(){ coreRefreshTimer=0; refreshCore(forceCockpit); },120); }
+function _applyBootExtras(boot, forceCockpit){
+  if(boot.unchanged && boot.cockpit && boot.cockpit.unchanged && !forceCockpit){ if(boot.deploy) state.deployFull={ok:true,status:200,body:boot.deploy}; if(boot.deployLegacy) state.deploy={ok:true,status:200,body:boot.deployLegacy}; if(boot.health) state.backend={ok:true,status:200,body:boot.health}; renderDeploy(); renderBackend(); return Promise.resolve(); }
+  var tasksDone=false, detailDone=false, det=boot.selectedDetail;
+  if(boot.tasksPage && boot.tasksPage.ok!==false){ state.supportsPagedApi=true; state.tasksPageError=''; state.tasksPage=boot.tasksPage; state.page=num(boot.tasksPage.page)||1; if(state.view==='tasks'){ renderTasks(); tasksDone=true; } else { state.tasksDirty=false; } }
+  if(det && det.ok && (!state.selectedTaskId || num(det.task&&det.task.id)===num(state.selectedTaskId))){ state.selectedTaskId=num(det.task&&det.task.id)||state.selectedTaskId; var sig=JSON.stringify(det); if(forceCockpit || sig!==state.selectedDetailSig || !$('wb-body').querySelector('.wb-stack,.cc-hero,.harness-grid')){ state.selectedDetail=det; state.selectedDetailSig=sig; var runs=det.runs||[]; if(runs.length&&!state.selectedRunId) state.selectedRunId=runs[0].id; if(cliSetupAvailable && typeof cliWorkbenchInteracting==='function' && cliWorkbenchInteracting()) state.workbenchDirty=true; else { renderWorkbench(); if(state.selectedRunId) pollRunLog(true); } } detailDone=true; }
+  return _applyCorePayload(true, boot.cockpit, boot.deploy?{ok:true,status:200,body:boot.deploy}:state.deployFull, boot.deployLegacy?{ok:true,status:200,body:boot.deployLegacy}:state.deploy, boot.health?{ok:true,status:200,body:boot.health}:state.backend, boot.session?{ok:true,status:200,body:boot.session}:null, forceCockpit, tasksDone, detailDone);
+}
+function _applyCorePayload(boardOk, boardBody, deployFull, deployLegacy, backend, sessionRes, forceCockpit, skipTasks, skipDetail){
+  var boardChanged = !!(boardOk && boardBody && !boardBody.unchanged); if(boardChanged) renderBoard(boardBody);
+  state.deployFull=deployFull; state.deploy=deployLegacy; state.backend=backend;
+  if(sessionRes&&sessionRes.ok) state.role=(sessionRes.body||{}).role||state.role;
+  renderDeploy(); renderBackend();
+  var needTasks = state.view==='tasks' || !state.tasksPage;
+  if(!needTasks && boardChanged) state.tasksDirty = true;
+  var tasksReady = (needTasks && !skipTasks) ? refreshTasksPage() : Promise.resolve();
+  var detailReady = (!skipDetail && state.selectedTaskId && (forceCockpit || boardChanged || !state.selectedDetail)) ? selectTask(state.selectedTaskId, {background:true}) : Promise.resolve();
+  if(state.view==='harnesses') refreshRunsPage();
+  if(state.view==='overview') refreshOverviewPanel(!!forceCockpit);
+  if(state.view==='projects') refreshHub(false);
+  return Promise.all([tasksReady, detailReady]);
+}
+function refreshCore(forceCockpit, opts){
+  if(typeof window.abRunCoreRefresh==='function') return window.abRunCoreRefresh(forceCockpit, {getContext:function(){ return {revision:state.revision,view:state.view,selectedTaskId:state.selectedTaskId,fetchJson:fetchJson,headers:headers(),tasksQuery:{page:state.page,pageSize:state.pageSize,sort:state.sort,q:state.q,client:state.clientFamily,project:state.project,status:state.status},onSlowUpdate:function(s){state.deployFull=s.deploy?{ok:true,status:200,body:s.deploy}:null;state.deploy=s.deployLegacy?{ok:true,status:200,body:s.deployLegacy}:null;state.backend=s.health?{ok:true,status:200,body:s.health}:null;renderDeploy();renderBackend();}}; }, applyBootstrap:_applyBootExtras, refreshLegacy:_refreshCoreLegacy}, opts);
+  return _refreshCoreLegacy(forceCockpit);
+}
+function _refreshCoreLegacy(forceCockpit){
+  var url = '/_board/api/cockpit' + (!forceCockpit && state.revision ? '?since_rev='+state.revision : '');
+  return Promise.all([
+    fetchJson(url, {headers:headers()}, 8000),
+    fetchJson('/_deploy/api/status?requests=6&history=3', {headers:headers()}, 6000),
+    fetchJson('/_deploy/status', {}, 5000),
+    fetchJson('/api/health', {}, 4500),
+    fetchJson('/_board/api/session', {headers:headers()}, 4500)
+  ]).then(function(rs){
+    return _applyCorePayload(rs[0].ok, rs[0].body, rs[1], rs[2], rs[3], rs[4], forceCockpit);
+  });
+}
+function refreshRunsPage(){var req=++state.runsRequest,gp=typeof gpGetProject==='function'?gpGetProject():'';fetchJson('/_board/api/runs?page=1&pageSize=20'+(gp?'&project='+encodeURIComponent(gp):''),{headers:headers()},6000).then(function(r){if(req===state.runsRequest&&r.ok){state.runsPage=r.body;renderRuns();}});}
+function refreshEventsRecent(page, force){
+  var target=Math.max(1,num(page||state.eventsPageNo||1));
+  if(!force&&state.eventsPage&&target===(num(state.eventsPage.page)||1)&&state.eventsRevision===state.revision)return Promise.resolve();
+  state.eventsPageNo=target;state.eventsLoading=true;renderEvents();
+  var req=++state.eventsRequest,gp=typeof gpGetProject==='function'?gpGetProject():'';
+  return fetchJson('/_board/api/events/query?page='+target+'&pageSize='+EVENTS_PAGE_SIZE+(gp?'&project='+encodeURIComponent(gp):''),{headers:headers()},6000).then(function(res){
+    if(req!==state.eventsRequest)return;state.eventsLoading=false;
+    if(res.ok){state.eventsPageError='';state.eventsPage=res.body;state.eventsRecent=res.body.items||[];state.eventsPageNo=num(res.body.page)||target;state.eventsRevision=num(res.body.revision)||state.revision;}
+    else{state.eventsPageError=res.status?('HTTP '+res.status):(res.error||'offline');if(!state.eventsPage)state.eventsPage={ok:false,total:0,page:target,pageSize:EVENTS_PAGE_SIZE,pages:1,items:[]};}
+    renderEvents();
+  });
+}
+function refreshOptional(isBg){
+  var ah=authHeaders();
+  function unavailable(){ if(state.skills&&state.skills.ok===false&&isBg) return; state.skills={ok:false};state.skillRows={ok:false};state.audit={ok:false};state.traces={ok:false};renderSkills();renderEngine(); }
+  if(!ah.Authorization||(typeof window.abShouldSkipCcp==='function'&&window.abShouldSkipCcp())){unavailable();return;}
+  if(isBg&&state.view!=='ops'&&state.skills&&state.skills.ok)return;
+  Promise.all([fetchJson('/api/ccp/admin/status',{headers:ah},7000),fetchJson('/api/ccp/admin/skills?shared=1',{headers:ah},7000),fetchJson('/api/ccp/admin/audit?page=1&pageSize=6',{headers:ah},7000),fetchJson('/api/engine-trace/runs?limit=7',{headers:ah},7000)]).then(function(rs){
+    if(rs.some(function(x){return x.status===401||x.status===403})){try{localStorage.removeItem('token');}catch(e){}unavailable();return;}
+    if(rs[0]&&rs[0].status===404&&typeof window.abMarkCcpMissing==='function')window.abMarkCcpMissing(404);
+    state.skills=rs[0];state.skillRows=rs[1];state.audit=rs[2];state.traces=rs[3];renderSkills();renderEngine();
+  });
+}
+function updateLiveIndicator(mode){
+  state.sseState=mode;var pill=$('live-pill'),glyph=$('live-glyph'),lab=$('live-label'),retry=$('live-retry'),revEl=$('live-rev');
+  if(mode==='sse')lab.textContent=t('live.sse');else if(mode==='poll')lab.textContent=t('live.poll');else if(mode==='connecting')lab.textContent=t('live.connecting');else{lab.textContent=t('live.disconnected');mode='down';}
+  var down=mode==='down'||mode==='poll',revNo=Math.max(num(state.revision),num(state.liveRevision)),revText=revNo?t('live.revision',{rev:revNo}):'';
+  if(revEl){revEl.textContent=revNo?'#'+revNo:'';revEl.hidden=!revNo;revEl.title=revText;}
+  if(glyph)glyph.setAttribute('href','#ui-'+({sse:'sync',poll:'clock',down:'link-off'}[mode]||'refresh'));
+  if(pill){pill.dataset.liveMode=mode;pill.classList.toggle('is-down',mode==='down');pill.title=down?(lab.textContent+' · '+t('live.retryTitle')):(lab.textContent+(revText?' · '+revText:''));pill.setAttribute('aria-label',pill.title);}
+  if(retry){retry.hidden=!down;retry.textContent=t('live.retry');}
+}
+function scheduleSSERetry(){if(sseRetryTimer)return;var wait=sseRetryDelay;sseRetryTimer=setTimeout(function(){sseRetryTimer=0;if(document.hidden){scheduleSSERetry();return;}startSSE();},wait);sseRetryDelay=Math.min(Math.round(sseRetryDelay*1.8),12000);}
+function startSSE(manual){
+  clearTimeout(sseRetryTimer); sseRetryTimer = 0;
+  if(sseClient){ sseClient.close(); sseClient = null; }
+  if(typeof EventSource === 'undefined'){ updateLiveIndicator('poll'); return; }
+  if(manual) sseRetryDelay = 900;
+  updateLiveIndicator('connecting');
+  var es = new EventSource('/_board/api/events'); sseClient = es;
+  es.onopen = function(){ sseRetryDelay = 1600; if(window.__masOnSseReconnect) window.__masOnSseReconnect(); };
+  es.addEventListener('snapshot', function(ev){
+    // 只记服务端最新版本号，不提前覆写 state.revision，避免后续 since_rev 误判 unchanged 跳过渲染
+    try{ var d=JSON.parse(ev.data||'{}'), rv=num(d.revision); if(rv){ state.liveRevision=rv; if(state.revision&&rv!==state.revision) scheduleCoreRefresh(false); } }catch(e){}
+    updateLiveIndicator('sse'); if(state.fallbackCtrl) state.fallbackCtrl.reschedule();
+  });
+  es.addEventListener('change', function(ev){
+    try{ var d=JSON.parse(ev.data||'{}'), rv=num(d.revision); if(rv && rv !== state.revision){ state.liveRevision = rv; updateLiveIndicator('sse'); scheduleCoreRefresh(false); if(typeof cgOnSseChange==='function') cgOnSseChange(d); } }catch(e){}
+  });
+  [['chat_delta','__abOnChatDelta'],['collab_delta','__abOnCollabDelta'],['mesh_event','__abOnMeshEvent'],['research_delta','__abOnResearchDelta'],['liveness_delta','__abOnLivenessDelta']].forEach(function(pair){
+    es.addEventListener(pair[0], function(ev){ try{ var fn=window[pair[1]]; if(typeof fn==='function') fn(JSON.parse(ev.data||'{}')); }catch(e){} });
+  });
+  es.onerror = function(){ if(sseClient !== es) return; sseClient = null; es.close(); updateLiveIndicator('down'); if(state.fallbackCtrl) state.fallbackCtrl.reschedule(); scheduleSSERetry(); };
+}
+function reconnectLive(){
+  sseRetryDelay = 900;
+  updateLiveIndicator('connecting');
+  refreshCore(true);
+  startSSE(true);
+}
+function findTask(id){
+  var lists = [(state.tasksPage&&state.tasksPage.items)||[], (state.recentPage&&state.recentPage.items)||[], (state.board&&state.board.tasks)||[], (state.board&&state.board.queue)||[], (state.board&&state.board.recent)||[]];
+  for(var i=0;i<lists.length;i++){
+    for(var j=0;j<lists[i].length;j++) if(num(lists[i][j].id)===num(id)) return lists[i][j];
+  }
+  return null;
+}
+function armCardZoom(){
+  (document.querySelector('.view.active') || document).querySelectorAll('.card-head').forEach(function(head){
+    if(head.closest('.drawer,.modal')) return;
+    var btn=head.querySelector('[data-card-expand]');
+    if(!btn){
+      var right=document.createElement('span'); right.className='card-head-right';
+      Array.prototype.slice.call(head.children).forEach(function(ch){ if(!ch.classList||!ch.classList.contains('card-title')) right.appendChild(ch); });
+      btn=document.createElement('button'); btn.type='button'; btn.className='btn sm zoom-btn'; btn.setAttribute('data-card-expand','');
+      btn.innerHTML='<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3H15v4.5M15 3l-5.4 5.4M7.5 15H3v-4.5M3 15l5.4-5.4"/></svg>';
+      right.appendChild(btn); head.appendChild(right);
+    }
+    btn.title=t('card.expand'); btn.setAttribute('aria-label',t('card.expand'));
+  });
+}
+function expandCard(btn){ var card=btn&&btn.closest?btn.closest('.card'):null; if(!card) return;
+  var clone=card.cloneNode(true); clone.removeAttribute('id');
+  var srcSels=card.querySelectorAll('select'), dstSels=clone.querySelectorAll('select');
+  srcSels.forEach(function(s,i){ if(dstSels[i]) dstSels[i].selectedIndex=s.selectedIndex; });
+  var cb=clone.querySelector('#conflict-box'); if(cb) cb.setAttribute('data-wt-conflict-mirror','1');
+  clone.querySelectorAll('[id]').forEach(function(el){ el.removeAttribute('id'); });
+  clone.querySelectorAll('[data-card-expand]').forEach(function(el){ el.remove(); });
+  var hr=clone.querySelector('.card-head-right')||clone.querySelector('.card-head');
+  if(hr){ var c=document.createElement('button'); c.type='button'; c.className='btn sm'; c.setAttribute('data-zoom-close',''); c.textContent=t('common.close'); hr.appendChild(c); }
+  var root=$('modal-root'); root.innerHTML='<div class="modal card-zoom" role="dialog" aria-modal="true"></div>';
+  root.firstChild.appendChild(clone); root.classList.add('open'); }
+function renderCtx(){ var pre=$('ctx-pre'); if(!pre) return;
+  var q=($('ctx-q').value||'').trim(), cnt=$('ctx-count');
+  if(!q){ pre.innerHTML=esc(state.ctxText||''); cnt.textContent=''; return; }
+  var re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi'), n=0;
+  pre.innerHTML=esc(state.ctxText||'').replace(re,function(m){ n++; return '<mark>'+m+'</mark>'; });
+  cnt.textContent=t('ctx.matches',{n:n}); }
+function previewContext(text,title){ var root=$('modal-root');
+  root.innerHTML='<div class="modal card-zoom ctx-modal" role="dialog" aria-modal="true"><div class="card-head"><div class="card-title">'+esc(title||t('ctx.preview'))+'</div><div class="card-head-right"><input id="ctx-q" class="ctx-q" placeholder="'+esc(t('ctx.searchPh'))+'"><span class="card-meta" id="ctx-count"></span><button class="btn sm" type="button" id="ctx-copy">'+t('common.copy')+'</button><button class="btn sm" type="button" data-zoom-close>'+t('common.close')+'</button></div></div><pre class="ctx-pre" id="ctx-pre"></pre></div>';
+  state.ctxText=String(text||''); renderCtx(); root.classList.add('open');
+  $('ctx-q').addEventListener('input',renderCtx);
+  $('ctx-copy').addEventListener('click',function(){ copyText(state.ctxText,title||t('ctx.preview')); });
+  $('ctx-q').focus(); }
+function openModal(title, htmlBody, onConfirm, confirmLabel, wide){
+  var root = $('modal-root');
+  var modalCls = 'modal', modalStyle = '';
+  if(wide === 'xl'){
+    modalCls += ' modal-xl';
+    modalStyle = ' style="width:min(1040px,94vw);max-width:94vw"';
+  }else if(wide === 'lg' || wide === true){
+    modalCls += ' modal-lg';
+    modalStyle = ' style="width:min(760px,92vw);max-width:92vw"';
+  }
+  root.innerHTML = '<div class="'+modalCls+'"'+modalStyle+' role="dialog" aria-modal="true"><div class="task-top" style="margin-bottom:12px"><b>'+esc(title)+'</b><button class="btn sm" type="button" id="m-close">'+t('modal.close')+'</button></div><div>'+htmlBody+'</div><div class="actions" style="justify-content:flex-end;margin-top:14px"><button class="btn" type="button" id="m-cancel">'+t('modal.cancel')+'</button><button class="btn primary" type="button" id="m-ok">'+(confirmLabel||t('modal.confirm'))+'</button></div></div>';
+  root.classList.add('open');
+  function close(){ root.classList.remove('open'); root.innerHTML=''; }
+  $('m-close').onclick = close; $('m-cancel').onclick = close;
+  $('m-ok').onclick = function(){ if(onConfirm(close) !== false) close(); };
+}
+window.openModal=openModal;window.toast=toast;window.headers=headers;window.fetchJson=fetchJson;
+function submitClaim(ev){
+  ev.preventDefault();
+  if(state.actionBusy) return;
+  if(state.role !== 'operator'){ logOp(t('claim.viewerReadonly'), true); return; }
+  var agent = operator(), title = ($('f-title').value||'').trim(), scope = splitScope($('f-scope').value);
+  var project = ($('f-project').value||'').trim() || boardProject(), mode = $('f-mode').value;
+  if(!title){ logOp(t('claim.titleRequired'), true); return; }
+  if(!scope.length){ logOp(t('claim.scopeRequired'), true); return; }
+  var payload = {
+    agent:agent, title:title, scope:scope, project:project, intent:$('f-intent').value, kind:'dev',
+    ttlMin:num($('f-ttl').value)||60, priority:num($('f-priority').value)||5, wait:$('f-wait').value==='1',
+    client:{harness:'gateway-cockpit', label:'Gateway Cockpit', model:'human-operator', confidence:'explicit', instance:'browser'}, host:''
+  };
+  state.actionBusy = true; $('claim-submit').disabled = true;
+  postBoard(mode==='exclusive'?'acquire':'claim', payload).then(function(res){
+    var body = res.body || {};
+    if(res.ok && body.ok){
+      var task = body.task || {};
+      logOp(t(mode==='exclusive'?'claim.registeredLock':'claim.registeredTask',{id:(task.id||'?')}));
+      $('f-title').value=''; $('f-scope').value='';
+      $('claim-drawer').classList.remove('open');
+      if(task.id) selectTask(task.id);
+    }else{
+      logOp(body.message || body.error || ('HTTP '+res.status), true);
+    }
+    refreshCore(true);
+  }).finally(function(){ state.actionBusy=false; $('claim-submit').disabled=false; });
+}
+function taskAction(act, id, force){
+  if(act==='pin'){
+    var idx = state.pinnedIds.indexOf(id);
+    if(idx>=0) state.pinnedIds.splice(idx,1); else state.pinnedIds.unshift(id);
+    state.pinnedIds = state.pinnedIds.slice(0, 8);
+    lsSet('pins', JSON.stringify(state.pinnedIds));
+    renderPinnedBar(); renderTasks(); return;
+  }
+  if(act==='copy'){ if(typeof riCopyTaskContext==='function'){ riCopyTaskContext(id,null,($('wb-inst')&&$('wb-inst').value||'').trim()); return; } var ct=findTask(id)||(state.selectedDetail&&state.selectedDetail.task); if(ct) copyText(contextPackage(ct), t('tasks.copyContext',{id:id})); return; }
+  if(act==='copy-visible'){ copyText((state.visibleTasks||[]).map(contextPackage).join('\n\n---\n\n'), t('tasks.visibleContext')); return; }
+  if(act==='preview'){ if(typeof openTaskContextStudio==='function'){ openTaskContextStudio(id); return; } var pt=findTask(id)||(state.selectedDetail&&state.selectedDetail.task); if(pt) previewContext(contextPackage(pt), t('ctx.taskTitle',{id:id})); return; }
+  if(act==='preview-visible'){ previewContext((state.visibleTasks||[]).map(contextPackage).join('\n\n---\n\n'), t('ctx.visibleTitle')); return; }
+  if(act==='page-prev'){ state.page=Math.max(1, state.page-1); refreshTasksPage(); return; }
+  if(act==='page-next'){ var mp=(state.tasksPage&&state.tasksPage.pages)||999; if(state.page<mp){ state.page++; refreshTasksPage(); } return; }
+  if(state.role!=='operator'){ logOp(t('action.readonly',{act:act}), true); return; }
+  if(state.actionBusy) return;
+  var agent = operator(), payload = {id:id, agent:agent}, route = act;
+  if(act==='beat') payload.ttlMin = 60;
+  if(act==='done'){ route='close'; payload.result='done'; payload.note='gateway cockpit done'; }
+  if(act==='assign'){
+    if(typeof cgOpenAssignHandoffModal==='function'){ cgOpenAssignHandoffModal(id); return; }
+    openModal(t('assign.title',{id:id}), '<div class="field"><label>'+t('assign.target')+'</label><input id="m-assignee" value="devin-main"></div><div class="field" style="margin-top:10px"><label>'+t('assign.note')+'</label><input id="m-note" value="'+esc(t('assign.noteDefault'))+'"></div>', function(){
+      var target = ($('m-assignee').value||'').trim();
+      if(!target){ logOp(t('assign.required'), true); return false; }
+      postBoard('assign', {id:id, agent:agent, assignee:target, note:$('m-note').value||''}).then(function(res){
+        if(res.ok){ logOp(t('assign.done',{id:id,target:target})); if(res.body&&res.body.warning) logOp(res.body.warning, true); } else logOp((res.body&&res.body.error)||t('assign.failed'), true);
+        refreshCore(true);
+      });
+    });
+    return;
+  }
+  if(act==='take'){
+    if(typeof cgOpenTakeoverModal==='function'){ cgOpenTakeoverModal(id, {force: !!force}); return; }
+    var task = findTask(id), scopes = task ? (task.fullScope || task.scope || []) : [];
+    payload.force = !!force || (task && task.stale);
+    var body = '<div class="'+(payload.force?'notice':'dim')+'" style="margin-bottom:9px">'+esc(t(payload.force?'take.confirm':'take.normal'))+'</div>'+
+      '<div class="dim mono" style="font-size:11px;margin-bottom:6px">'+esc(t('take.ownerStatus',{agent:(task&&task.agent)||'?',status:(task&&task.status)||'?'}))+'</div>'+
+      '<div class="task-scope" style="white-space:normal;max-height:84px;overflow:auto;margin:0 0 10px">'+esc(scopes.join('\n')||t('workbench.scopeUndeclared'))+'</div>'+
+      '<div class="field"><label>'+t('take.note')+'</label><textarea id="m-take-note" rows="3" placeholder="'+esc(t('take.notePlaceholder'))+'"></textarea><div class="dim" style="font-size:11px;margin-top:4px">'+esc(t('take.noteHint'))+'</div></div>'+
+      '<div class="form-grid" style="margin-top:10px"><div class="field"><label>'+t('take.ttl')+'</label><input id="m-take-ttl" type="number" min="5" max="480" placeholder="'+esc(t('take.inherit'))+'"></div><div class="field"><label>'+t('take.priority')+'</label><input id="m-take-priority" type="number" min="1" max="9" placeholder="'+esc(t('take.inherit'))+'"></div><div class="field full"><label style="display:flex;gap:7px;align-items:center"><input type="checkbox" id="m-take-wait"> '+esc(t('take.wait'))+'</label></div></div>';
+    openModal(t('take.title',{id:id}), body, function(){
+      payload.note = $('m-take-note').value || '';
+      var ttl = num($('m-take-ttl').value), prio = num($('m-take-priority').value);
+      if(ttl) payload.ttlMin = ttl; if(prio) payload.priority = prio; payload.wait = $('m-take-wait').checked;
+      postBoard('take', payload).then(function(res){ if(res.ok) logOp(t('take.done',{id:id})); else logOp((res.body&&res.body.error)||t('take.failed'), true);
+        refreshCore(true);
+      });
+    }, t('action.takeover'), true);
+    return;
+  }
+  state.actionBusy = true;
+  postBoard(route, payload).then(function(res){
+    var body = res.body || {};
+    if(res.ok && body.ok) logOp(t('action.completed',{act:act,id:id}));
+    else logOp(t('action.failed',{act:act,id:id,reason:(body.message||body.error||('HTTP '+res.status))}), true);
+    refreshCore(true);
+  }).finally(function(){ state.actionBusy=false; });
+}
+function applyTheme(mode){
+  document.documentElement.dataset.theme = mode;
+  lsSet('theme', mode);
+  var btn = $('theme-toggle-label'); if(btn) btn.textContent = t(mode==='light' ? 'theme.toDark' : 'theme.toLight');
+}
+function initPerformanceMode(){
+  if(typeof window.abInitPerfMode==='function'){ window.abInitPerfMode(); return; }
+  var cores=typeof navigator!=='undefined'?(navigator.hardwareConcurrency||8):8, memory=typeof navigator!=='undefined'?(navigator.deviceMemory||8):8;
+  document.documentElement.dataset.perf=(cores<=4||memory<=4||(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches))?'eco':'full';
+}
+function initTheme(){
+  var mode = '';
+  mode = lsGet('theme');
+  if(!mode && window.matchMedia) mode = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  applyTheme(mode || 'dark');
+}
+function updateRailToggle(){
+  var btn = $('rail-toggle');
+  if(!btn) return;
+  var collapsed = $('app-shell').classList.contains('rail-collapsed');
+  btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  btn.title = t(collapsed ? 'nav.expand' : 'nav.collapse');
+}
+function applyLang(lang, skipRender){
+  state.lang = (lang === 'zh' || lang === 'both') ? lang : 'en';
+  document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
+  document.documentElement.dataset.lang = state.lang;
+  document.title = t('app.title');
+  try{ localStorage.setItem(LANG_KEY, state.lang); localStorage.setItem('allharness.lang', state.lang === 'zh' ? 'zh' : 'en'); }catch(e){}
+  document.querySelectorAll('[data-i18n]').forEach(function(el){ el.textContent = t(el.getAttribute('data-i18n')); });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el){ el.setAttribute('placeholder', t(el.getAttribute('data-i18n-placeholder'))); });
+  document.querySelectorAll('[data-i18n-title]').forEach(function(el){ el.setAttribute('title', t(el.getAttribute('data-i18n-title'))); });
+  document.querySelectorAll('[data-i18n-aria-label]').forEach(function(el){ el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria-label'))); });
+  var btn = $('lang-toggle'), badge = $('lang-toggle-badge');
+  if(badge) badge.textContent = state.lang === 'zh' ? '中' : (state.lang === 'both' ? '双' : 'EN');
+  if(btn){ var tip = state.lang === 'zh' ? 'Switch to English (切换为英文)' : '切换为中文 (Switch to Chinese)'; btn.setAttribute('title', tip); btn.setAttribute('aria-label', tip); }
+  updateRailToggle();
+  var sizeSel = $('flt-size');
+  if(sizeSel) Array.prototype.forEach.call(sizeSel.options,function(o){ o.textContent = o.value + ' / ' + t('page.perPage'); });
+  applyTheme(document.documentElement.dataset.theme || 'dark');
+  if(typeof window.__abI18nApply === 'function') window.__abI18nApply(state.lang);
+  try{ window.dispatchEvent(new CustomEvent('cockpit:langchange', { detail: { lang: state.lang } })); }catch(e){}
+  if(!skipRender) rerenderLocalized();
+}
+function initLang(){
+  var lang = '';
+  try{ lang = localStorage.getItem(LANG_KEY) || localStorage.getItem('allharness.lang') || localStorage.getItem(_LG_PFX + 'lang') || localStorage.getItem(_LG_LANG) || ''; }catch(e){}
+  if(!lang && typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')) lang = 'zh';
+  applyLang((lang === 'zh' || lang === 'both') ? lang : 'en', true);
+}
+function rerenderLocalized(){
+  if(typeof gpRefreshUi==='function') gpRefreshUi();
+  if(state.board) renderBoard(state.board);
+  renderTasks(); renderWorkbench(); renderDeploy(); renderBackend(); renderSkills(); renderEngine(); renderRuns(); renderEvents(); renderHub();
+  if(state.view==='settings' && typeof gwSettingsRender==='function') gwSettingsRender();
+  updateLiveIndicator(state.sseState || 'connecting');
+}
+function switchSubView(viewEl, sub){
+  if(!viewEl || !sub) return;
+  viewEl.querySelectorAll('[data-subtab]').forEach(function(b){ b.classList.toggle('active', b.getAttribute('data-subtab')===sub); });
+  viewEl.querySelectorAll('[data-subview]').forEach(function(p){ p.classList.toggle('active', p.getAttribute('data-subview')===sub); });
+  if(viewEl.id==='view-topology' && sub==='mesh' && topoState.lastData) topoFitView();
+  if(viewEl.id==='view-overview' && sub==='handoff') refreshRecentPage(null, false);
+  if(viewEl.id==='view-overview' && sub==='events') refreshEventsRecent();
+}
+function switchView(v){
+  state.view = v;
+  lsSet('view', v);
+  document.querySelectorAll('.nav-item').forEach(function(el){ el.classList.toggle('active', el.getAttribute('data-view')===v); });
+  document.querySelectorAll('.view').forEach(function(el){ el.classList.toggle('active', el.id==='view-'+v); });
+  if(state.dirtyViews && state.dirtyViews[v]) renderViewData(v);
+  if(v==='chat' && typeof cgMountWorkspace==='function') cgMountWorkspace();
+  else if(v!=='chat' && typeof cgUnmountWorkspace==='function') cgUnmountWorkspace();
+  if(v==='tasks' && state.tasksDirty){ state.tasksDirty=false; refreshTasksPage(); }
+  if(v==='harnesses') refreshRunsPage();
+  if(v==='overview') refreshOverviewPanel(false);
+  if(v==='projects') refreshHub(false);
+  if(v==='topology') requestAnimationFrame(topoFitView);
+  if(v==='settings' && typeof gwSettingsRender==='function') gwSettingsRender();
+  try{ window.dispatchEvent(new CustomEvent('cockpit:viewchange', { detail: { view: v } })); }catch(e){}
+}
+function bind(){
+  $('rail-toggle').addEventListener('click', function(){
+    var collapsed = $('app-shell').classList.toggle('rail-collapsed');
+    lsSet('rail', collapsed ? '1' : '0');
+    updateRailToggle();
+  });
+  $('theme-toggle').addEventListener('click', function(){ applyTheme(document.documentElement.dataset.theme==='light'?'dark':'light'); });
+  $('lang-toggle').addEventListener('click', function(){ applyLang(state.lang==='zh'?'en':'zh'); });
+  $('btn-refresh').addEventListener('click', function(){ refreshCore(true); });
+  $('live-pill').addEventListener('click', reconnectLive);
+  armCardZoom();
+  $('open-claim').addEventListener('click', function(){ if(typeof gpSyncClaimInput==='function') gpSyncClaimInput(); $('claim-drawer').classList.add('open'); $('f-title').focus(); });
+  $('close-claim').addEventListener('click', function(){ $('claim-drawer').classList.remove('open'); });
+  $('claim-form').addEventListener('submit', submitClaim);
+  $('hub-import').addEventListener('click', hubImport); $('hub-browse').addEventListener('click', function(){ openFolderPicker(($('hub-project-path').value||'').trim(), null); });
+  $('hub-inject').addEventListener('click', hubInject);
+  $('hub-refresh').addEventListener('click', function(){ refreshHub(false); });
+  $('hub-report-mcp').addEventListener('click', hubReportMcp);
+  document.addEventListener('change', function(ev){
+    var el=ev.target;
+    if(!el||!el.getAttribute) return;
+    var cid=el.getAttribute('data-hub-client');
+    if(cid){ state.hubClientsTouched=true; var ix=state.hubClients.indexOf(cid); if(el.checked&&ix<0) state.hubClients.push(cid); if(!el.checked&&ix>=0) state.hubClients.splice(ix,1); return; }
+    var mid=el.getAttribute('data-hub-mcp-share');
+    if(mid){ postBoard('mcp-errors/share',{id:num(mid),shared:!!el.checked,actor:operator()}).then(function(res){ var b=res.body||{}; if(!(res.ok&&b.ok)) logOp((b.error||'MCP share failed'),true); refreshHub(false); }); }
+  });
+  $('btn-probe-harnesses').addEventListener('click', function(){
+    var btn=$('btn-probe-harnesses'); if(btn.disabled) return;
+    btn.disabled=true; btn.textContent=t('harness.probingBtn');
+    postBoard('harnesses/probe', {}, 35000).then(function(res){
+      if(res.ok){
+        state.harnesses=res.body; if(typeof saveCachedHarnesses==='function') saveCachedHarnesses(res.body);
+        renderHarnessCatalog(); renderWorkbench();
+        if(state.view==='topology') renderTopology(state.board||{agents:[],projects:[],links:[],conflicts:[],registeredProjects:[]});
+        logOp(t('harness.probeDone'));
+      } else { logOp(t('harness.probeFail')+(res.error?' ('+res.error+')':''), true); }
+    }).finally(function(){ btn.disabled=false; btn.textContent=t('harness.probe'); });
+  });
+  $('fill-self').addEventListener('click', function(){
+    var n = lsGet('agent') || 'gateway-operator';
+    $('f-agent').value=n; $('f-agent').focus();
+  });
+  var qTimer = null;
+  function onFilterChange(){
+    state.q = $('flt-q').value.trim();
+    if(typeof gpIsLocked==='function' && gpIsLocked()){ state.project = gpGetProject(); $('flt-project').value = state.project; }
+    else { state.project = $('flt-project').value; }
+    state.status = $('flt-status').value;
+    state.pageSize = num($('flt-size').value) || 20;
+    state.page = 1;
+    state.recentPageNo = 1; state.recentRevision = 0;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(refreshTasksPage, 140);
+  }
+  ['flt-q','flt-project','flt-status','flt-size'].forEach(function(id){ $(id).addEventListener('input', onFilterChange); });
+  $('flt-harness').addEventListener('click', function(ev){
+    var btn = ev.target.closest('[data-client-filter]');
+    if(!btn) return;
+    state.clientFamily = btn.getAttribute('data-client-filter');
+    var facets = (state.tasksPage && state.tasksPage.facets) || {};
+    renderClientFilters($('flt-harness'), facets.clients || [], state.clientFamily);
+    onFilterChange();
+  });
+  $('global-q').addEventListener('input', function(){ $('flt-q').value=$('global-q').value; switchView('tasks'); onFilterChange(); });
+  $('top-project').addEventListener('change', function(){ if(typeof gpSetProject==='function') gpSetProject($('top-project').value, {fromUser:true}); });
+  document.addEventListener('keydown', function(ev){
+    var inField = document.activeElement && ['INPUT','TEXTAREA','SELECT'].indexOf(document.activeElement.tagName)>=0;
+    if(ev.key==='/' && !inField){ ev.preventDefault(); $('global-q').focus(); }
+    if(ev.key==='Escape'){
+      $('claim-drawer').classList.remove('open');
+      if(uiModalCanBack()){ uiModalBack(); return; }
+      $('modal-root').classList.remove('open');
+      if(typeof closeRunInspector==='function') closeRunInspector();
+      uiModalClear();
+    }
+    // j/k 在任务列表里走、Enter 打开工作台——多 agent 并行时不用来回摸鼠标
+    if(inField || state.view!=='tasks' || ['j','k','Enter'].indexOf(ev.key)<0) return;
+    var rows = state.visibleTasks||[]; if(!rows.length) return;
+    var idx = -1; for(var i=0;i<rows.length;i++){ if(num(rows[i].id)===num(state.selectedTaskId)){ idx=i; break; } }
+    if(ev.key==='Enter'){ if(idx>=0) selectTask(num(rows[idx].id)); return; }
+    idx = ev.key==='j' ? Math.min(rows.length-1, idx+1) : Math.max(0, idx-1);
+    ev.preventDefault(); selectTask(num(rows[idx].id));
+  });
+  document.addEventListener('click', function(ev){
+    var targetEl = ev.target;
+    if(!targetEl || !targetEl.closest) return;
+    var zx=targetEl.closest('[data-card-expand]'); if(zx){ ev.preventDefault(); ev.stopPropagation(); expandCard(zx); return; }
+    if(targetEl.closest('[data-ui-modal-back]')){ ev.preventDefault(); ev.stopPropagation(); uiModalBack(); return; }
+    if(targetEl.closest('[data-zoom-close]')){ var mzc=$('modal-root'); mzc.classList.remove('open'); mzc.innerHTML=''; if(typeof closeRunInspector==='function') closeRunInspector(); uiModalClear(); return; }
+    if(targetEl.id==='modal-root'){ targetEl.classList.remove('open'); targetEl.innerHTML=''; if(typeof closeRunInspector==='function') closeRunInspector(); uiModalClear(); return; }
+    var rpg=targetEl.closest('[data-recent-page]');
+    if(rpg){ refreshRecentPage(num(rpg.getAttribute('data-recent-page')), true); return; }
+    var epg=targetEl.closest('[data-events-page]');
+    if(epg){ refreshEventsRecent(num(epg.getAttribute('data-events-page')), true); return; }
+    var hpg=targetEl.closest('[data-hub-page]');
+    if(hpg){
+      var hk=hpg.getAttribute('data-hub-page'), hpv=Math.max(1,num(hpg.getAttribute('data-page'))||1);
+      if(hk==='project') state.hubProjectPage=hpv;
+      else if(hk==='skill'){ state.hubSkillPage=hpv; if(typeof refreshHubSkills==='function'){ refreshHubSkills(false); return; } }
+      else if(hk==='mcp') state.hubMcpPage=hpv;
+      refreshHub(false); return;
+    }
+    var pd=targetEl.closest('[data-pick-dir]'); if(pd){ openFolderPicker(pd.getAttribute('data-pick-dir')); return; }
+    if(targetEl.closest('[data-close-picker]')){ closeFolderPicker(); return; } if(targetEl.closest('[data-picker-up]')){ var fpUp=state.folderPicker||{}; if(fpUp.parent) openFolderPicker(fpUp.parent); return; } if(targetEl.closest('[data-pick-current]')){ usePickedFolder(); return; }
+    var hp = targetEl.closest('[data-hub-project]');
+    if(hp){ if(typeof gpIsLocked==='function' && gpIsLocked()) return; state.hubSelectedProject=hp.getAttribute('data-hub-project'); renderHubProjects(); return; }
+    var nav = targetEl.closest('[data-view]');
+    if(nav){ switchView(nav.getAttribute('data-view')); return; }
+    var subtab = targetEl.closest('[data-subtab]');
+    if(subtab){ switchSubView(subtab.closest('.view'), subtab.getAttribute('data-subtab')); return; }
+    var unpin = targetEl.closest('[data-unpin]');
+    if(unpin){ ev.stopPropagation(); taskAction('pin', num(unpin.getAttribute('data-unpin')), false); return; }
+    var actEl = targetEl.closest('[data-act]');
+    if(actEl){ ev.preventDefault(); ev.stopPropagation(); taskAction(actEl.getAttribute('data-act'), num(actEl.getAttribute('data-id')), actEl.getAttribute('data-force')==='1'); return; }
+    var selEl = targetEl.closest('[data-select-task]');
+    if(selEl){ if(state.view!=='tasks') switchView('tasks'); selectTask(num(selEl.getAttribute('data-select-task'))); return; }
+    var openCtx = targetEl.closest('[data-open-context]');
+    if(openCtx && typeof openTaskContextStudio==='function'){ ev.preventDefault(); ev.stopPropagation(); openTaskContextStudio(num(openCtx.getAttribute('data-open-context')),{harness:state.targetHarness}); return; }
+    var harnessCtx = targetEl.closest('[data-context-harness]'), harnessOpen = targetEl.closest('[data-open-client-harness]');
+    if(harnessCtx && typeof openTaskContextStudio==='function'){ ev.preventDefault(); ev.stopPropagation(); if(!state.selectedTaskId){ logOp(typeof riText==='function'?riText('请先选择任务','Select a task first'):'Select a task first', true); return; } openTaskContextStudio(state.selectedTaskId,{harness:harnessCtx.getAttribute('data-context-harness')}); return; }
+    if(harnessOpen && typeof riOpenHarnessClient==='function'){ ev.preventDefault(); ev.stopPropagation(); riOpenHarnessClient(harnessOpen.getAttribute('data-open-client-harness'),{taskId:state.selectedTaskId,instruction:($('wb-inst')&&$('wb-inst').value||'').trim()}); return; }
+    if(targetEl.id==='wb-save-model'){ if(cliSetupAvailable){ cliSaveModel(); return; } var sm=($('wb-model')&&$('wb-model').value||'').trim(); postBoard('harnesses/config',{harness:state.targetHarness,model:sm,agent:operator()}).then(function(res){ var b=res.body||{}; if(res.ok&&b.ok){ if(b.items) state.harnesses.items=b.items; logOp(t('workbench.modelSaved')+' · '+state.targetHarness); renderWorkbench(); refreshCore(true); }else logOp((b.error||t('workbench.modelSaveFailed'))+' (HTTP '+res.status+')',true); }); return; }
+    var hEl = targetEl.closest('[data-pick-harness]');
+    if(hEl){ state.targetHarness = hEl.getAttribute('data-pick-harness'); state.execModeManual = false; if(typeof riAutoSelectExecMode==='function') riAutoSelectExecMode(state.targetHarness, true); renderWorkbench(); if(cliSetupAvailable) cliLoadModels(false); return; }
+    var mEl = targetEl.closest('[data-exec-mode]');
+    if(mEl){ state.execMode = mEl.getAttribute('data-exec-mode'); state.execModeManual = true; renderWorkbench(); return; }
+    var rdEl = targetEl.closest('[data-open-run-detail]');
+    if(rdEl && typeof openRunInspector==='function'){ openRunInspector(num(rdEl.getAttribute('data-open-run-detail'))); return; }
+    var rtEl = targetEl.closest('[data-open-terminal-run]');
+    if(rtEl && typeof riOpenTerminal==='function'){ riOpenTerminal({runId:num(rtEl.getAttribute('data-open-terminal-run'))}); return; }
+    var riEl = targetEl.closest('[data-open-ide-run]');
+    if(riEl && typeof riOpenIde==='function'){ riOpenIde({runId:num(riEl.getAttribute('data-open-ide-run'))}); return; }
+    var rEl = targetEl.closest('[data-pick-run]');
+    if(rEl){ state.selectedRunId = num(rEl.getAttribute('data-pick-run')); renderWorkbench(); pollRunLog(true); return; }
+    var cEl = targetEl.closest('[data-cancel-run]');
+    if(cEl){
+      var rid = num(cEl.getAttribute('data-cancel-run'));
+      postBoard('runs/cancel', {id:rid, agent:operator()}).then(function(res){
+        if(res.ok) logOp(t('run.cancelSent',{id:rid})); else logOp((res.body&&res.body.error)||t('run.cancelFailed'), true);
+        if(state.selectedTaskId) selectTask(state.selectedTaskId);
+      });
+      return;
+    }
+    if(targetEl.id === 'wb-dispatch' && state.selectedTaskId){
+      if(typeof riDispatchAndInspect==='function'){ riDispatchAndInspect(); return; }
+      return;
+    }
+    if(targetEl.id === 'wb-copy-prompt' && state.selectedDetail){
+      var instVal = ($('wb-inst')&&$('wb-inst').value||'').trim();
+      if(typeof riCopyTaskContext==='function') riCopyTaskContext(state.selectedTaskId,null,instVal);
+      else copyText(typeof riBuildCopyPackage==='function' ? riBuildCopyPackage(state.selectedDetail.task, instVal) : contextPackage(state.selectedDetail.task), t('copy.handoffPackage'));
+      return;
+    }
+    if(targetEl.id === 'wb-say-send' && state.selectedTaskId){
+      var txt = ($('wb-say-input')&&$('wb-say-input').value||'').trim();
+      if(!txt) return;
+      postBoard('say', {id:state.selectedTaskId, agent:operator(), text:txt}).then(function(res){
+        if(res.ok){ $('wb-say-input').value=''; selectTask(state.selectedTaskId); logOp(t('say.sent')); }
+        else logOp((res.body&&res.body.error)||t('say.failed'), true);
+      });
+    }
+  });
+}
+function boot(){
+  if(lsGet('rail')==='1') $('app-shell').classList.add('rail-collapsed');
+  $('f-agent').value = lsGet('agent') || 'gateway-operator';
+  try{ state.pinnedIds = JSON.parse(lsGet('pins') || '[]') || []; }catch(e){ state.pinnedIds=[]; }
+  initPerformanceMode(); initTheme(); initLang(); bind(); if(typeof abMobileInit==='function') abMobileInit(); if(typeof hvBindTaskCardHover==='function') hvBindTaskCardHover(); if(cliSetupAvailable) cliBind(); if(typeof harnessCatalogBind==='function') harnessCatalogBind(); if(typeof riBind==='function') riBind(); if(typeof skillsHubBind==='function') skillsHubBind(); if(typeof gwSettingsInit==='function') gwSettingsInit(); if(typeof gwNoticesInit==='function') gwNoticesInit(); if(typeof gwRestartInit==='function') gwRestartInit(); setClock(); setInterval(function(){ if(!document.hidden) setClock(); }, 1000);
+  var cH = typeof loadCachedHarnesses==='function' ? loadCachedHarnesses() : null; if(cH){ state.harnesses=cH; renderHarnessCatalog(); }
+  if(state.view==='topology') renderTopology(state.board || {agents:[], projects:[], links:[], conflicts:[], registeredProjects:[]});
+  try{
+    var savedView = lsGet('view') || (typeof gwGetSettings==='function' && gwGetSettings().defaultView) || '';
+    if(savedView && savedView !== 'tasks' && document.getElementById('view-' + savedView)) switchView(savedView);
+  }catch(e){}
+  updateLiveIndicator('connecting');
+  if(typeof gpInit==='function') gpInit();
+  refreshCore(true).then(function(){
+    if(!state.selectedTaskId && state.tasksPage && state.tasksPage.items && state.tasksPage.items.length){
+      selectTask(state.tasksPage.items[0].id);
+    }
+  });
+  var idle = window.requestIdleCallback || function(fn){ return setTimeout(fn, 260); };
+  idle(function(){ refreshOptional(); });
+  var sseHealthyFn = function(){ return state.sseState==='sse'&&!!sseClient&&sseClient.readyState===1; };
+  var hasActiveFn = function(){ var c=(state.board&&state.board.counts)||{}; return num(c.active)>0||num(c.waiting)>0||((state.board&&state.board.activeRuns)||[]).length>0; };
+  if(typeof window.abBindLifecycle==='function') window.abBindLifecycle({isSseHealthy:sseHealthyFn, hasPendingRevision:function(){return num(state.liveRevision)!==num(state.revision);}, onResume:function(){refreshCore(false);if(!sseHealthyFn())startSSE(false);}, onOffline:function(){if(sseClient){sseClient.close();sseClient=null;}updateLiveIndicator('down');}, onOnline:reconnectLive});
+  else { window.addEventListener('online', reconnectLive); document.addEventListener('visibilitychange', function(){ if(!document.hidden && state.sseState!=='sse') startSSE(); }); }
+  if(document.readyState === 'complete'){ setTimeout(startSSE, 50); }
+  else { window.addEventListener('load', function(){ setTimeout(startSSE, 50); }, {once:true}); }
+  if(typeof window.abStartAdaptiveFallback==='function') state.fallbackCtrl = window.abStartAdaptiveFallback({isSseHealthy:sseHealthyFn, hasActiveTasks:hasActiveFn, onTick:function(o){ refreshCore(false, o); }});
+  else setInterval(function(){ if(!document.hidden) refreshCore(false); }, FALLBACK_MS);
+  setInterval(function(){ if(!document.hidden) refreshOptional(true); }, OPTIONAL_MS);
+  setInterval(function(){
+    if(!document.hidden && state.selectedRunId && state.selectedDetail){
+      var runs = state.selectedDetail.runs || [];
+      for(var i=0;i<runs.length;i++){
+        if(num(runs[i].id)===num(state.selectedRunId) && (runs[i].status==='running'||runs[i].status==='queued')){
+          pollRunLog(false); break;
+        }
+      }
+    }
+  }, 1200);
+}
+boot();
+})();
+</script>
+</body>
+</html>

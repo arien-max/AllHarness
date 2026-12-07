@@ -1,0 +1,110 @@
+/* Multi-Agent Collaboration · Deferred Wait & Queue UI */
+.mas-wait-queue-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 28%, var(--line, rgba(148, 163, 184, 0.2)));
+  background: color-mix(in srgb, var(--accent, #6366f1) 7%, var(--card, rgba(15, 20, 34, 0.85)));
+}
+.mas-wait-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mas-wait-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg, #070a14) 55%, transparent);
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.16));
+  font-size: 11.5px;
+}
+.mas-wait-queue-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.mas-wait-queue-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mas-wait-queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.mas-wait-pop {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.25));
+  background: var(--card, rgba(15, 20, 34, 0.96));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mas-wait-pop[hidden], .mas-wait-queue-bar[hidden] {
+  display: none;
+}
+.mas-wait-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mas-wait-pop-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.mas-wait-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--dim, #94a3b8);
+}
+.mas-wait-field input,
+.mas-wait-field select,
+.mas-wait-field textarea {
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.25));
+  background: var(--input, rgba(10, 14, 26, 0.9));
+  color: var(--ink);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.mas-wait-pop-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--ink-2, var(--dim));
+}
+.mas-wait-pop-checks label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.mas-wait-pop-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

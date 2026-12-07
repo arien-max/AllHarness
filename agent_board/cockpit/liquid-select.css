@@ -1,0 +1,36 @@
+/* AllHarness 选中态规范 · iOS 26 Liquid Glass（page.py 最后注入，统一覆盖各模块选中态）
+   为什么单独一个文件：各模块历史上各自写了"左侧 3px 色条 + 描边"的选中态，风格不统一；
+   规则：①卡片/列表/导航选中一律不加左侧装饰条；②无描边，靠玻璃填充+顶部高光+着色柔影区分；
+   ③只取 --accent/--violet 变量，深浅主题自动适配；eco/减少透明度时降级为实色、无模糊。
+   坑：选择器包在 :is() 里时，特异性取最高的那一项（含 #view-mcp），所以能压过各模块
+   html[data-theme="light"] ... 的写法，不需要 !important（只有 ::before 用了 !important）。 */
+:root{
+  --lg-sel-fill:linear-gradient(135deg,color-mix(in srgb,var(--accent) 28%,rgba(255,255,255,.06)) 0%,color-mix(in srgb,var(--violet,var(--accent)) 18%,rgba(255,255,255,.03)) 100%);
+  --lg-sel-sheen:linear-gradient(180deg,rgba(255,255,255,.18) 0%,rgba(255,255,255,0) 48%);
+  --lg-sel-shadow:inset 0 1px 0 rgba(255,255,255,.28),inset 0 -1px 0 rgba(0,0,0,.20),0 10px 24px -10px color-mix(in srgb,var(--accent) 62%,transparent),0 2px 6px -2px rgba(0,0,0,.38);
+  --lg-sel-strong:color-mix(in srgb,var(--accent) 62%,#fff);
+  --lg-sel-blur:blur(18px) saturate(190%);
+}
+html[data-theme="light"]{
+  --lg-sel-fill:linear-gradient(135deg,color-mix(in srgb,var(--accent) 17%,rgba(255,255,255,.74)) 0%,color-mix(in srgb,var(--violet,var(--accent)) 11%,rgba(255,255,255,.60)) 100%);
+  --lg-sel-sheen:linear-gradient(180deg,rgba(255,255,255,.88) 0%,rgba(255,255,255,0) 54%);
+  --lg-sel-shadow:inset 0 1.5px 0 rgba(255,255,255,.96),inset 0 -1px 0 color-mix(in srgb,var(--accent) 12%,transparent),0 10px 24px -12px color-mix(in srgb,var(--accent) 48%,transparent),0 2px 6px -3px rgba(15,23,42,.16);
+  --lg-sel-strong:color-mix(in srgb,var(--accent) 90%,#000);
+}
+html[data-theme] :is(.nav-item.active,.app.rail-collapsed .nav-item.active,.mas-room.selected,.mas-exp-list .mas-exp-card.selected,.task-row.selected,.cg-sess.active,#view-mcp .mh-insp-item.active,#view-mcp .mhe-tool-card.active,.mas-ctx-card.is-attached,.rows .row.hub-project.pj-card.selected,.mas-run-hist.selected,.kb-card-row.selected,.gws-rcard.active,.hcard.active,.mas-qnav-item.is-active,.mas-sk-row.is-active){
+  border-color:transparent;
+  background:var(--lg-sel-sheen),var(--lg-sel-fill);
+  box-shadow:var(--lg-sel-shadow);
+  backdrop-filter:var(--lg-sel-blur);-webkit-backdrop-filter:var(--lg-sel-blur);
+  color:var(--ink);
+}
+html[data-theme] :is(.nav-item.active,.mas-room.selected,.mas-exp-list .mas-exp-card.selected,.task-row.selected,.cg-sess.active,#view-mcp .mh-insp-item.active,#view-mcp .mhe-tool-card.active,.mas-ctx-card.is-attached,.rows .row.hub-project.pj-card.selected,.mas-run-hist.selected,.kb-card-row.selected,.gws-rcard.active,.hcard.active,.mas-qnav-item.is-active,.mas-sk-row.is-active)::before{display:none!important;content:none!important}
+html[data-theme] .mas-room.selected strong,html[data-theme] .nav-item.active .nav-ico{color:var(--lg-sel-strong)}
+html[data-theme] .nav-item.active{font-weight:650}
+/* 去掉描边后，键盘焦点需要单独的 outline，保证可访问性 */
+html[data-theme] :is(.nav-item,.mas-room,.task-row,.cg-sess):focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:2px}
+/* eco 档或用户偏好减少透明度：用实色，不做模糊 */
+html[data-perf="eco"] :is(.nav-item.active,.mas-room.selected,.mas-exp-list .mas-exp-card.selected,.task-row.selected,.cg-sess.active,#view-mcp .mh-insp-item.active,.mas-ctx-card.is-attached,.rows .row.hub-project.pj-card.selected,.kb-card-row.selected,.hcard.active){backdrop-filter:none;-webkit-backdrop-filter:none}
+@media (prefers-reduced-transparency:reduce){
+  html[data-theme] :is(.nav-item.active,.mas-room.selected,.mas-exp-list .mas-exp-card.selected,.task-row.selected,.cg-sess.active,.hcard.active){background:color-mix(in srgb,var(--accent) 18%,var(--surface,#fff));backdrop-filter:none;-webkit-backdrop-filter:none}
+}

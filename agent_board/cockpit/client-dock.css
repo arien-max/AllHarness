@@ -1,0 +1,99 @@
+/* GUI Bridge Control Bar + Harness Picker Status Dots (#view-chat). */
+.cg-harness-group-label {
+  padding: 5px 8px 3px;
+  font: 700 10.5px/1.2 var(--sans);
+  color: var(--dim);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.cg-dock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+  opacity: .55;
+  flex: none;
+}
+
+.cg-dock-dot.working {
+  background: var(--ok, #10b981);
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, .22);
+}
+
+.cg-dock-dot.active {
+  background: var(--accent, #3b82f6);
+  opacity: 1;
+}
+
+.cg-dock-dot.idle {
+  background: #d97706;
+  opacity: .9;
+}
+
+.cg-dock-dot.offline {
+  background: var(--dim);
+  opacity: .35;
+}
+
+.cg-dock-seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 2px;
+  gap: 2px;
+}
+
+.cg-dock-fbtn {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font: 600 11px/1 var(--sans);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.cg-dock-fbtn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cg-gui-bridge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface-2));
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.cg-gui-bridge-bar[hidden] {
+  display: none;
+}
+
+.cg-bridge-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cg-bridge-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .cg-gui-bridge-bar {
+    padding: 8px 12px;
+  }
+}

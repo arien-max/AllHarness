@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: AllHarness.Gateway
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: AllHarness Open Source Project
+PublisherUrl: {{PROJECT_URL}}
+PublisherSupportUrl: {{PROJECT_URL}}/issues
+PrivacyUrl: {{PRIVACY_URL}}
+Author: AllHarness contributors
+PackageName: AllHarness
+PackageUrl: {{PROJECT_URL}}
+License: MIT
+LicenseUrl: {{LICENSE_URL}}
+Copyright: AllHarness contributors
+ShortDescription: Zero-dependency local multi-agent gateway and handoff control plane
+Description: |-
+  AllHarness is a local-first, zero-runtime-dependency control plane for
+  coordinating multiple AI coding harnesses. It provides file-scope claims,
+  evidence-backed handoffs, a local cockpit, CLI and MCP interfaces, and
+  loopback-first security boundaries without requiring Docker, Redis, Node.js,
+  or a cloud control plane.
+Moniker: allharness
+Tags:
+  - ai-agent
+  - agent-orchestration
+  - cli
+  - collaboration
+  - developer-tools
+  - local-first
+  - mcp
+ReleaseNotesUrl: {{RELEASE_URL}}
+InstallationNotes: |-
+  The installer can add AllHarness to the current user's PATH, create shortcuts,
+  and optionally start AllHarness when the user signs in. User-scope install is
+  the default; machine-scope install uses Inno Setup's /ALLUSERS override.
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

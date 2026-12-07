@@ -1,0 +1,193 @@
+/* Multi-signal Liveness Radar UI (Task Cards + Workbench 6-Channel Radar + Hover) */
+.lr-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+.lr-dot.pulse {
+  animation: lr-pulse 1.8s ease-in-out infinite;
+}
+@keyframes lr-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(1.28); }
+}
+html[data-perf="eco"] .lr-dot.pulse {
+  animation: none !important;
+}
+
+.lr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.lr-chip.lr-ok {
+  color: #059669;
+  background: rgba(16, 185, 129, .12);
+  border-color: rgba(16, 185, 129, .3);
+}
+.lr-chip.lr-think {
+  color: #0284c7;
+  background: rgba(14, 165, 233, .12);
+  border-color: rgba(14, 165, 233, .3);
+}
+.lr-chip.lr-warn {
+  color: #d97706;
+  background: rgba(245, 158, 11, .14);
+  border-color: rgba(245, 158, 11, .35);
+}
+.lr-chip.lr-dead {
+  color: #dc2626;
+  background: rgba(239, 68, 68, .12);
+  border-color: rgba(239, 68, 68, .35);
+}
+
+.lr-card-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, .08);
+  border: 1px solid rgba(148, 163, 184, .18);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow: hidden;
+}
+.lr-card-strip .lr-headline {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text, #1e293b);
+}
+.lr-card-strip .lr-age {
+  flex-shrink: 0;
+  color: var(--muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+.lr-card-strip .lr-conf {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, .14);
+  font-size: 10px;
+  color: var(--muted, #475569);
+}
+
+.lr-wb-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(148, 163, 184, .22));
+  background: var(--panel, rgba(255, 255, 255, .03));
+}
+.lr-wb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.lr-wb-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.lr-wb-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted, #64748b);
+}
+.lr-score-bar {
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, .22);
+  overflow: hidden;
+}
+.lr-score-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+}
+.lr-score-bar.warn > i { background: #f59e0b; }
+.lr-score-bar.dead > i { background: #ef4444; }
+
+.lr-channels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 780px) {
+  .lr-channels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.lr-ch-item {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, .18);
+  background: rgba(148, 163, 184, .05);
+  font-size: 11px;
+}
+.lr-ch-item.live {
+  border-color: rgba(16, 185, 129, .35);
+  background: rgba(16, 185, 129, .07);
+}
+.lr-ch-item.warm {
+  border-color: rgba(245, 158, 11, .32);
+  background: rgba(245, 158, 11, .06);
+}
+.lr-ch-item.offline {
+  border-color: rgba(239, 68, 68, .35);
+  background: rgba(239, 68, 68, .06);
+}
+.lr-ch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.lr-ch-detail {
+  color: var(--muted, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lr-timeline {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, .22);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted, #64748b);
+}
+.lr-tl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lr-tl-ts {
+  font-variant-numeric: tabular-nums;
+  opacity: .8;
+}
+.lr-tip-row {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(148, 163, 184, .25);
+  font-size: 11px;
+}

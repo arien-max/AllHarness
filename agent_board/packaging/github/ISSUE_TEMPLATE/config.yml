@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/arien-max/AllHarness/security/advisories/new
+    about: Please report security or local-privilege boundary issues privately per SECURITY.md — never in public issues.
+  - name: Questions, Ideas & Multi-Agent Setups
+    url: https://github.com/arien-max/AllHarness/discussions
+    about: Share your Claude Code + Codex + Cursor workflows or ask setup questions in GitHub Discussions.

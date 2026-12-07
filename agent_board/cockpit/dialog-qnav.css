@@ -1,0 +1,418 @@
+/* 双对话窗口共用提问引导器（AI 对话交接 #view-chat 与 多Agent协作 #view-collaboration） */
+.cg-thread-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cg-thread-stage .cg-thread-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.cg-more-btn {
+  align-self: center;
+  margin: 6px auto 0;
+  border-radius: 999px;
+}
+
+.cg-more-btn[hidden],
+.ab-qnav[hidden],
+.mas-qnav[hidden] {
+  display: none !important;
+}
+
+.cg-more-btn.is-loading {
+  opacity: .82;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+@media (min-width: 701px) {
+  .cg-thread-wrap {
+    padding-right: max(var(--cg-gutter, 20px), 34px);
+  }
+}
+
+.ab-qnav,
+.mas-qnav {
+  position: absolute;
+  right: 6px;
+  top: 8px;
+  bottom: 8px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.ab-qnav .mas-qnav-rail,
+.mas-qnav-rail {
+  pointer-events: auto;
+  max-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px -8px color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+.mas-qnav-head-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: 700 9.5px/1.1 var(--mono);
+  cursor: pointer;
+  transition: background .14s, color .14s;
+}
+
+.mas-qnav-head-pill em {
+  font-style: normal;
+  color: var(--accent);
+}
+
+.mas-qnav-head-pill:hover,
+.mas-qnav-head-pill.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mas-qnav-step-btn {
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font: 700 10px/1 var(--mono);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background .12s, color .12s;
+}
+
+.mas-qnav-step-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mas-qnav-ticks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(46vh, 320px);
+  overflow: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+
+.mas-qnav-ticks::-webkit-scrollbar {
+  display: none;
+}
+
+.mas-qnav-tick {
+  width: 11px;
+  height: 3px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line-strong);
+  cursor: pointer;
+  transition: width .16s var(--ease-out), background .16s;
+}
+
+.mas-qnav-tick.is-remote {
+  opacity: .5;
+  border-bottom: 1px dashed var(--dim);
+  background: transparent;
+}
+
+.mas-qnav-tick:hover,
+.mas-qnav-tick.is-active {
+  width: 18px;
+  opacity: 1;
+  background: var(--accent);
+}
+
+.mas-qnav-tick.is-error {
+  background: color-mix(in srgb, var(--danger) 75%, var(--line-strong));
+}
+
+.mas-qnav-tick.is-error.is-active {
+  background: var(--danger);
+}
+
+.mas-qnav-panel {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%) translateX(8px);
+  width: 268px;
+  max-height: min(48vh, 100%);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg) 92%, var(--surface));
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: var(--glass-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease, transform .16s ease;
+  overflow: hidden;
+}
+
+.mas-qnav-panel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -16px;
+  width: 16px;
+}
+
+.mas-qnav:hover .mas-qnav-panel,
+.mas-qnav:focus-within .mas-qnav-panel,
+.mas-qnav.is-pinned .mas-qnav-panel {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%) translateX(0);
+}
+
+.mas-qnav-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.mas-qnav-head svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.mas-qnav-head em {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.mas-qnav-pin-btn {
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: 600 10px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.mas-qnav-pin-btn.is-active,
+.mas-qnav-pin-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mas-qnav-search-wrap {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.mas-qnav-search {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 11.5px/1 var(--sans);
+  box-sizing: border-box;
+}
+
+.mas-qnav-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.mas-qnav-list {
+  overflow: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mas-qnav-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.mas-qnav-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+
+.mas-qnav-item:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+.mas-qnav-item.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  color: var(--accent);
+}
+
+.mas-qnav-item.is-remote {
+  opacity: .84;
+}
+
+.mas-qnav-remote {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--accent);
+}
+
+.mas-qnav-q {
+  font-size: 10px;
+  font-weight: 750;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.mas-qnav-item.is-error .mas-qnav-q {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.mas-qnav-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mas-qnav-item time {
+  font-size: 10px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.mas-qnav-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.mas-qnav-foot .btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+}
+
+.mas-message.mas-jump-highlight {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
+.ab-jump-highlight .cg-bubble,
+.mas-jump-highlight .mas-bubble,
+.mas-jump-highlight .mas-system-card {
+  animation: abJumpPulse 1.3s var(--ease-out);
+}
+
+@keyframes abJumpPulse {
+  0% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 46%, transparent);
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+html[data-perf="eco"] .mas-qnav-rail,
+html[data-perf="eco"] .mas-qnav-panel {
+  box-shadow: none;
+  transition: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--bg);
+}
+
+html[data-perf="eco"] .mas-qnav-tick,
+html[data-perf="eco"] .mas-qnav-item,
+html[data-perf="eco"] .mas-qnav-head-pill,
+html[data-perf="eco"] .mas-qnav-step-btn {
+  transition: none;
+}
+
+html[data-perf="eco"] .ab-jump-highlight .cg-bubble,
+html[data-perf="eco"] .mas-jump-highlight .mas-bubble,
+html[data-perf="eco"] .mas-jump-highlight .mas-system-card {
+  animation: none;
+}
+
+@media (max-width: 700px) {
+  .ab-qnav,
+  .mas-qnav {
+    display: none;
+  }
+}

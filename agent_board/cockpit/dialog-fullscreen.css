@@ -1,0 +1,253 @@
+/* 浏览器区域全屏：AI 对话交接（#view-chat）与多Agent协作（#view-collaboration）共享布局与极简图标按钮 */
+
+/* ── AI 对话交接顶栏极简全屏图标按钮（零额外高度，与右侧面板按钮齐平） ── */
+#cg-toggle-fullscreen {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+#cg-toggle-fullscreen svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+/* ── 多Agent协作顶栏紧凑防重叠与防右边界裁切 ── */
+.mas-chat-head-left {
+  flex: 1 1 180px;
+  min-width: 180px;
+  overflow: hidden;
+}
+
+.mas-chat-head-copy {
+  flex: 1 1 68px;
+  flex-wrap: nowrap;
+  min-width: 68px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.mas-chat-head h3 {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mas-chat-head p {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.mas-chat-head .mas-head-actions {
+  gap: 5px;
+  flex: 0 1 auto;
+  margin-left: auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.mas-chat-head .ui-sel[data-for="mas-head-project"] {
+  min-width: 96px;
+  max-width: 146px;
+}
+
+html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-chat-head .ui-sel[data-for="mas-head-project"] {
+  max-width: 220px;
+}
+
+@media (min-width: 861px) and (max-width: 1580px) {
+  html:not(.ab-dialog-fs) .mas-workspace:not(.is-inspector-collapsed) .mas-chat-head-copy p {
+    display: none;
+  }
+}
+
+/* ── 浏览器视口全屏壳层（保留 modal / toast / select 浮层与 --ui-scale 缩放坐标系） ── */
+html.ab-dialog-fs body {
+  overflow: hidden !important;
+}
+
+html.ab-dialog-fs .sidebar,
+html.ab-dialog-fs .topbar,
+html.ab-dialog-fs .abm-menu-fab {
+  display: none !important;
+}
+
+html.ab-dialog-fs .app {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  width: 100% !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+html[data-ui-zoom].ab-dialog-fs .app {
+  height: calc(100vh / var(--ui-scale)) !important;
+  height: calc(100dvh / var(--ui-scale)) !important;
+}
+
+html.ab-dialog-fs .workspace {
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+html.ab-dialog-fs .content {
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+html.ab-dialog-fs .view.active {
+  height: 100% !important;
+  min-height: 0 !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+/* ── AI 对话交接全屏 ── */
+html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace {
+  height: 100% !important;
+  min-height: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+@media (min-width: 861px) {
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace.sidebar-collapsed .cg-side {
+    display: none !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace.sidebar-collapsed.right-collapsed {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace.sidebar-collapsed:not(.right-collapsed) {
+    grid-template-columns: minmax(0, 1fr) 340px !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace:not(.sidebar-collapsed).right-collapsed {
+    grid-template-columns: 276px minmax(0, 1fr) !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace:not(.sidebar-collapsed):not(.right-collapsed) {
+    grid-template-columns: 276px minmax(0, 1fr) 324px !important;
+  }
+}
+
+@media (min-width: 861px) and (max-width: 1180px) {
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace.sidebar-collapsed,
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace.sidebar-collapsed:not(.right-collapsed) {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace:not(.sidebar-collapsed),
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cgpt-workspace:not(.sidebar-collapsed).right-collapsed {
+    grid-template-columns: 220px minmax(0, 1fr) !important;
+  }
+}
+
+/* 宽屏全屏阅读区：进一步放宽统一对话轨与输入坞，避免横向压缩表格并保持左右对齐 */
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-main {
+  --cg-track-max: 1600px;
+}
+
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-thread {
+  width: min(var(--cg-track-max, 1600px), 100%);
+}
+
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-bubble {
+  max-width: 100%;
+}
+
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-msg.user .cg-bubble,
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-msg .cg-msg-col.user {
+  max-width: min(78%, 1080px);
+}
+
+html.ab-dialog-fs[data-dialog-fs="chat"] .cg-composer {
+  width: min(var(--cg-track-max, 1600px), 100%);
+}
+
+/* ── 多Agent协作全屏 ── */
+html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-top {
+  display: none !important;
+}
+
+html.ab-dialog-fs[data-dialog-fs="collaboration"] #mas-root {
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
+html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace {
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  grid-template-rows: minmax(0, 1fr) !important;
+}
+
+html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-conversation {
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  --mas-track-max: 1600px;
+}
+
+@media (min-width: 861px) {
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace .mas-sidebar {
+    display: none !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace:not(.ab-fs-insp-open) .mas-inspector {
+    display: none !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace.ab-fs-insp-open {
+    grid-template-columns: minmax(0, 1fr) 316px !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-workspace.ab-fs-insp-open .mas-inspector {
+    display: block !important;
+    grid-column: auto !important;
+    max-height: none !important;
+    border-left: 1px solid var(--line) !important;
+    border-top: 0 !important;
+  }
+}
+
+/* ── 移动端尺寸对齐与刘海安全区 ── */
+@media (max-width: 860px) {
+  #cg-toggle-fullscreen {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px !important;
+    padding: 0 !important;
+  }
+  .mas-chat-head #mas-toggle-fullscreen {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px !important;
+    padding: 0 !important;
+  }
+  html.ab-dialog-fs[data-dialog-fs="chat"] .cg-head,
+  html.ab-dialog-fs[data-dialog-fs="collaboration"] .mas-chat-head {
+    padding-top: calc(4px + env(safe-area-inset-top, 0px)) !important;
+  }
+}

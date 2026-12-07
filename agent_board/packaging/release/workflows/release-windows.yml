@@ -1,0 +1,575 @@
+name: release-windows
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      signing_mode:
+        description: 'Windows signing pipeline mode'
+        required: true
+        default: signpath
+        type: choice
+        options:
+          - signpath
+          - unsigned
+          - certum
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned:
+    name: Build unsigned Windows bundle
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      signing_mode: ${{ steps.meta.outputs.signing_mode }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      inner_artifact_id: ${{ steps.upload_inner.outputs.artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve layout and release metadata
+        id: meta
+        shell: pwsh
+        env:
+          RAW_SIGNING_MODE: "${{ github.event.inputs.signing_mode || 'signpath' }}"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'tools/agent_board/packaging/windows/build_windows.py') {
+            $buildScript = 'tools/agent_board/packaging/windows/build_windows.py'
+            $releaseDir = 'tools/agent_board/packaging/release'
+            $testDir = 'tools/tests'
+            $pyproject = 'tools/agent_board/pyproject.toml'
+          } elseif (Test-Path 'packaging/windows/build_windows.py') {
+            $buildScript = 'packaging/windows/build_windows.py'
+            $releaseDir = 'packaging/release'
+            $testDir = 'tests'
+            $pyproject = 'pyproject.toml'
+          } else {
+            throw 'build_windows.py not found in either monorepo or standalone extraction layout'
+          }
+          if (-not (Test-Path $pyproject)) { throw "pyproject.toml not found: $pyproject" }
+          if (-not (Test-Path $testDir)) { throw "test directory not found: $testDir" }
+
+          $text = Get-Content $pyproject -Raw
+          $match = [regex]::Match($text, '(?m)^version\s*=\s*["'']([^"'']+)["'']')
+          if (-not $match.Success) { throw "could not read project.version from $pyproject" }
+          $version = $match.Groups[1].Value.Trim()
+
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -notmatch '^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
+              throw "tag '$tag' is not a semantic v*.*.* release tag"
+            }
+            $tagVersion = $tag.Substring(1)
+            if ($tagVersion -ne $version) {
+              throw "tag version $tagVersion does not match pyproject version $version"
+            }
+          } else {
+            $tag = "v$version"
+          }
+
+          $mode = "$env:RAW_SIGNING_MODE".Trim().ToLowerInvariant()
+          if ([string]::IsNullOrWhiteSpace($mode)) { $mode = 'signpath' }
+          if ($mode -notin @('signpath', 'unsigned', 'certum')) {
+            throw "unsupported signing_mode '$mode'"
+          }
+          $isPrerelease = ($mode -eq 'unsigned') -or ($version.Contains('-'))
+          $prerelease = if ($isPrerelease) { 'true' } else { 'false' }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signing_mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_script=$buildScript" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_dir=$releaseDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "test_dir=$testDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "version=$version tag=$tag signing_mode=$mode prerelease=$prerelease"
+
+      - name: Run agent board tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s "${{ steps.meta.outputs.test_dir }}" -p "test_agent_board*.py"
+
+      - name: Build unsigned stage bundle
+        shell: pwsh
+        run: |
+          python "${{ steps.meta.outputs.build_script }}" --skip-installer --out-dir dist/windows
+
+      - name: Smoke test unsigned bundle
+        shell: pwsh
+        run: |
+          python "${{ steps.meta.outputs.release_dir }}/smoke_test_bundle.py" --stage-dir dist/windows/stage --expected-version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload unsigned stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-stage
+          path: dist/windows/stage/**
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Upload unsigned inner executables for SignPath
+        id: upload_inner
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-inner
+          path: |
+            dist/windows/stage/allharness.exe
+            dist/windows/stage/allharnessw.exe
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Upload installer build resources
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-icon
+          path: dist/windows/build/app.ico
+          if-no-files-found: error
+          retention-days: 2
+
+  sign-inner-and-package:
+    name: Sign inner executables and package installer
+    needs: build-unsigned
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ALLHARNESS_VERSION: ${{ needs.build-unsigned.outputs.version }}
+      SIGNING_MODE: ${{ needs.build-unsigned.outputs.signing_mode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve packaging layout
+        id: layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'tools/agent_board/packaging/windows/allharness.iss') {
+            $iss = 'tools/agent_board/packaging/windows/allharness.iss'
+          } elseif (Test-Path 'packaging/windows/allharness.iss') {
+            $iss = 'packaging/windows/allharness.iss'
+          } else {
+            throw 'allharness.iss not found in either monorepo or standalone extraction layout'
+          }
+          "iss_script=$iss" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download unsigned stage
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-stage
+          path: stage
+
+      - name: Download installer build resources
+        uses: actions/download-artifact@v4
+        with:
+          name: build-icon
+          path: build
+
+      - name: Validate downloaded inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($path in @('stage/allharness.exe', 'stage/allharnessw.exe', 'stage/runtime/python.exe', 'build/app.ico')) {
+            if (-not (Test-Path $path)) { throw "required build input missing: $path" }
+          }
+
+      - name: Submit inner executables to SignPath
+        if: needs.build-unsigned.outputs.signing_mode == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INNER_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build-unsigned.outputs.inner_artifact_id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 900
+          output-artifact-directory: signed-inner
+          parameters: |
+            version: ${{ toJSON(needs.build-unsigned.outputs.version) }}
+
+      - name: Merge SignPath-signed inner executables
+        if: needs.build-unsigned.outputs.signing_mode == 'signpath'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('allharness.exe', 'allharnessw.exe')) {
+            $signed = Get-ChildItem 'signed-inner' -Recurse -File -Filter $name | Select-Object -First 1
+            if (-not $signed) { throw "signed inner executable missing from SignPath output: $name" }
+            Copy-Item -LiteralPath $signed.FullName -Destination (Join-Path 'stage' $name) -Force
+            Write-Host "merged signed $($signed.FullName) into stage/$name"
+          }
+
+      - name: Sign inner executables with Certum-compatible certificate
+        if: needs.build-unsigned.outputs.signing_mode == 'certum'
+        shell: pwsh
+        env:
+          CERTUM_PFX_BASE64: ${{ secrets.CERTUM_PFX_BASE64 }}
+          CERTUM_PFX_PASSWORD: ${{ secrets.CERTUM_PFX_PASSWORD }}
+          CERTUM_TIMESTAMP_URL: ${{ vars.CERTUM_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CERTUM_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:CERTUM_PFX_PASSWORD)) {
+            throw 'certum mode requires CERTUM_PFX_BASE64 and CERTUM_PFX_PASSWORD secrets'
+          }
+          $timestamp = $env:CERTUM_TIMESTAMP_URL
+          if ([string]::IsNullOrWhiteSpace($timestamp)) { $timestamp = 'http://time.certum.pl' }
+          $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $signtool) {
+            $root = ${env:ProgramFiles(x86)}
+            if ($root) {
+              $signtool = Get-ChildItem (Join-Path $root 'Windows Kits\10\bin\*\x64\signtool.exe') -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName -First 1
+            }
+          }
+          if (-not $signtool) { throw 'signtool.exe not found on the Windows runner' }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP ("certum-" + [guid]::NewGuid().ToString('N') + '.pfx')
+          $thumbprint = ''
+          try {
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERTUM_PFX_BASE64))
+            $secure = ConvertTo-SecureString $env:CERTUM_PFX_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $secure
+            if ($cert -is [array]) { $cert = $cert[0] }
+            $thumbprint = $cert.Thumbprint
+            foreach ($file in @('stage/allharness.exe', 'stage/allharnessw.exe')) {
+              & $signtool sign /fd sha256 /tr $timestamp /td sha256 /sha1 $thumbprint $file | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file with exit code $LASTEXITCODE" }
+            }
+          } finally {
+            if ($thumbprint) { Remove-Item -Path ("Cert:\CurrentUser\My\" + $thumbprint) -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Install or locate Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-ISCC {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+            if ($cmd) { return $cmd }
+            $candidates = @()
+            foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
+              if ($root) {
+                $candidates += Join-Path $root 'Inno Setup 6\ISCC.exe'
+                $candidates += Join-Path $root 'Programs\Inno Setup 6\ISCC.exe'
+              }
+            }
+            foreach ($candidate in $candidates) {
+              if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
+            }
+            return ''
+          }
+          $iscc = Find-ISCC
+          if (-not $iscc) {
+            winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE -ne 0) { throw "winget install Inno Setup failed with exit code $LASTEXITCODE" }
+            $iscc = Find-ISCC
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found after Inno Setup installation' }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "using Inno Setup compiler: $iscc"
+
+      - name: Compile unsigned installer with ISCC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $stageDir = (Resolve-Path 'stage').Path
+          $buildDir = (Resolve-Path 'build').Path
+          $distDir = (Resolve-Path 'dist').Path
+          $issSource = (Resolve-Path '${{ steps.layout.outputs.iss_script }}').Path
+
+          # SignPath metadata enforcement is only useful if the installer PE
+          # carries the same product identity. Generate a release-local copy of
+          # the Inno script and fill only missing VersionInfo* directives; the
+          # source .iss remains authoritative for installer behavior.
+          $version = $env:ALLHARNESS_VERSION
+          $numericParts = @([regex]::Matches($version, '\d+') | ForEach-Object { $_.Value })
+          if (-not $numericParts.Count) { $numericParts = @('0') }
+          while ($numericParts.Count -lt 3) { $numericParts += '0' }
+          $numericVersion = ($numericParts | Select-Object -First 3) -join '.'
+          $requiredMetadata = [ordered]@{
+            'VersionInfoVersion' = $numericVersion
+            'VersionInfoCompany' = 'AllHarness Open Source Project'
+            'VersionInfoDescription' = 'AllHarness Installer'
+            'VersionInfoProductName' = 'AllHarness'
+            'VersionInfoProductVersion' = $numericVersion
+            'VersionInfoProductTextVersion' = $version
+            'VersionInfoTextVersion' = $version
+            'VersionInfoCopyright' = 'AllHarness contributors'
+          }
+          $sourceLines = @(Get-Content -LiteralPath $issSource)
+          $existingKeys = @{}
+          foreach ($line in $sourceLines) {
+            if ($line -match '^(VersionInfo[A-Za-z]+)\s*=') { $existingKeys[$Matches[1]] = $true }
+          }
+          $missingLines = @()
+          foreach ($key in $requiredMetadata.Keys) {
+            if (-not $existingKeys.ContainsKey($key)) { $missingLines += "$key=$($requiredMetadata[$key])" }
+          }
+          $releaseLines = New-Object System.Collections.Generic.List[string]
+          $inserted = ($missingLines.Count -eq 0)
+          foreach ($line in $sourceLines) {
+            if (-not $inserted -and $line -match '^\[Languages\]') {
+              foreach ($metadataLine in $missingLines) { $releaseLines.Add($metadataLine) }
+              $inserted = $true
+            }
+            $releaseLines.Add($line)
+            if (-not $inserted -and $line -match '^AppPublisher\s*=') {
+              foreach ($metadataLine in $missingLines) { $releaseLines.Add($metadataLine) }
+              $inserted = $true
+            }
+          }
+          if (-not $inserted) {
+            foreach ($metadataLine in $missingLines) { $releaseLines.Add($metadataLine) }
+          }
+          $releaseIss = Join-Path $buildDir 'allharness-release.iss'
+          [System.IO.File]::WriteAllLines($releaseIss, $releaseLines)
+          Write-Host "generated release Inno script with $($missingLines.Count) metadata additions: $releaseIss"
+
+          & $env:ISCC "/DMyAppVersion=$env:ALLHARNESS_VERSION" "/DSourceDir=$stageDir" "/DOutputDir=$distDir" "/DBuildDir=$buildDir" $releaseIss | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $installer = Join-Path $distDir "AllHarness-Setup-$env:ALLHARNESS_VERSION-x64.exe"
+          if (-not (Test-Path $installer)) { throw "installer was not produced: $installer" }
+
+      - name: Upload unsigned installer for SignPath
+        if: needs.build-unsigned.outputs.signing_mode == 'signpath'
+        id: upload_installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: dist/AllHarness-Setup-*-x64.exe
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Submit installer to SignPath
+        if: needs.build-unsigned.outputs.signing_mode == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload_installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 900
+          output-artifact-directory: signed-installer
+          parameters: |
+            version: ${{ toJSON(needs.build-unsigned.outputs.version) }}
+
+      - name: Merge SignPath-signed installer
+        if: needs.build-unsigned.outputs.signing_mode == 'signpath'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "AllHarness-Setup-$env:ALLHARNESS_VERSION-x64.exe"
+          $signed = Get-ChildItem 'signed-installer' -Recurse -File -Filter $name | Select-Object -First 1
+          if (-not $signed) { throw "signed installer missing from SignPath output: $name" }
+          Copy-Item -LiteralPath $signed.FullName -Destination (Join-Path 'dist' $name) -Force
+          Write-Host "merged signed installer into dist/$name"
+
+      - name: Sign installer with Certum-compatible certificate
+        if: needs.build-unsigned.outputs.signing_mode == 'certum'
+        shell: pwsh
+        env:
+          CERTUM_PFX_BASE64: ${{ secrets.CERTUM_PFX_BASE64 }}
+          CERTUM_PFX_PASSWORD: ${{ secrets.CERTUM_PFX_PASSWORD }}
+          CERTUM_TIMESTAMP_URL: ${{ vars.CERTUM_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CERTUM_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:CERTUM_PFX_PASSWORD)) {
+            throw 'certum mode requires CERTUM_PFX_BASE64 and CERTUM_PFX_PASSWORD secrets'
+          }
+          $timestamp = $env:CERTUM_TIMESTAMP_URL
+          if ([string]::IsNullOrWhiteSpace($timestamp)) { $timestamp = 'http://time.certum.pl' }
+          $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $signtool) {
+            $root = ${env:ProgramFiles(x86)}
+            if ($root) {
+              $signtool = Get-ChildItem (Join-Path $root 'Windows Kits\10\bin\*\x64\signtool.exe') -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -ExpandProperty FullName -First 1
+            }
+          }
+          if (-not $signtool) { throw 'signtool.exe not found on the Windows runner' }
+
+          $installer = "dist/AllHarness-Setup-$env:ALLHARNESS_VERSION-x64.exe"
+          if (-not (Test-Path $installer)) { throw "installer missing before signing: $installer" }
+          $pfxPath = Join-Path $env:RUNNER_TEMP ("certum-" + [guid]::NewGuid().ToString('N') + '.pfx')
+          $thumbprint = ''
+          try {
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERTUM_PFX_BASE64))
+            $secure = ConvertTo-SecureString $env:CERTUM_PFX_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $secure
+            if ($cert -is [array]) { $cert = $cert[0] }
+            $thumbprint = $cert.Thumbprint
+            & $signtool sign /fd sha256 /tr $timestamp /td sha256 /sha1 $thumbprint $installer | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $installer with exit code $LASTEXITCODE" }
+          } finally {
+            if ($thumbprint) { Remove-Item -Path ("Cert:\CurrentUser\My\" + $thumbprint) -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Repack portable ZIP from final stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path 'dist' "AllHarness-$env:ALLHARNESS_VERSION-win64-portable.zip"
+          $packageParent = Join-Path $env:RUNNER_TEMP 'allharness-portable-package'
+          $packageRoot = Join-Path $packageParent 'AllHarness'
+          if (Test-Path $packageParent) { Remove-Item -LiteralPath $packageParent -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $packageParent | Out-Null
+          Copy-Item -Path 'stage' -Destination $packageRoot -Recurse -Force
+          if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($packageParent, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          if (-not (Test-Path $zipPath)) { throw "portable zip was not produced: $zipPath" }
+          Write-Host "created $zipPath"
+
+      - name: Upload final stage for verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-stage
+          path: stage/**
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/AllHarness-Setup-*-x64.exe
+            dist/AllHarness-*-win64-portable.zip
+          if-no-files-found: error
+          retention-days: 2
+
+  verify-and-release:
+    name: Verify signatures and publish release
+    needs: [build-unsigned, sign-inner-and-package]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      ALLHARNESS_VERSION: ${{ needs.build-unsigned.outputs.version }}
+      ALLHARNESS_TAG: ${{ needs.build-unsigned.outputs.tag }}
+      SIGNING_MODE: ${{ needs.build-unsigned.outputs.signing_mode }}
+      IS_PRERELEASE: ${{ needs.build-unsigned.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release script layout
+        id: layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'tools/agent_board/packaging/release/verify_signatures.ps1') {
+            $verifier = 'tools/agent_board/packaging/release/verify_signatures.ps1'
+          } elseif (Test-Path 'packaging/release/verify_signatures.ps1') {
+            $verifier = 'packaging/release/verify_signatures.ps1'
+          } else {
+            throw 'verify_signatures.ps1 not found in either monorepo or standalone extraction layout'
+          }
+          "verifier=$verifier" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download final stage
+        uses: actions/download-artifact@v4
+        with:
+          name: final-stage
+          path: verify-stage
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-dist
+
+      - name: Verify Authenticode signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem 'release-dist' -File -Filter 'AllHarness-Setup-*-x64.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'signed installer artifact missing in release-dist' }
+          $verifyArgs = @('-InstallDir', 'verify-stage', '-InstallerPath', $installer.FullName)
+          if ($env:SIGNING_MODE -eq 'unsigned') { $verifyArgs += '-AllowUnsignedLauncher' }
+          & pwsh -NoProfile -File '${{ steps.layout.outputs.verifier }}' @verifyArgs
+          if ($LASTEXITCODE -ne 0) { throw "signature verification failed with exit code $LASTEXITCODE" }
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem 'release-dist' -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
+          if (-not $files) { throw 'no release assets found for checksum generation' }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'release-dist\SHA256SUMS.txt'), $lines)
+          Get-Content 'release-dist\SHA256SUMS.txt'
+
+      - name: Generate SLSA build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-dist/*
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem 'release-dist' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if (-not $files) { throw 'no release assets found to publish' }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'allharness-release-notes.md'
+          $modeNote = switch ($env:SIGNING_MODE) {
+            'signpath' { 'Windows executables are signed through SignPath; certificate subject is SignPath Foundation.' }
+            'certum' { 'Windows executables are signed with the configured Certum-compatible CI certificate.' }
+            default { 'Unsigned community pre-release: Windows SmartScreen may warn until SignPath approval is complete.' }
+          }
+          @"
+          # AllHarness $env:ALLHARNESS_VERSION
+
+          $modeNote
+
+          ## Verification
+
+          - Authenticode status, SHA-256 digest algorithm, timestamp presence, and signer subjects were checked with ``verify_signatures.ps1``.
+          - SHA-256 checksums are included in ``SHA256SUMS.txt``.
+          - SLSA build provenance attestations are attached through GitHub artifact attestations.
+
+          Portable archive: ``AllHarness-$env:ALLHARNESS_VERSION-win64-portable.zip``
+          Installer: ``AllHarness-Setup-$env:ALLHARNESS_VERSION-x64.exe``
+          "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
+
+          $createArgs = @('release', 'create', $env:ALLHARNESS_TAG) + $files + @(
+            '--title', "AllHarness $env:ALLHARNESS_VERSION",
+            '--notes-file', $notesPath,
+            '--target', $env:GITHUB_SHA
+          )
+          if ($env:IS_PRERELEASE -eq 'true') { $createArgs += '--prerelease' }
+          & gh @createArgs
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

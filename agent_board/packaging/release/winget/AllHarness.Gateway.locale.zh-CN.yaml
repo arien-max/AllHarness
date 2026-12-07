@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+PackageIdentifier: AllHarness.Gateway
+PackageVersion: {{VERSION}}
+PackageLocale: zh-CN
+Publisher: AllHarness Open Source Project
+PublisherUrl: {{PROJECT_URL}}
+PublisherSupportUrl: {{PROJECT_URL}}/issues
+PrivacyUrl: {{PRIVACY_URL}}
+Author: AllHarness contributors
+PackageName: AllHarness
+PackageUrl: {{PROJECT_URL}}
+License: MIT
+LicenseUrl: {{LICENSE_URL}}
+Copyright: AllHarness contributors
+ShortDescription: 零依赖的本地多智能体网关与接力控制面
+Description: |-
+  AllHarness 是一个本地优先、零第三方运行时依赖的多 AI 编码客户端协作控制面。
+  它提供文件范围认领、带证据的跨客户端接力、本地驾驶舱、CLI 与 MCP 接口，
+  并采用回环地址优先的安全边界；无需 Docker、Redis、Node.js 或云端控制面。
+Tags:
+  - ai-agent
+  - agent-orchestration
+  - cli
+  - collaboration
+  - developer-tools
+  - local-first
+  - mcp
+ReleaseNotesUrl: {{RELEASE_URL}}
+InstallationNotes: |-
+  安装器可以把 AllHarness 加入当前用户 PATH、创建快捷方式，并可选择登录 Windows 后启动。
+  默认使用用户范围安装；机器范围安装通过 Inno Setup 的 /ALLUSERS 参数完成。
+ManifestType: locale
+ManifestVersion: 1.6.0

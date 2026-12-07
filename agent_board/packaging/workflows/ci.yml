@@ -1,0 +1,248 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cleanroom-and-cockpit:
+    name: Cleanroom Strict Gate & Cockpit Selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify zero-dependency pyproject.toml & strict cleanroom export (full + core)
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import tomllib
+
+          repo = Path.cwd().resolve()
+          pkg_root = repo / "agent_board"
+          assert pkg_root.is_dir(), f"Expected agent_board/ package directory under {repo}"
+
+          pyproj = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+          proj = pyproj["project"]
+          assert proj["dependencies"] == [], f"Runtime dependencies must stay empty, got: {proj['dependencies']}"
+          assert proj["requires-python"] == ">=3.11", proj["requires-python"]
+          assert set(proj["scripts"].keys()) == {"allharness", "allharness-server", "allharness-mcp"}
+
+          with tempfile.TemporaryDirectory(prefix="ah-ci-export-") as tmp:
+              for profile, expected_name in (("full", "allharness"), ("core", "allharness-core")):
+                  out_dir = Path(tmp) / f"bundle-{profile}"
+                  proc = subprocess.run(
+                      [
+                          sys.executable, "-m", "agent_board.cli",
+                          "export-oss", "--profile", profile,
+                          "--out", str(out_dir), "--apply", "--strict", "--json",
+                      ],
+                      cwd=str(repo),
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                      check=True,
+                  )
+                  res = json.loads(proc.stdout)
+                  assert res["ok"] is True, res
+                  assert res["syntaxErrors"] == [], res["syntaxErrors"]
+                  assert res["hostCoupling"]["violationCount"] == 0, res["hostCoupling"]["violations"]
+                  assert (out_dir / ".github" / "workflows" / "ci.yml").is_file()
+                  assert (out_dir / ".github" / "workflows" / "release-pypi.yml").is_file()
+
+                  exported_toml = tomllib.loads((out_dir / "pyproject.toml").read_text(encoding="utf-8"))
+                  assert exported_toml["project"]["name"] == expected_name
+                  assert exported_toml["project"]["dependencies"] == []
+                  print(f"[OK] export-oss --profile {profile} --strict: copied={res['copied']} skipped={res['skipped']} violations=0")
+
+      - name: Run Cockpit frontend & JS syntax selftest (if full profile)
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          selftest = Path("agent_board/cockpit_selftest.py")
+          if selftest.is_file():
+              subprocess.run([sys.executable, str(selftest)], check=True)
+          else:
+              print("cockpit_selftest.py not present (core-only tree); skipping.")
+
+  matrix-smoke-and-tests:
+    name: Smoke & Unit Tests (${{ matrix.os }}, Py ${{ matrix.python-version }})
+    needs: [cleanroom-and-cockpit]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify entrypoints, live HTTP/MCP handshake & allharness demo (full + core)
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          repo = Path.cwd().resolve()
+
+          probe_script = (
+              "import argparse, contextlib, io, json, sys, urllib.request\n"
+              "from pathlib import Path\n"
+              "bundle = Path(sys.argv[1]).resolve()\n"
+              "prof = sys.argv[2]\n"
+              "work = Path(sys.argv[3]).resolve()\n"
+              "import agent_board\n"
+              "assert Path(agent_board.__file__).resolve().is_relative_to(bundle)\n"
+              "from agent_board import cli, mcp_server, pairing, server\n"
+              "for fn, args in ((cli.main, ['version', '--json']), (cli.main, ['extensions', '--json'])):\n"
+              "    buf = io.StringIO()\n"
+              "    with contextlib.redirect_stdout(buf):\n"
+              "        assert fn(args) == 0\n"
+              "for fn in (server.main, mcp_server.main):\n"
+              "    buf = io.StringIO()\n"
+              "    try:\n"
+              "        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):\n"
+              "            fn(['--help'])\n"
+              "    except SystemExit as exc:\n"
+              "        assert int(exc.code or 0) == 0\n"
+              "ws, st = work / f'ws-{prof}', work / f'st-{prof}'\n"
+              "ws.mkdir(parents=True, exist_ok=True)\n"
+              "rt = server.create_runtime(['--host', '127.0.0.1', '--port', '0', '--workspace', str(ws), '--state-dir', str(st)])\n"
+              "th = server.threading.Thread(target=rt.serve_forever, daemon=True)\n"
+              "th.start()\n"
+              "try:\n"
+              "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+              "    tok = pairing.read_private_token(st / 'admin-token')\n"
+              "    req = urllib.request.Request(rt.gateway_url + '/_board', headers={'X-Maintenance-Key': tok})\n"
+              "    with opener.open(req, timeout=10.0) as resp:\n"
+              "        assert resp.status == 200 and len(resp.read()) > 50000\n"
+              "    ns = argparse.Namespace(agent='ci-probe', url=rt.gateway_url, state_dir=str(st), project_token_file=None, workspace=None)\n"
+              "    client = mcp_server.BoardClient.from_args(ns)\n"
+              "    frames = (\n"
+              "        json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'ci', 'version': '1.0'}}}) + '\\n'\n"
+              "        + json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized', 'params': {}}) + '\\n'\n"
+              "        + json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}}) + '\\n'\n"
+              "    )\n"
+              "    out = io.BytesIO()\n"
+              "    mcp_server.serve(mcp_server.Session(client), io.BytesIO(frames.encode('utf-8')), out)\n"
+              "    lines = [json.loads(x) for x in out.getvalue().decode('utf-8').splitlines() if x.strip()]\n"
+              "    assert len(lines[1]['result']['tools']) >= 15\n"
+              "finally:\n"
+              "    rt.shutdown()\n"
+          )
+
+          with tempfile.TemporaryDirectory(prefix="ah-ci-runtime-") as tmp:
+              root = Path(tmp)
+              fake_home = root / "home"
+              work_cwd = root / "work"
+              core_bundle = root / "bundle-core"
+              fake_home.mkdir()
+              work_cwd.mkdir()
+
+              subprocess.run(
+                  [
+                      sys.executable, "-m", "agent_board.cli",
+                      "export-oss", "--profile", "core",
+                      "--out", str(core_bundle), "--apply", "--strict",
+                  ],
+                  cwd=str(repo),
+                  check=True,
+              )
+
+              for prof, bundle_dir in (("full", repo), ("core", core_bundle)):
+                  env = {
+                      k: v for k, v in os.environ.items()
+                      if not k.startswith(("ALLHARNESS_", "BOARD_")) and k != "PYTHONPATH"
+                  }
+                  env["PYTHONPATH"] = str(bundle_dir)
+                  env["PYTHONNOUSERSITE"] = "1"
+                  env["PYTHONDONTWRITEBYTECODE"] = "1"
+                  env["PYTHONIOENCODING"] = "utf-8"
+                  env["HOME"] = str(fake_home)
+                  env["USERPROFILE"] = str(fake_home)
+                  env["ALLHARNESS_PROFILE"] = prof
+
+                  probe = subprocess.run(
+                      [sys.executable, "-c", probe_script, str(bundle_dir), prof, str(work_cwd)],
+                      cwd=str(work_cwd),
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                  )
+                  assert probe.returncode == 0, f"[{prof}] probe failed:\n{probe.stderr}\n{probe.stdout}"
+                  assert "ModuleNotFoundError" not in probe.stderr, probe.stderr
+
+                  demo = subprocess.run(
+                      [sys.executable, "-m", "agent_board.cli", "demo"],
+                      cwd=str(work_cwd),
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                  )
+                  assert demo.returncode == 0, f"[{prof}] demo failed:\n{demo.stderr}\n{demo.stdout}"
+                  metrics = json.loads(demo.stdout)
+                  assert metrics.get("ok") is True and metrics.get("finalStage") == "accepted", metrics
+                  print(f"[OK] {prof} demo passed in {metrics['totalDurationSec']}s (first handoff {metrics['timeToFirstHandoffSec']}s)")
+
+      - name: Run stdlib unittest suite (zero external test runner dependencies)
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          repo = Path.cwd().resolve()
+          candidates = [repo / "tests", repo / "tools" / "tests"]
+          test_dir = next((p for p in candidates if p.is_dir() and any(p.glob("test_*.py"))), None)
+          if test_dir is None:
+              print("No tests/ directory bundled in this branch; skipping unittest discovery.")
+              raise SystemExit(0)
+
+          with tempfile.TemporaryDirectory(prefix="ah-ut-home-") as tmp_home:
+              env = dict(os.environ)
+              py_root = repo / "tools" if (repo / "tools" / "agent_board").is_dir() else repo
+              env["PYTHONPATH"] = str(py_root)
+              env["PYTHONIOENCODING"] = "utf-8"
+              env["HOME"] = tmp_home
+              env["USERPROFILE"] = tmp_home
+              subprocess.run(
+                  [sys.executable, "-m", "unittest", "discover", "-s", str(test_dir), "-p", "test_*.py", "-v"],
+                  cwd=str(repo),
+                  env=env,
+                  check=True,
+              )

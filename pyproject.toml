@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "allharness"
+version = "0.4.0"
+description = "AllHarness — Local-first cross-harness collaboration protocol layer (scope arbitration, verifiable evidence chain, independent review, token-budgeted context packing)"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["ai-agents", "claude-code", "codex", "opencode", "mcp", "git-worktree", "collaboration"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.optional-dependencies]
+graph = [
+    "langgraph>=1.0,<2",
+    "langgraph-checkpoint-sqlite>=2.0,<4",
+]
+
+[project.urls]
+Homepage = "https://github.com/arien-max/AllHarness"
+Documentation = "https://github.com/arien-max/AllHarness/blob/main/README.md"
+
+[project.scripts]
+allharness = "agent_board.cli:main"
+allharness-server = "agent_board.server:main"
+allharness-mcp = "agent_board.mcp_server:main"
+
+[tool.setuptools]
+packages = ["agent_board"]
+package-dir = {agent_board = "agent_board"}
+include-package-data = false
+
+[tool.setuptools.package-data]
+agent_board = [
+    "LICENSE",
+    "README.md",
+    "MCP.md",
+    "INTEGRATIONS.md",
+    "WORKTREES.md",
+    "CAPABILITY-MATRIX.md",
+    "SECURITY.md",
+    "COMPARISON.md",
+    "DOGFOODING.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "cockpit.html",
+    "openapi.json",
+    "pyproject.toml",
+    "cockpit/*.css",
+    "cockpit/*.js",
+    "cockpit/*.json",
+    "cockpit/*.d.ts",
+    "cockpit/manifest.json",
+    "brand/favicon.ico",
+    "brand/*.png",
+    "brand/*.svg",
+]

@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a reproducible protocol, CLI, MCP, or cross-platform bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report. Please **redact any local tokens, private repository paths, or unredacted SQLite state** before submitting.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (PowerShell / Windows Terminal)
+        - Windows 11 (WSL2)
+        - macOS (Apple Silicon M1-M4)
+        - macOS (Intel)
+        - Linux (Ubuntu / Debian / Arch / Fedora)
+        - Linux (Remote SSH / DevContainer / Alpine)
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python & AllHarness Version
+      description: Output of `allharness version` and `python --version`
+      placeholder: "AllHarness 0.4.0 / Python 3.12.7"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: harnesses
+    attributes:
+      label: Connected Harnesses / Clients Involved
+      options:
+        - label: Claude Code (`claude`)
+        - label: OpenAI Codex CLI (`codex`)
+        - label: OpenCode (`opencode`)
+        - label: Cursor / Windsurf / VS Code MCP
+        - label: Zed ACP (`allharness acp-serve`)
+        - label: Standalone Browser Cockpit (`http://127.0.0.1:8790/_board`)
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps
+      description: Commands or API calls in a disposable git repository that reproduce the issue
+      placeholder: |
+        1. `allharness serve --workspace .`
+        2. `allharness claim --title "Fix auth" --scope src/auth.py`
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`allharness doctor --json` Output (Redacted)"
+      render: json
+    validations:
+      required: false

@@ -1,0 +1,126 @@
+/* ── 多Agent协作 · 群聊右键菜单、复制空白群聊与可找回回收站 ── */
+.mas-room.is-ctx-open{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:color-mix(in srgb,var(--accent-soft) 65%,var(--surface))}
+
+.mas-ctx-menu{
+  position:fixed;z-index:9600;min-width:228px;max-width:296px;padding:6px;
+  border-radius:14px;border:1px solid color-mix(in srgb,var(--line) 85%,var(--accent) 15%);
+  background:color-mix(in srgb,var(--surface) 92%,transparent);
+  backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%);
+  box-shadow:0 18px 42px -12px rgba(0,0,0,.48),0 0 0 1px color-mix(in srgb,var(--line) 45%,transparent);
+  display:flex;flex-direction:column;gap:2px;
+  animation:masCtxIn .12s cubic-bezier(.16,1,.3,1) both
+}
+@keyframes masCtxIn{from{opacity:0;transform:scale(.96) translateY(-3px)}to{opacity:1;transform:none}}
+
+.mas-ctx-head{
+  padding:5px 9px 6px;margin-bottom:2px;
+  border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);
+  font:700 11.5px/1.3 var(--sans);color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  display:flex;align-items:center;justify-content:space-between;gap:6px
+}
+.mas-ctx-head em{
+  font-style:normal;font:650 10px/1.2 var(--sans);
+  padding:1px 6px;border-radius:999px;
+  background:var(--danger-soft,rgba(239,68,68,.12));color:var(--danger,#ef4444)
+}
+
+.mas-ctx-item{
+  width:100%;display:flex;align-items:flex-start;gap:9px;padding:7px 9px;
+  border:none;border-radius:10px;background:transparent;color:var(--ink);
+  text-align:left;cursor:pointer;font-family:var(--sans);
+  transition:background .12s ease,color .12s ease
+}
+.mas-ctx-item:hover,.mas-ctx-item:focus-visible{
+  outline:none;background:color-mix(in srgb,var(--accent-soft) 72%,var(--surface-2))
+}
+.mas-ctx-item.is-primary .mas-ctx-ico,.mas-ctx-item.is-primary strong{color:var(--accent)}
+.mas-ctx-item.is-danger{color:var(--danger,#ef4444)}
+.mas-ctx-item.is-danger:hover,.mas-ctx-item.is-danger:focus-visible{
+  background:var(--danger-soft,rgba(239,68,68,.12))
+}
+.mas-ctx-ico{width:16px;height:16px;flex:0 0 auto;margin-top:1px;display:grid;place-items:center;color:var(--ink-2)}
+.mas-ctx-item.is-danger .mas-ctx-ico{color:var(--danger,#ef4444)}
+.mas-ctx-ico svg{width:15px;height:15px;display:block}
+.mas-ctx-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+.mas-ctx-copy strong{font:650 12.5px/1.3 var(--sans);color:inherit}
+.mas-ctx-copy small{font:450 10.5px/1.3 var(--sans);color:var(--dim)}
+
+.mas-ctx-sep{height:1px;margin:3px 6px;background:color-mix(in srgb,var(--line) 75%,transparent)}
+
+.mas-trash-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin:0 0 8px;padding:6px 9px;border-radius:10px;
+  border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));
+  background:color-mix(in srgb,var(--accent-soft) 45%,var(--surface-2));
+  font:550 11px/1.3 var(--sans);color:var(--ink-2)
+}
+.mas-trash-bar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mas-trash-bar .btn{flex:0 0 auto;padding:3px 8px;font-size:11px}
+
+.mas-dup-form{display:flex;flex-direction:column;gap:10px}
+.mas-dup-desc{margin:0;font:450 12.5px/1.55 var(--sans);color:var(--ink-2)}
+.mas-dup-meta{display:flex;flex-wrap:wrap;gap:6px}
+.mas-dup-meta span{
+  padding:2px 8px;border-radius:999px;border:1px solid var(--line);
+  background:var(--surface-2);font:550 11px/1.3 var(--sans);color:var(--ink-2)
+}
+.mas-dup-field{display:flex;flex-direction:column;gap:5px}
+.mas-dup-field>span{font:650 12px/1.3 var(--sans);color:var(--ink)}
+.mas-dup-field>input{
+  width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);
+  background:var(--surface-2);color:var(--ink);font:500 13.5px/1.4 var(--sans);outline:none
+}
+.mas-dup-field>input:focus{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)
+}
+
+.mas-del-wrap{display:flex;flex-direction:column;gap:8px}
+.mas-del-title{margin:0;font:650 13.5px/1.45 var(--sans);color:var(--ink)}
+.mas-del-note{
+  margin:0;padding:9px 11px;border-radius:10px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);
+  background:var(--surface-2);font:450 12px/1.55 var(--sans);color:var(--ink-2)
+}
+.mas-btn-danger{
+  background:linear-gradient(135deg,#ef4444,#dc2626)!important;
+  border-color:rgba(239,68,68,.55)!important;color:#fff!important
+}
+.mas-btn-danger:hover{filter:brightness(1.06)}
+
+.mas-ctx-err{
+  margin:2px 0 0;padding:7px 10px;border-radius:8px;
+  background:var(--danger-soft,rgba(239,68,68,.12));
+  border:1px solid color-mix(in srgb,var(--danger,#ef4444) 36%,transparent);
+  color:var(--danger,#ef4444);font:550 12px/1.4 var(--sans)
+}
+
+.mas-trash-modal{display:flex;flex-direction:column;gap:10px}
+.mas-trash-hint{margin:0;font:450 12px/1.5 var(--sans);color:var(--ink-2)}
+.mas-trash-list{
+  display:flex;flex-direction:column;gap:7px;
+  max-height:min(52vh,420px);overflow-y:auto;padding-right:2px
+}
+.mas-trash-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 12px;border-radius:11px;border:1px solid var(--line);
+  background:var(--surface-2)
+}
+.mas-trash-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.mas-trash-info strong{font:650 13px/1.35 var(--sans);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mas-trash-info small{font:450 11px/1.35 var(--sans);color:var(--dim)}
+.mas-trash-acts{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.mas-trash-empty{
+  padding:22px 12px;text-align:center;border-radius:11px;border:1px dashed var(--line);
+  color:var(--dim);font:500 12.5px/1.5 var(--sans)
+}
+
+html[data-theme="light"] .mas-ctx-menu{
+  background:rgba(255,255,255,.95);
+  box-shadow:0 16px 36px -12px rgba(15,23,42,.2),0 0 0 1px rgba(15,23,42,.08)
+}
+html[data-perf="eco"] .mas-ctx-menu{
+  animation:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  background:var(--surface);box-shadow:0 6px 18px rgba(0,0,0,.22)
+}
+html[data-perf="eco"] .mas-ctx-item{transition:none}
