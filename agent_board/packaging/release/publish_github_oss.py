@@ -264,6 +264,34 @@ def sync_existing_flagship_repo(
         return {"ok": True, "changed": True, "repoUrl": f"https://github.com/{full_name}", "commitOutput": out_cm}
 
 
+def check_repo_ci_runs(owner: str, repo: str = "AllHarness", limit: int = 3) -> dict[str, Any]:
+    """Non-blocking JSON query of recent GitHub Actions runs and per-job conclusions."""
+    gh_bin = platform_compat.resolve_cli_binary("gh") or shutil.which("gh") or ""
+    if not gh_bin:
+        return {"ok": False, "error": "gh CLI not found"}
+    full_name = f"{owner}/{repo}"
+    rc, raw, err = _run_cmd(
+        [gh_bin, "run", "list", "--repo", full_name, "--limit", str(limit), "--json", "databaseId,workflowName,status,conclusion,headSha,url"],
+        timeout=20,
+    )
+    if rc != 0:
+        return {"ok": False, "error": err or raw}
+    runs = json.loads(raw or "[]")
+    if runs and runs[0].get("databaseId"):
+        rid = str(runs[0]["databaseId"])
+        rc_j, j_raw, _ = _run_cmd(
+            [gh_bin, "run", "view", rid, "--repo", full_name, "--json", "status,conclusion,jobs"],
+            timeout=20,
+        )
+        if rc_j == 0 and j_raw:
+            j_data = json.loads(j_raw)
+            runs[0]["jobs"] = [
+                {"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion")}
+                for j in (j_data.get("jobs") or [])
+            ]
+    return {"ok": True, "repo": full_name, "runs": runs}
+
+
 def publish_flagship_release(
     src_root: str | Path,
     *,
@@ -469,11 +497,91 @@ def publish_flagship_release(
         }
 
 
+def get_release_assets(owner: str, repo: str = "AllHarness", version: str = env_compat.VERSION) -> dict[str, Any]:
+    """Read live GitHub Release asset metadata and SHA256SUMS.txt via `gh` CLI."""
+    from agent_board.packaging.release import package_managers
+
+    gh_bin = platform_compat.resolve_cli_binary("gh") or shutil.which("gh") or ""
+    if not gh_bin:
+        return {"ok": False, "error": "gh CLI not found"}
+    ver = version.strip().lstrip("vV")
+    tag = f"v{ver}"
+    full_name = f"{owner}/{repo}"
+    rc_v, raw_v, err_v = _run_cmd([gh_bin, "release", "view", tag, "--repo", full_name, "--json", "tagName,url,assets"], timeout=30)
+    if rc_v != 0:
+        return {"ok": False, "error": err_v or raw_v}
+    rel_info = json.loads(raw_v or "{}")
+    with tempfile.TemporaryDirectory(prefix="ah-rel-sums-", ignore_cleanup_errors=True) as td:
+        rc_d, out_d, err_d = _run_cmd(
+            [gh_bin, "release", "download", tag, "--repo", full_name, "-p", "SHA256SUMS.txt", "-D", td, "--clobber"],
+            timeout=30,
+        )
+        if rc_d != 0:
+            return {"ok": False, "error": err_d or out_d}
+        sums_text = (Path(td) / "SHA256SUMS.txt").read_text(encoding="utf-8")
+    return {
+        "ok": True,
+        "tag": tag,
+        "url": rel_info.get("url", ""),
+        "assets": rel_info.get("assets", []),
+        "checksums": package_managers.parse_sha256sums(sums_text),
+    }
+
+
+def publish_package_manager_repos(
+    *,
+    owner: str,
+    repo: str = "AllHarness",
+    version: str = env_compat.VERSION,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Fetch live SHA256SUMS.txt from GitHub Release and create/sync homebrew-tap & scoop-bucket."""
+    from agent_board.packaging.release import package_managers
+
+    rel = get_release_assets(owner, repo=repo, version=version)
+    if not rel.get("ok"):
+        return rel
+    return package_managers.sync_all_package_manager_repos(
+        owner=owner,
+        repo=repo,
+        version=version,
+        checksums=rel["checksums"],
+        apply=apply,
+    )
+
+
+def trigger_release_workflow(
+    *,
+    owner: str,
+    repo: str = "AllHarness",
+    workflow: str = "release-pypi.yml",
+    ref: str = "main",
+    target: str = "skip",
+    release_tag: str = "",
+) -> dict[str, Any]:
+    """Dispatch `release-pypi.yml` non-interactively via `gh workflow run`."""
+    gh_bin = platform_compat.resolve_cli_binary("gh") or shutil.which("gh") or ""
+    if not gh_bin:
+        return {"ok": False, "error": "gh CLI not found"}
+    full_name = f"{owner}/{repo}"
+    cmd = [gh_bin, "workflow", "run", workflow, "--repo", full_name, "--ref", ref, "-f", f"target={target}"]
+    if release_tag.strip():
+        cmd.extend(["-f", f"release_tag={release_tag.strip()}"])
+    rc, out, err = _run_cmd(cmd, timeout=30)
+    return {"ok": rc == 0, "repo": full_name, "workflow": workflow, "ref": ref, "detail": out or err}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Probe or publish AllHarness cleanroom flagship GitHub repository")
     parser.add_argument("--probe", action="store_true", help="Read-only probe of gh authenticated account and repos")
+    parser.add_argument("--check-ci", action="store_true", help="Read-only JSON query of recent GitHub Actions runs")
+    parser.add_argument("--sync", action="store_true", help="Export cleanroom bundle and push incremental sync commit")
+    parser.add_argument("--sync-pkg-managers", action="store_true", help="Create/update homebrew-tap & scoop-bucket from live Release")
+    parser.add_argument("--trigger-release-wf", action="store_true", help="Dispatch release-pypi.yml workflow on GitHub")
+    parser.add_argument("--release-tag", default=f"v{env_compat.VERSION}", help="Target release tag for --trigger-release-wf")
+    parser.add_argument("--commit-message", default="chore(oss): sync cleanroom bundle", help="Commit message for --sync")
     parser.add_argument("--owner", default="", help="Target GitHub user or organization")
-    parser.add_argument("--repo", default="allharness", help="Target repository name (default: allharness)")
+    parser.add_argument("--repo", default="AllHarness", help="Target repository name (default: AllHarness)")
     parser.add_argument("--hide-repo", action="append", default=[], help="Superseded repo (owner/name) to switch to private")
     parser.add_argument("--apply", action="store_true", help="Execute live GitHub mutations (default is dry-run)")
     args = parser.parse_args(argv)
@@ -491,6 +599,26 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         orgs = [str(o) for o in (probe.get("orgs") or [])]
         owner = next((o for o in orgs if o.lower() == "allharness"), str(probe["login"]))
+
+    if args.check_ci:
+        res = check_repo_ci_runs(owner, repo=args.repo)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.sync:
+        res = sync_existing_flagship_repo(PACKAGE_ROOT, owner=owner, repo=args.repo, commit_message=args.commit_message)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.sync_pkg_managers:
+        res = publish_package_manager_repos(owner=owner, repo=args.repo, apply=args.apply)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.trigger_release_wf:
+        res = trigger_release_workflow(owner=owner, repo=args.repo, release_tag=args.release_tag)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
 
     res = publish_flagship_release(
         PACKAGE_ROOT,

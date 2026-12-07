@@ -7,13 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Publish destination"
+        description: "PyPI publish destination (use skip to only build & sync GitHub Release + package managers)"
         required: true
-        default: "testpypi"
+        default: "skip"
         type: choice
         options:
+          - skip
           - testpypi
           - pypi
+      release_tag:
+        description: "Target GitHub Release tag (e.g. v0.4.0) when dispatching from main"
+        required: false
+        default: ""
+        type: string
       publish_core:
         description: "Also publish allharness-core slim package"
         required: true
@@ -39,6 +45,7 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         shell: python
         run: |
           import os
@@ -55,10 +62,13 @@ jobs:
           assert pyproj["project"]["dependencies"] == [], "Runtime dependencies must be empty!"
           assert agent_board.__version__ == pkg_ver, f"{agent_board.__version__} != {pkg_ver}"
 
+          expected_tag = f"v{pkg_ver}"
           if os.environ.get("EVENT_NAME") == "push":
               ref = os.environ["REF_NAME"]
-              expected_tag = f"v{pkg_ver}"
               assert ref == expected_tag, f"Git tag {ref} does not match pyproject.toml version {expected_tag}"
+          elif os.environ.get("INPUT_TAG", "").strip():
+              inp_tag = os.environ["INPUT_TAG"].strip()
+              assert inp_tag == expected_tag, f"release_tag {inp_tag} does not match pyproject.toml version {expected_tag}"
           print(f"[OK] Verified release version: {pkg_ver}")
 
       - name: Install PyPA build & twine (build-time only)
@@ -127,6 +137,117 @@ jobs:
         with:
           name: dist-checksums
           path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  build-windows-portable:
+    name: Build Windows x64 Portable ZIP (WinGet)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller (build-time only)
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build standalone allharness.exe, run clean-env demo smoke test & package ZIP
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import tomllib
+          import zipfile
+
+          repo = Path.cwd().resolve()
+          pyproj = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+          pkg_ver = pyproj["project"]["version"]
+          out_dir = repo / "dist-win"
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          with tempfile.TemporaryDirectory(prefix="ah-win-portable-") as tmp:
+              tmp_root = Path(tmp)
+              stage_dir = tmp_root / "stage-full"
+              subprocess.run(
+                  [
+                      sys.executable, "-m", "agent_board.cli",
+                      "export-oss", "--profile", "full",
+                      "--out", str(stage_dir), "--apply", "--strict",
+                  ],
+                  cwd=str(repo),
+                  check=True,
+              )
+
+              entry_script = tmp_root / "allharness_entry.py"
+              entry_script.write_text(
+                  "from agent_board.cli import main\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n",
+                  encoding="utf-8",
+              )
+              pyi_dist = tmp_root / "pyi-dist"
+              pyi_work = tmp_root / "pyi-work"
+              pyi_spec = tmp_root / "pyi-spec"
+              subprocess.run(
+                  [
+                      sys.executable, "-m", "PyInstaller",
+                      "--noconfirm",
+                      "--clean",
+                      "--onefile",
+                      "--name", "allharness",
+                      "--paths", str(stage_dir),
+                      "--collect-submodules", "agent_board",
+                      "--collect-data", "agent_board",
+                      "--exclude-module", "tkinter",
+                      "--distpath", str(pyi_dist),
+                      "--workpath", str(pyi_work),
+                      "--specpath", str(pyi_spec),
+                      str(entry_script),
+                  ],
+                  check=True,
+              )
+
+              exe_path = pyi_dist / "allharness.exe"
+              assert exe_path.is_file(), f"Missing built executable: {exe_path}"
+
+              empty_cwd = tmp_root / "smoke-cwd"
+              fake_home = tmp_root / "smoke-home"
+              empty_cwd.mkdir()
+              fake_home.mkdir()
+              env = dict(os.environ)
+              env.pop("PYTHONPATH", None)
+              env["HOME"] = str(fake_home)
+              env["USERPROFILE"] = str(fake_home)
+
+              subprocess.run([str(exe_path), "version", "--json"], cwd=str(empty_cwd), env=env, check=True)
+              demo = subprocess.run(
+                  [str(exe_path), "demo"],
+                  cwd=str(empty_cwd),
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  check=True,
+              )
+              res = json.loads(demo.stdout)
+              assert res["ok"] is True and res["finalStage"] == "accepted", res
+
+              zip_path = out_dir / f"allharness-{pkg_ver}-windows-x64.zip"
+              with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.write(exe_path, arcname="allharness.exe")
+
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          print(f"[OK] Built {zip_path.name} ({zip_path.stat().st_size} B) sha256={digest}")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-portable
+          path: dist-win/*
           if-no-files-found: error
 
   verify-installed-wheels:
@@ -219,12 +340,12 @@ jobs:
               print(f"[OK] Installed wheel {wheel_path.name} passed demo in {res['totalDurationSec']}s")
 
   publish-allharness-full:
-    name: Publish allharness to ${{ inputs.target || 'pypi' }}
+    name: Publish allharness to ${{ (inputs.target == 'testpypi' && 'testpypi') || 'pypi' }}
     needs: [verify-installed-wheels]
-    if: ${{ vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'push' && vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.target != 'skip') }}
     runs-on: ubuntu-latest
     environment:
-      name: ${{ inputs.target || 'pypi' }}
+      name: ${{ (inputs.target == 'testpypi' && 'testpypi') || 'pypi' }}
       url: ${{ (inputs.target == 'testpypi' && 'https://test.pypi.org/p/allharness') || 'https://pypi.org/p/allharness' }}
     permissions:
       id-token: write
@@ -241,9 +362,9 @@ jobs:
           attestations: true
 
   publish-allharness-core:
-    name: Publish allharness-core to ${{ inputs.target || 'pypi' }}
+    name: Publish allharness-core to ${{ (inputs.target == 'testpypi' && 'testpypi') || 'pypi' }}
     needs: [verify-installed-wheels]
-    if: ${{ (vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true' && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_core == true) }}
+    if: ${{ (github.event_name == 'push' && vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.target != 'skip' && inputs.publish_core == true) }}
     runs-on: ubuntu-latest
     environment:
       name: ${{ (inputs.target == 'testpypi' && 'testpypi-core') || 'pypi-core' }}
@@ -263,13 +384,19 @@ jobs:
           attestations: true
 
   github-release:
-    name: Sync GitHub Release Artifacts
-    needs: [verify-installed-wheels, publish-allharness-full]
-    if: ${{ always() && needs.verify-installed-wheels.result == 'success' && (needs.publish-allharness-full.result == 'success' || needs.publish-allharness-full.result == 'skipped') && startsWith(github.ref, 'refs/tags/v') }}
+    name: Sync GitHub Release Artifacts & WinGet Bundle
+    needs: [build-distributions, verify-installed-wheels, build-windows-portable, publish-allharness-full]
+    if: ${{ always() && needs.build-distributions.result == 'success' && needs.verify-installed-wheels.result == 'success' && needs.build-windows-portable.result == 'success' && (needs.publish-allharness-full.result == 'success' || needs.publish-allharness-full.result == 'skipped') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'v'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - uses: actions/download-artifact@v4
         with:
           name: dist-full
@@ -285,6 +412,142 @@ jobs:
           name: dist-checksums
           path: release-assets
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-windows-portable
+          path: release-assets
+
+      - name: Merge Windows portable ZIP into SHA256SUMS.txt & render Homebrew/Scoop/WinGet manifests
+        env:
+          GH_REPO_FULL: ${{ github.repository }}
+        shell: python
+        run: |
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          import sys
+          import tomllib
+
+          repo = Path.cwd().resolve()
+          sys.path.insert(0, str(repo))
+          from agent_board.packaging.release import package_managers
+
+          owner, repo_name = os.environ["GH_REPO_FULL"].split("/", 1)
+          pyproj = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+          pkg_ver = pyproj["project"]["version"]
+
+          assets_dir = repo / "release-assets"
+          sums_file = assets_dir / "SHA256SUMS.txt"
+          win_zip = assets_dir / f"allharness-{pkg_ver}-windows-x64.zip"
+          assert win_zip.is_file(), f"Missing Windows portable zip: {win_zip}"
+
+          win_sha = hashlib.sha256(win_zip.read_bytes()).hexdigest()
+          merged_text = package_managers.merge_sha256sums(
+              sums_file.read_text(encoding="utf-8"),
+              {win_zip.name: win_sha},
+          )
+
+          pkg_dir = repo / "pkg-managers"
+          bundle = package_managers.write_package_manager_bundle(
+              pkg_dir,
+              owner=owner,
+              repo=repo_name,
+              version=pkg_ver,
+              checksums=package_managers.parse_sha256sums(merged_text),
+          )
+          wg_zip = Path(bundle["wingetZip"])
+          assert wg_zip.is_file(), f"Missing rendered WinGet manifest archive: {wg_zip}"
+          dst_wg = assets_dir / wg_zip.name
+          shutil.copy2(wg_zip, dst_wg)
+
+          final_sums = package_managers.merge_sha256sums(
+              merged_text,
+              {dst_wg.name: hashlib.sha256(dst_wg.read_bytes()).hexdigest()},
+          )
+          sums_file.write_text(final_sums, encoding="utf-8")
+          (pkg_dir / "SHA256SUMS.txt").write_text(final_sums, encoding="utf-8")
+          print(final_sums)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-manager-manifests
+          path: pkg-managers/*
+          if-no-files-found: error
+
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: release-assets/*
+
+  sync-package-managers:
+    name: Sync Homebrew Tap & Scoop Bucket
+    needs: [github-release]
+    if: ${{ needs.github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-manager-manifests
+          path: pkg-managers
+
+      - name: Push updated manifests to homebrew-tap & scoop-bucket
+        env:
+          GH_REPO_FULL: ${{ github.repository }}
+          PKG_MANAGER_PAT: ${{ secrets.PKG_MANAGER_PAT }}
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          import tomllib
+
+          repo = Path.cwd().resolve()
+          sys.path.insert(0, str(repo))
+          from agent_board.packaging.release import package_managers
+
+          owner, repo_name = os.environ["GH_REPO_FULL"].split("/", 1)
+          pyproj = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+          pkg_ver = pyproj["project"]["version"]
+          sums_text = (repo / "pkg-managers" / "SHA256SUMS.txt").read_text(encoding="utf-8")
+          checksums = package_managers.parse_sha256sums(sums_text)
+
+          pat = os.environ.get("PKG_MANAGER_PAT", "").strip()
+          if not pat:
+              dry = package_managers.sync_all_package_manager_repos(
+                  owner=owner,
+                  repo=repo_name,
+                  version=pkg_ver,
+                  checksums=checksums,
+                  apply=False,
+              )
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              note = (
+                  "### Package Manager Manifests Rendered\n\n"
+                  f"- Prepared `{len(dry['writtenFiles'])}` files for `{owner}/homebrew-tap` and `{owner}/scoop-bucket`.\n"
+                  "- Add repository secret `PKG_MANAGER_PAT` (fine-grained PAT with `Contents: Read & Write` on "
+                  f"`{owner}/homebrew-tap` and `{owner}/scoop-bucket`) to enable automatic cross-repo push on tag release.\n"
+              )
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write(note)
+              print(note)
+              raise SystemExit(0)
+
+          res = package_managers.sync_all_package_manager_repos(
+              owner=owner,
+              repo=repo_name,
+              version=pkg_ver,
+              checksums=checksums,
+              token=pat,
+              apply=True,
+          )
+          print(json.dumps(res, ensure_ascii=False, indent=2))
+          assert res["ok"] is True, res
