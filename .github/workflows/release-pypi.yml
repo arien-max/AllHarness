@@ -511,7 +511,7 @@ jobs:
   sync-package-managers:
     name: Sync Homebrew Tap & Scoop Bucket
     needs: [github-release]
-    if: ${{ needs.github-release.result == 'success' }}
+    if: ${{ always() && needs.github-release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
