@@ -192,6 +192,78 @@ def build_and_verify_distributions(stage_dir: Path, dist_dir: Path, *, core_stag
     }
 
 
+def sync_existing_flagship_repo(
+    src_root: str | Path,
+    *,
+    owner: str,
+    repo: str = "AllHarness",
+    commit_message: str = "fix(ci): support standalone repo layout in cockpit_selftest.py",
+) -> dict[str, Any]:
+    """Export fresh cleanroom tree and push incremental update to an existing flagship GitHub repo."""
+    src = Path(src_root).resolve()
+    gh_bin = platform_compat.resolve_cli_binary("gh") or shutil.which("gh") or "gh"
+    git_bin = platform_compat.resolve_cli_binary("git") or shutil.which("git") or "git"
+    full_name = f"{owner}/{repo}"
+
+    _run_cmd([gh_bin, "auth", "setup-git"], timeout=30)
+    with tempfile.TemporaryDirectory(prefix="allharness-sync-", ignore_cleanup_errors=True) as td:
+        tmp_root = Path(td)
+        stage_dir = tmp_root / "stage"
+        clone_dir = tmp_root / "clone"
+
+        exp = cleanroom_export.export_cleanroom_bundle(
+            src,
+            out_dir=stage_dir,
+            profile="full",
+            dry_run=False,
+            strict_cleanroom=True,
+            include_workflows=True,
+        )
+        if not exp.get("ok"):
+            return {"ok": False, "stage": "cleanroom_export", "detail": exp}
+        _rewrite_repo_urls(stage_dir, owner, repo)
+        scan = project_policy.scan_host_coupling(stage_dir)
+        if not scan.get("ok"):
+            return {"ok": False, "stage": "post_rewrite_scan", "detail": scan}
+
+        rc_cl, out_cl, err_cl = _run_cmd([gh_bin, "repo", "clone", full_name, str(clone_dir)], timeout=90)
+        if rc_cl != 0:
+            return {"ok": False, "stage": "gh_repo_clone", "error": err_cl or out_cl}
+
+        for item in list(clone_dir.iterdir()):
+            if item.name == ".git":
+                continue
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        for item in stage_dir.iterdir():
+            dst = clone_dir / item.name
+            if item.is_dir():
+                shutil.copytree(item, dst)
+            else:
+                shutil.copy2(item, dst)
+
+        for g_args in (
+            ["config", "user.name", owner],
+            ["config", "user.email", f"{owner}@users.noreply.github.com"],
+            ["add", "-A"],
+        ):
+            _run_cmd([git_bin, *g_args], cwd=clone_dir)
+
+        _, status_out, _ = _run_cmd([git_bin, "status", "--porcelain"], cwd=clone_dir)
+        if not status_out.strip():
+            return {"ok": True, "changed": False, "repoUrl": f"https://github.com/{full_name}"}
+
+        rc_cm, out_cm, err_cm = _run_cmd([git_bin, "commit", "-m", commit_message], cwd=clone_dir)
+        if rc_cm != 0:
+            return {"ok": False, "stage": "git_commit", "error": err_cm or out_cm}
+        rc_ps, out_ps, err_ps = _run_cmd([git_bin, "push", "origin", "main"], cwd=clone_dir, timeout=90)
+        if rc_ps != 0:
+            return {"ok": False, "stage": "git_push", "error": err_ps or out_ps}
+        return {"ok": True, "changed": True, "repoUrl": f"https://github.com/{full_name}", "commitOutput": out_cm}
+
+
 def publish_flagship_release(
     src_root: str | Path,
     *,

@@ -20,7 +20,7 @@ for _stream in (sys.stdout, sys.stderr):
 PKG_DIR = Path(__file__).resolve().parent
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 ROOT = PKG_DIR.parent.parent
-if PKG_DIR.parent.name == "tools":
+if str(PKG_DIR.parent) not in sys.path:
     sys.path.insert(0, str(PKG_DIR.parent))
 
 from agent_board import page  # noqa: E402
