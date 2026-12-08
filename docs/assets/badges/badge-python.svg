@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="116" height="22" viewBox="0 0 116 22" role="img" aria-label="python: 3.11+">
+  <defs>
+    <clipPath id="r"><rect width="116" height="22" rx="5"/></clipPath>
+    <linearGradient id="g" x2="0" y2="100%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="68" height="22" fill="#1E293B"/>
+    <rect x="68" width="48" height="22" fill="#2563EB"/>
+    <rect width="116" height="22" fill="url(#g)"/>
+  </g>
+  <!-- Python Dual-Snake Icon -->
+  <g transform="translate(8, 4.5)">
+    <path d="M6.4 0.5C3.6 0.5 3.8 1.7 3.8 1.7v1.3h2.7v0.4H2.7S0.8 3.2 0.8 6s1.6 2.7 1.6 2.7h1V7.4s-0.1-1.6 1.5-1.6h2.6s1.5 0 1.5-1.5V2S9.2 0.5 6.4 0.5Zm-1.4 0.9a0.48 0.48 0 1 1 0 0.96 0.48 0.48 0 0 1 0-0.96Z" fill="#60A5FA"/>
+    <path d="M6.6 12.5c2.8 0 2.6-1.2 2.6-1.2V10H6.5v-0.4h3.8s1.9 0.2 1.9-2.6-1.6-2.7-1.6-2.7h-1v1.3s0.1 1.6-1.5 1.6H5.5S4 7.2 4 8.7V11s-0.2 1.5 2.6 1.5Zm1.4-0.9a0.48 0.48 0 1 1 0-0.96 0.48 0.48 0 0 1 0 0.96Z" fill="#FACC15"/>
+  </g>
+  <g fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">
+    <text x="44" y="14.8" text-anchor="middle">python</text>
+    <text x="92" y="14.8" text-anchor="middle" font-weight="700">3.11+</text>
+  </g>
+</svg>

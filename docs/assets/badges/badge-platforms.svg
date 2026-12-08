@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="22" viewBox="0 0 236 22" role="img" aria-label="platform: Linux · Windows 11 · macOS">
+  <defs>
+    <clipPath id="r"><rect width="236" height="22" rx="5"/></clipPath>
+    <linearGradient id="g" x2="0" y2="100%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="76" height="22" fill="#1E293B"/>
+    <rect x="76" width="160" height="22" fill="#0284C7"/>
+    <rect width="236" height="22" fill="url(#g)"/>
+  </g>
+  <!-- Cross-Platform Terminal Icon -->
+  <g transform="translate(8, 5)" fill="none" stroke="#38BDF8" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="0.8" y="1" width="11.4" height="9.5" rx="1.8"/>
+    <path d="M3.2 4.3l2 1.7-2 1.7"/>
+    <path d="M6.4 7.7h2.8"/>
+  </g>
+  <g fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">
+    <text x="48" y="14.8" text-anchor="middle">platform</text>
+    <text x="156" y="14.8" text-anchor="middle" font-weight="700">Linux · Windows 11 · macOS</text>
+  </g>
+</svg>

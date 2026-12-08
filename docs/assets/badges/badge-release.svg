@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="124" height="22" viewBox="0 0 124 22" role="img" aria-label="release: v0.4.0">
+  <defs>
+    <clipPath id="r"><rect width="124" height="22" rx="5"/></clipPath>
+    <linearGradient id="g" x2="0" y2="100%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="68" height="22" fill="#1E293B"/>
+    <rect x="68" width="56" height="22" fill="#4F46E5"/>
+    <rect width="124" height="22" fill="url(#g)"/>
+  </g>
+  <g transform="translate(8, 5)" fill="none" stroke="#A5B4FC" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1 1.5h4.6l4.9 4.9a1.2 1.2 0 0 1 0 1.7l-2.4 2.4a1.2 1.2 0 0 1-1.7 0L1.5 5.6V1.5Z"/>
+    <circle cx="3.8" cy="3.8" r="0.6" fill="#A5B4FC" stroke="none"/>
+  </g>
+  <g fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">
+    <text x="43" y="14.8" text-anchor="middle">release</text>
+    <text x="96" y="14.8" text-anchor="middle" font-weight="700">v0.4.0</text>
+  </g>
+</svg>

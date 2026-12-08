@@ -11,11 +11,12 @@ Run **Claude Code**, **Codex**, **OpenCode**, **Gemini CLI**, **Cursor**, and **
 多智能体同仓协作协议层：文件级互斥仲裁 · `<= 2k` Token 4D 上下文打包 · 僵尸进程 `HTTP 409` 栅栏 · 可验证 `HMAC-SHA256` 独立评审证据链
 
 [![CI](https://github.com/arien-max/AllHarness/actions/workflows/ci.yml/badge.svg)](https://github.com/arien-max/AllHarness/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-10B981)](pyproject.toml)
-[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%2011%20%7C%20macOS-0EA5E9)](INTEGRATIONS.md)
-[![Protocols](https://img.shields.io/badge/protocols-MCP%20%7C%20ACP%20%7C%20A2A%20%7C%20CLI-8B5CF6)](MCP.md)
-[![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B)](LICENSE)
+[![Release v0.4.0](docs/assets/badges/badge-release.svg)](https://github.com/arien-max/AllHarness/releases/tag/v0.4.0)
+[![Python 3.11+](docs/assets/badges/badge-python.svg)](pyproject.toml)
+[![Zero Runtime Dependencies](docs/assets/badges/badge-deps.svg)](pyproject.toml)
+[![Platforms](docs/assets/badges/badge-platforms.svg)](INTEGRATIONS.md)
+[![Protocols](docs/assets/badges/badge-protocols.svg)](MCP.md)
+[![License: MIT](docs/assets/badges/badge-license.svg)](LICENSE)
 
 <br/>
 
