@@ -22,6 +22,9 @@ var PALETTES = [
 ];
 
 var CATALOG = [
+  {id:'supernova-core',category:'expert',labelZh:'超新星主理人',labelEn:'Supernova Core',accent:'#A855F7',roles:['lead'],backends:['api','cli','harness'],
+    recipe:{kind:'expert',pal:5,bg:2,motif:2,ornament:1,rotation:0,detail:1},
+    keywords:['supernova','超新星','默认主理人','上帝视角','超级助手','自进化']},
   {id:'quant-auditor',category:'expert',labelZh:'量化审计官',labelEn:'Quant Auditor',accent:'#F59E0B',roles:['reviewer','worker'],backends:['api'],
     recipe:{kind:'expert',pal:2,bg:0,motif:2,ornament:0,rotation:0,detail:1},
     keywords:['量化','回测','过拟合','未来函数','数据泄漏','样本外','purged','embargo','dsr','夏普','滑点','涨跌停','净期望','风控','审计','quant','backtest']},
@@ -577,6 +580,9 @@ var _sidebarFitTimer = 0, _sidebarFitRerender = null, _lastSidebarPageSize = 5, 
 
 function sortExpertsNewestFirst(experts){
   return (experts || []).slice().sort(function(a, b){
+    var sa = (a && (a.systemDefault || a.supernova)) ? 1 : 0;
+    var sb = (b && (b.systemDefault || b.supernova)) ? 1 : 0;
+    if(sb !== sa) return sb - sa;
     var ca = Number((a && (a.createdAt || a.updatedAt)) || 0);
     var cb = Number((b && (b.createdAt || b.updatedAt)) || 0);
     if(cb !== ca) return cb - ca;
@@ -691,8 +697,9 @@ function renderSidebarHtml(experts, editingId, filter, roleFn){
     var skOn = !e.skillsConfig || e.skillsConfig.enabled!==false;
     var engineTxt = roleFn(e.role)+' · '+(e.harness||e.backend);
     var capsFull = e.enabled!==false ? ((e.capabilities||[]).join(' · ') || trText('暂无能力标签','No capabilities')) : trText('已停用','Disabled');
-    var flagHtml = e.archived ? '<em class="mas-exp-card-flag">'+escHtml(trText('归档','Arch'))+'</em>' : (e.enabled===false ? '<em class="mas-exp-card-flag">'+escHtml(trText('停用','Off'))+'</em>' : '');
-    return '<button type="button" class="mas-room mas-exp-card'+(active?' selected':'')+(e.archived?' is-archived':'')+'" data-mas="edit-expert" data-id="'+escHtml(e.id)+'">'
+    var isSn = !!(e.systemDefault || e.supernova);
+    var flagHtml = isSn ? '<em class="mas-exp-card-flag mas-sn-pill">✦ '+escHtml(trText('默认','Default'))+'</em>' : (e.archived ? '<em class="mas-exp-card-flag">'+escHtml(trText('归档','Arch'))+'</em>' : (e.enabled===false ? '<em class="mas-exp-card-flag">'+escHtml(trText('停用','Off'))+'</em>' : ''));
+    return '<button type="button" class="mas-room mas-exp-card'+(active?' selected':'')+(e.archived?' is-archived':'')+(isSn?' is-supernova':'')+'" data-mas="edit-expert" data-id="'+escHtml(e.id)+'">'
       +'<span class="mas-exp-card-av">'+renderSvg(av,e,40)+'</span>'
       +'<span class="mas-exp-card-body">'
       +'<span class="mas-exp-card-top"><strong title="'+escHtml(e.name)+'">'+escHtml(e.name)+'</strong>'+flagHtml+'</span>'

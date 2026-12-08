@@ -6,6 +6,23 @@ from typing import Any
 
 def build_cockpit_snapshot(board: Any, data: dict[str, Any], iso_fn) -> dict[str, Any]:
     """Assemble full cockpit payload (agents, projects, links, hub stats, capabilities)."""
+    from . import gateway_turbo
+    rev = int(getattr(board, "revision", 0) or 0)
+    has_pending = bool(data.get("tasks") or data.get("queue"))
+    if not has_pending:
+        # Fallback if caller passed empty data dict; still safe to compute directly
+        pass
+    cache_key = ("cockpit_snap", id(board), rev, len(data.get("tasks") or ()), len(data.get("queue") or ()))
+
+    def _build() -> dict[str, Any]:
+        return _build_cockpit_snapshot_uncached(board, data, iso_fn)
+
+    cached = gateway_turbo.GLOBAL_CACHE.get_or_compute("cockpit", cache_key, _build, ttl=3.0, swr=4.0)
+    return dict(cached)
+
+
+def _build_cockpit_snapshot_uncached(board: Any, data: dict[str, Any], iso_fn) -> dict[str, Any]:
+    from . import gateway_turbo
     active = list(data.get("tasks") or [])
     queued = list(data.get("queue") or [])
     agents: dict[str, dict] = {}
@@ -100,6 +117,15 @@ def build_cockpit_snapshot(board: Any, data: dict[str, Any], iso_fn) -> dict[str
     links = [{"agent": a["name"], "project": p, "tasks": a["active"] + a["waiting"],
               "locks": a["locks"], "stale": a["stale"]}
              for a in agent_rows for p in a["projects"]]
+    hub_counts = gateway_turbo.fast_hub_counts(board.storage)
+    if hub_counts is None:
+        hub_counts = {
+            "projectsTotal": len(board.storage.list_projects()),
+            "skillsTotal": len(board.storage.list_skills()),
+            "skillsShared": len(board.storage.list_skills(shared=True)),
+            "mcpErrorsTotal": len(board.storage.list_mcp_errors()),
+            "mcpErrorsShared": len(board.storage.list_mcp_errors(shared=True)),
+        }
     data.update({
         "defaultProject": board.default_project,
         "workspace": str(board.repo_root),
@@ -112,13 +138,7 @@ def build_cockpit_snapshot(board: Any, data: dict[str, Any], iso_fn) -> dict[str
         "activeRuns": board.storage.active_runs(),
         "harnesses": board.runner.list_harnesses(),
         "registeredProjects": board.hub.list_projects().get("items") or [],
-        "hub": {
-            "projectsTotal": len(board.storage.list_projects()),
-            "skillsTotal": len(board.storage.list_skills()),
-            "skillsShared": len(board.storage.list_skills(shared=True)),
-            "mcpErrorsTotal": len(board.storage.list_mcp_errors()),
-            "mcpErrorsShared": len(board.storage.list_mcp_errors(shared=True)),
-        },
+        "hub": hub_counts,
         "capabilities": {
             "multiProject": True,
             "interactiveClaim": True,

@@ -253,6 +253,41 @@
             hint: ''
           }
         ]
+      },
+      settings: {
+        label: zh ? '网关设置' : 'Gateway Settings',
+        steps: [
+          {
+            id: 'settings-deck',
+            selector: '.gws-deck',
+            fallbackSelector: '#gw-settings-root',
+            title: zh ? '网关控制面态势与即时秒搜' : 'Control Plane Posture & Instant Search',
+            body: zh
+              ? '顶部态势舱汇集 API 模型池、压缩路由、CLI 就绪度、渲染性能与安全状态；右上角搜索框可跨全部分栏秒搜任意设置项与模型。'
+              : 'Monitor API models, compression routing, local CLIs, runtime performance, and security posture at a glance, or filter across all sections instantly.',
+            hint: ''
+          },
+          {
+            id: 'settings-nav',
+            selector: '.gws-nav-bar',
+            fallbackSelector: '#gw-settings-root .subnav',
+            title: zh ? '四大设置工作区与 JSON 备份' : 'Four Workspaces & JSON Backup',
+            body: zh
+              ? '按职责划分为「大模型 API」「压缩与交接引擎」「工作台与性能」「访问安全与系统」，顶栏支持一键导出/导入设置备份文件。'
+              : 'Switch across Model APIs, Compression Engine, Workbench & Runtime, and Security & System, with one-click JSON backup export and validated import.',
+            hint: ''
+          },
+          {
+            id: 'settings-pane',
+            selector: '.gws-pane',
+            fallbackSelector: '#gw-settings-root .card',
+            title: zh ? '主从模型工作台与即时偏好生效' : 'Master-Detail Studio & Instant Preferences',
+            body: zh
+              ? '模型列表支持单卡内联流式测速与防误删确认；主题、双语模式、Full/Balanced/Eco 性能档位与轮询频率修改后即刻全局生效。'
+              : 'Run per-card streaming latency probes with safe delete guards; theme, bilingual mode, Full/Balanced/Eco performance tiers, and poll cadence apply live.',
+            hint: ''
+          }
+        ]
       }
     };
   }

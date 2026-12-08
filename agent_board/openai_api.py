@@ -412,9 +412,53 @@ def _estimate_messages_tokens(messages: list[dict[str, Any]], tools: list[dict[s
     return total
 
 
+def extract_cached_tokens(usage: Any) -> int:
+    """兼容提取 OpenAI / DeepSeek / Anthropic / OpenRouter 的前缀缓存命中 token 数。"""
+    if not isinstance(usage, dict):
+        return 0
+    for key in ("cached_tokens", "prompt_cache_hit_tokens", "cache_read_input_tokens"):
+        val = usage.get(key)
+        if val:
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                pass
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and details.get("cached_tokens"):
+        try:
+            return max(0, int(details["cached_tokens"]))
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
+def _normalize_usage(usage: Any) -> dict[str, Any]:
+    if not isinstance(usage, dict):
+        return {}
+    out = dict(usage)
+    c_tok = extract_cached_tokens(out)
+    if c_tok > 0 and not out.get("cached_tokens"):
+        out["cached_tokens"] = c_tok
+    return out
+
+
 def _compatibility_retry_payload(payload: dict[str, Any], error_message: str) -> tuple[dict[str, Any] | None, str]:
     """Return a conservative one-step retry payload for common OpenAI-compatible 400s."""
     lower = str(error_message or "").lower()
+    if (
+        isinstance(payload.get("messages"), list)
+        and payload["messages"]
+        and isinstance(payload["messages"][0], dict)
+        and isinstance(payload["messages"][0].get("content"), list)
+        and ("cache_control" in lower or ("content" in lower and any(t in lower for t in ("string", "invalid_type", "unsupported"))))
+    ):
+        next_payload = dict(payload)
+        msgs_copy = list(payload["messages"])
+        m0 = dict(msgs_copy[0])
+        m0["content"] = "\n".join(str(b.get("text") or "") for b in m0["content"] if isinstance(b, dict))
+        msgs_copy[0] = m0
+        next_payload["messages"] = msgs_copy
+        return next_payload, "strip cache_control"
     current_key = "max_tokens" if "max_tokens" in payload else ("max_completion_tokens" if "max_completion_tokens" in payload else "")
     mentions_output_limit = any(term in lower for term in (
         "max_tokens", "max_completion_tokens", "maximum output", "max output", "output tokens", "output length",
@@ -533,9 +577,23 @@ def stream_chat_completion(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    req_messages = list(messages or [])
+    if (
+        provider.get("promptCaching")
+        and req_messages
+        and isinstance(req_messages[0], dict)
+        and req_messages[0].get("role") == "system"
+        and isinstance(req_messages[0].get("content"), str)
+        and len(req_messages[0]["content"]) >= 512
+    ):
+        req_messages[0] = {
+            "role": "system",
+            "content": [{"type": "text", "text": req_messages[0]["content"], "cache_control": {"type": "ephemeral"}}],
+        }
+
     body_obj: dict[str, Any] = {
         "model": model,
-        "messages": messages,
+        "messages": req_messages,
         "temperature": temp,
         "max_tokens": max_tok,
         "stream": use_stream,
@@ -556,6 +614,8 @@ def stream_chat_completion(
         )
         return urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context())
 
+    req_started = time.perf_counter()
+    first_token_ms = 0
     compatibility_retries: list[str] = []
     resp = None
     for _attempt in range(4):
@@ -609,9 +669,10 @@ def stream_chat_completion(
                 if choices[0].get("finish_reason"):
                     stop_reason = str(choices[0]["finish_reason"])
             if isinstance(parsed.get("usage"), dict):
-                usage_data = parsed["usage"]
+                usage_data = _normalize_usage(parsed["usage"])
                 if on_usage:
                     on_usage(usage_data)
+            dur_ms = int(round((time.perf_counter() - req_started) * 1000))
             return {
                 "text": "".join(text_parts),
                 "thought": "".join(thought_parts),
@@ -624,6 +685,8 @@ def stream_chat_completion(
                 "estimatedInputTokens": estimated_input_tokens,
                 "contextTokens": context_tokens,
                 "compatibilityRetries": compatibility_retries,
+                "ttftMs": dur_ms if (text_parts or thought_parts or parsed_tool_calls) else 0,
+                "durationMs": dur_ms,
             }
 
         for raw_line in resp:
@@ -646,7 +709,7 @@ def stream_chat_completion(
             if not isinstance(chunk, dict):
                 continue
             if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                usage_data = chunk["usage"]
+                usage_data = _normalize_usage(chunk["usage"])
                 if on_usage:
                     on_usage(usage_data)
             choices = chunk.get("choices") or []
@@ -657,16 +720,22 @@ def stream_chat_completion(
             if isinstance(delta, dict):
                 r_delta = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(r_delta, str) and r_delta:
+                    if not first_token_ms:
+                        first_token_ms = max(1, int(round((time.perf_counter() - req_started) * 1000)))
                     thought_parts.append(r_delta)
                     if on_thought:
                         on_thought(r_delta)
                 c_delta = delta.get("content")
                 if isinstance(c_delta, str) and c_delta:
+                    if not first_token_ms:
+                        first_token_ms = max(1, int(round((time.perf_counter() - req_started) * 1000)))
                     text_parts.append(c_delta)
                     if on_delta:
                         on_delta(c_delta)
                 tc_deltas = delta.get("tool_calls")
                 if isinstance(tc_deltas, list):
+                    if tc_deltas and not first_token_ms:
+                        first_token_ms = max(1, int(round((time.perf_counter() - req_started) * 1000)))
                     for pos, tc in enumerate(tc_deltas):
                         if not isinstance(tc, dict):
                             continue
@@ -724,11 +793,12 @@ def stream_chat_completion(
                 stop_reason = str(choice0["finish_reason"])
 
     streamed_tool_calls = _normalize_tool_calls(tool_calls_list)
+    dur_ms = int(round((time.perf_counter() - req_started) * 1000))
     return {
         "text": "".join(text_parts),
         "thought": "".join(thought_parts),
         "toolCalls": streamed_tool_calls,
-        "usage": usage_data,
+        "usage": _normalize_usage(usage_data),
         "stopReason": stop_reason,
         "model": model,
         "maxTokensRequested": requested_max_tok,
@@ -736,6 +806,8 @@ def stream_chat_completion(
         "estimatedInputTokens": estimated_input_tokens,
         "contextTokens": context_tokens,
         "compatibilityRetries": compatibility_retries,
+        "ttftMs": first_token_ms,
+        "durationMs": dur_ms,
     }
 
 

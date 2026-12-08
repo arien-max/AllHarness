@@ -149,6 +149,36 @@ _TOOLS = {
         "GET", "/kb/health", "Knowledge base health score, inbox (stale/duplicate/candidate/gap) for agent self-maintenance.",
         _input_schema({}),
     ),
+    "allharness_kb_autonomy": (
+        "GET", "/kb/autonomy", "Inspect KB autonomy mode, reactive scheduler status, health score, and maintenance inbox.",
+        _input_schema({}),
+    ),
+    "allharness_kb_govern": (
+        "POST", "/kb/govern", "Execute policy-enforced autonomous KB governance (inbox/verify/promote/archive/merge/link/unlink/gap_draft/gap_resolve/lint/trim_episodes/distill_episodes/snapshots).",
+        _input_schema({
+            "action": {"type": "string", "enum": [
+                "inbox", "verify", "promote", "archive", "merge", "link", "unlink",
+                "gap_draft", "gap_resolve", "lint", "heal", "curate",
+                "trim_episodes", "distill_episodes", "move_scope", "prune_ghost_projects",
+                "snapshots", "rollback",
+            ]},
+            "id": {**_NONBLANK, "maxLength": 64},
+            "intoId": {**_NONBLANK, "maxLength": 64},
+            "targetProject": {**_NONBLANK, "maxLength": 80},
+            "verdict": {"type": "string", "enum": ["fresh", "update", "deprecate"]},
+            "rel": {"type": "string", "enum": ["related", "shares_file", "supersedes", "depends_on", "contradicts", "fixes", "derived_from"]},
+            "query": {**_NONBLANK, "maxLength": 200},
+            "resolveAction": {"type": "string", "enum": ["dismiss", "fill", "reopen"]},
+            "entryId": {**_NONBLANK, "maxLength": 64},
+            "summary": {**_NONBLANK, "maxLength": 240},
+            "body": {**_NONBLANK, "maxLength": 2400},
+            "reason": {**_NONBLANK, "maxLength": 200},
+            "snapshotId": {**_NONBLANK, "maxLength": 64},
+            "apply": {"type": "boolean"},
+            "dryRun": {"type": "boolean"},
+            "all": {"type": "boolean"},
+        }, "action"),
+    ),
     "allharness_kb_get": (
         "GET", "/kb/entry", "Fetch full L2 knowledge card bodies for specific entry IDs returned by kb_search.",
         _input_schema({

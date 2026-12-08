@@ -86,6 +86,9 @@ def _default_config() -> dict[str, Any]:
         "publicBaseUrl": "",
         "autoInstructions": True,
         "customInstructions": "",
+        "allowLocalCdpCapture": False,
+        "allowHostControl": False,
+        "inlineImageMaxBytes": 220 * 1024,
         "projects": {},
     }
 
@@ -113,6 +116,12 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         cfg["publicBaseUrl"] = _clean_public_url(raw.get("publicBaseUrl") or "")
     if "autoInstructions" in raw:
         cfg["autoInstructions"] = bool(raw["autoInstructions"])
+    if "allowLocalCdpCapture" in raw:
+        cfg["allowLocalCdpCapture"] = bool(raw["allowLocalCdpCapture"])
+    if "allowHostControl" in raw:
+        cfg["allowHostControl"] = bool(raw["allowHostControl"])
+    if "inlineImageMaxBytes" in raw:
+        cfg["inlineImageMaxBytes"] = _clamp_int(raw.get("inlineImageMaxBytes"), 220 * 1024, 0, 1024 * 1024)
     if "customInstructions" in raw:
         cfg["customInstructions"] = _clean_custom_instructions(raw.get("customInstructions"))
 
@@ -202,9 +211,11 @@ class SettingsStore:
         with self._lock:
             self._load_locked()
             merged = dict(self._data)
-            for key in ("enabled", "allowRemote", "allowRemoteWrite", "allowQueryToken", "autoInstructions"):
+            for key in ("enabled", "allowRemote", "allowRemoteWrite", "allowQueryToken", "autoInstructions", "allowLocalCdpCapture", "allowHostControl"):
                 if key in patch:
                     merged[key] = bool(patch[key])
+            if "inlineImageMaxBytes" in patch:
+                merged["inlineImageMaxBytes"] = _clamp_int(patch.get("inlineImageMaxBytes"), 220 * 1024, 0, 1024 * 1024)
             if "isolationMode" in patch:
                 iso_val = str(patch.get("isolationMode") or "").strip().lower()
                 if iso_val not in ("smart", "always", "direct"):

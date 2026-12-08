@@ -1020,104 +1020,23 @@ def compute_tool_health(
     window_hours: float = 24.0,
     project: str = "",
     tool: str = "",
+    client_family: str = "",
+    scope: str = "all",
     limit: int = 30,
     only_failing: bool = False,
+    fmt: str = "full",
 ) -> dict[str, Any]:
     """Aggregate call volume, error rates, P50/P95 latency, and top failure reasons from mcp-logs.db."""
-    if board is None or not getattr(board, "dir", None):
-        return {"ok": False, "error": "board 上下文未初始化，无法查询工具健康度"}
-    from . import mcp_audit
+    from . import mcp_telemetry
 
-    store = mcp_audit.get_store(board)
-    win_h = max(0.1, min(float(window_hours or 24.0), 720.0))
-    lim = max(1, min(int(limit or 30), 100))
-    cutoff = time.time() - win_h * 3600.0
-    proj_f = str(project or "").strip()
-    tool_f = str(tool or "").strip()
-    sample_limit = 10000
-    rows, truncated = store.query_health_rows(
-        cutoff_epoch=cutoff, project=proj_f, tool=tool_f, limit=sample_limit
+    return mcp_telemetry.compute_telemetry_report(
+        board,
+        window_hours=window_hours,
+        project=project,
+        tool=tool,
+        client_family=client_family,
+        scope=scope,
+        limit=limit,
+        only_failing=only_failing,
+        fmt=fmt,
     )
-
-    total_calls = len(rows)
-    total_errors = 0
-    all_durs: list[float] = []
-    by_tool: dict[str, dict[str, Any]] = {}
-
-    for r in rows:
-        tname = str(r["tool"] or "")
-        tset = str(r["toolset"] or "")
-        ok_flag = bool(r["ok"])
-        dur = max(0.0, float(r["duration_ms"] or 0.0))
-        detail = str(r["detail"] or "")
-        all_durs.append(dur)
-        if not ok_flag:
-            total_errors += 1
-
-        bucket = by_tool.get(tname)
-        if bucket is None:
-            bucket = {
-                "tool": tname,
-                "toolset": tset,
-                "calls": 0,
-                "errors": 0,
-                "durs": [],
-                "errCounts": {},
-            }
-            by_tool[tname] = bucket
-        bucket["calls"] += 1
-        bucket["durs"].append(dur)
-        if not ok_flag:
-            bucket["errors"] += 1
-            ekey = _normalize_error_msg(detail)
-            bucket["errCounts"][ekey] = bucket["errCounts"].get(ekey, 0) + 1
-
-    tool_stats: list[dict[str, Any]] = []
-    for b in by_tool.values():
-        if only_failing and b["errors"] == 0:
-            continue
-        durs_s = sorted(b["durs"])
-        calls_n = b["calls"]
-        errs_n = b["errors"]
-        top_errs = [
-            {"message": msg, "count": cnt}
-            for msg, cnt in sorted(b["errCounts"].items(), key=lambda kv: (-kv[1], kv[0]))[:3]
-        ]
-        tool_stats.append({
-            "tool": b["tool"],
-            "toolset": b["toolset"],
-            "calls": calls_n,
-            "errors": errs_n,
-            "errorRate": round(errs_n / calls_n, 4) if calls_n else 0.0,
-            "avgMs": round(sum(durs_s) / len(durs_s), 2) if durs_s else 0.0,
-            "p50Ms": _percentile(durs_s, 0.50),
-            "p95Ms": _percentile(durs_s, 0.95),
-            "maxMs": round(durs_s[-1], 2) if durs_s else 0.0,
-            "topErrors": top_errs,
-        })
-
-    tool_stats.sort(key=lambda item: (-item["errors"], -item["calls"], -item["p95Ms"]))
-    all_durs.sort()
-    slowest = sorted(tool_stats, key=lambda item: (-item["p95Ms"], -item["calls"]))[:5]
-    highest_err = [t for t in tool_stats if t["errors"] > 0][:5]
-
-    return {
-        "ok": True,
-        "windowHours": win_h,
-        "project": proj_f or None,
-        "summary": {
-            "totalCalls": total_calls,
-            "successCalls": total_calls - total_errors,
-            "errorCalls": total_errors,
-            "errorRate": round(total_errors / total_calls, 4) if total_calls else 0.0,
-            "avgDurationMs": round(sum(all_durs) / total_calls, 2) if total_calls else 0.0,
-            "p50DurationMs": _percentile(all_durs, 0.50),
-            "p95DurationMs": _percentile(all_durs, 0.95),
-            "distinctTools": len(by_tool),
-            "truncated": truncated,
-            "sampleLimit": sample_limit,
-        },
-        "tools": tool_stats[:lim],
-        "slowestTools": slowest,
-        "highestErrorTools": highest_err,
-    }

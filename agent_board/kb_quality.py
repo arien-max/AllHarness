@@ -23,7 +23,11 @@ _META_DISPATCH_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_TEST_NOISE_TITLE_RE = re.compile(r"(长效压缩测试群|测试群聊压缩)", re.IGNORECASE)
+_TEST_NOISE_TITLE_RE = re.compile(
+    r"(长效压缩测试群|测试群聊压缩|smoke[-_\s]?test[-_\s]?room|unit[-_\s]?test[-_\s]?kb)",
+    re.IGNORECASE,
+)
+_BOILERPLATE_RE = re.compile(r"^(?:\[object\s+object\]|undefined|null|nan|none)$", re.IGNORECASE)
 
 _ROUTINE_CLOSE_RE = re.compile(
     r"(已通过\s*worktree_integrate|清理\s*worktree\s*完成|已还原\s*docs/|已合入\s*master|单测.*全过.*重启.*提交|audit_gate.*PASS.*提交|Blender\s*Pass|腮帮子|建模与Three\.js|同步单测断言)",
@@ -206,11 +210,35 @@ def is_junk_entry(entry: dict[str, Any]) -> tuple[bool, str]:
         ):
             return True, "纯聊天问答或元调度答复，非可复用知识"
 
+    if _BOILERPLATE_RE.match(title) or _BOILERPLATE_RE.match(summary) or _BOILERPLATE_RE.match(body):
+        return True, "无效占位符内容"
+
     if cat != "episode" and "compact-archive" not in (entry.get("tags") or []):
         if len(summary) < 6 and len(body) < 20:
             return True, "低信息量短条目"
 
     return False, ""
+
+
+def validate_card_quality(entry: dict[str, Any]) -> tuple[bool, str]:
+    """Validate whether a knowledge card meets minimum quality standards for active KB."""
+    if not isinstance(entry, dict):
+        return False, "条目必须为对象"
+    title = normalize_single_line(entry.get("title") or "", 160)
+    if not title:
+        return False, "知识卡标题不能为空"
+    if entry.get("pinned"):
+        return True, ""
+    eid = str(entry.get("id") or "")
+    if eid.startswith("kb-wiki-") or eid.startswith("kb-hotspot-"):
+        return True, ""
+    is_j, j_reason = is_junk_entry(entry)
+    if is_j:
+        return False, j_reason
+    compact_title = re.sub(r"[\W_]+", "", title)
+    if len(compact_title) < 2:
+        return False, "知识卡标题有效字符过少"
+    return True, ""
 
 
 def detect_wiki_contamination(content: str) -> list[str]:

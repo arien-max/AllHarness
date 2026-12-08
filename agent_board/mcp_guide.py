@@ -5,7 +5,7 @@ from typing import Any
 
 from . import mcp_fs, mcp_settings, notices_store
 
-PLAYBOOK_TOPICS = ("all", "dev", "audit", "edit", "verify", "deploy", "multi_agent", "federation", "visual")
+PLAYBOOK_TOPICS = ("all", "dev", "audit", "edit", "verify", "deploy", "multi_agent", "federation", "visual", "kb")
 
 _MINIMAL_HEADER = (
     "AllHarness Gateway MCP. Call `gateway_overview` first; "
@@ -175,9 +175,11 @@ def build_initialize_instructions(
             "3. **Surgical CAS & Atomic Edit**: Use `fs_edit` / `fs_multi_edit` (pass `expectedSha256`; supports `matchMode`, `dryRun`, `autoRebase=True` for disjoint concurrent edits), `fs_patch` (Unified/Codex patch), `fs_tx_apply` (multi-file WAL transaction), or `fs_stream_read`/`fs_stream_write` for large/binary files. Use `mcp_batch` for single-RTT parallel fan-out and `mcp_task(submit_dag)` for resumable multi-step pipelines. Keep single files <=2200 lines; never touch `.keys`, `secrets.local.env`, `.git`, `frontend/dist`, `backups`, or production DB DML.",
             f"4. **Isolation (`{iso}`)**: {iso_hint}",
             "5. **Verify**: Run `project_check` (`audit_gate`, `unittest`, `pytest`, `node_test`, `mvn_test`, `cockpit_selftest`; use `background=true` + `job_status` for long runs). Verify UI via `dev_service` + `page_observe`/`page_interact`/`visual_diff`/`local_http_probe` on isolated verification ports (never protected prod ports).",
-            "6. **Visual Delivery to User**: For screenshots, 3D renders, or UI checks, use `screen_capture`, `media_publish`, or `media_inspect_crop` (pass `includeImage=False` on remote/cloud sessions for fast SSE delivery) and embed the returned signed HTTPS `markdown` (`![title](url)`) and `galleryUrl` directly in your reply.",
-            "7. **Commit & Deploy**: `git_status` -> `git_diff` -> `git_commit(paths=[ONLY yours])` or `git_ship` -> `task_verify` -> `task_release`/`task_close` (or `task_handoff`/`workflow_advance`). For builds/deploys always use `deploy_guide` -> `deploy_request` -> `deploy_request_status` -> `deploy_verify` (never bypass `audit_gate`).",
-            "8. **Evidence & Troubleshooting**: Tag conclusions by evidence tier (`实测 > 日志 > 代码推断 > 猜测`). On MCP errors check `mcp_errors_list` and record reusable fixes via `mcp_error_report`.",
+            "6. **Visual Delivery to User**: For screenshots, 3D renders, or UI checks, use `screen_capture(mode='desktop'|'window'|'browser', preset='agent', format='auto')` (bypasses Sunlogin `OrayPrivacyWnd` black screens; auto-inlines sharp <=180KB images for verified CLI clients while publishing signed HTTPS `markdown` + `galleryUrl`).",
+            "7. **High-Speed File Transfer & Multi-Project**: Use `project_use(project)` to switch active session project, `fs_search(projects=[...])` for 1-RTT cross-project search, `fs_stream_write(action='put')` for 1-RTT small files, and `fs_transfer` (`download_url`/`upload_url`/`sync_manifest`/`bundle_*`) for zero-token large file/bundle transfer.",
+            "8. **Telemetry & Lean Preset**: Connect with `?preset=claude` (or `gateway_toolsets(preset='claude')`) to cut schema overhead ~75%; inspect bottlenecks via `mcp_tool_health(format='one_liner')`.",
+            "9. **Commit & Deploy**: `git_status` -> `git_diff` -> `git_commit(paths=[ONLY yours])` or `git_ship` -> `task_verify` -> `task_release`/`task_close` (or `task_handoff`/`workflow_advance`). For builds/deploys always use `deploy_guide` -> `deploy_request` -> `deploy_request_status` -> `deploy_verify` (never bypass `audit_gate`).",
+            "10. **Evidence & Troubleshooting**: Tag conclusions by evidence tier (`实测 > 日志 > 代码推断 > 猜测`). On MCP errors check `mcp_errors_list` and record reusable fixes via `mcp_error_report`.",
         ])
 
     try:
@@ -276,6 +278,7 @@ def build_quick_guide(board: Any, ctx: Any) -> dict[str, Any]:
             "deploy": ["deploy_guide", "deploy_request", "deploy_request_status", "deploy_verify"],
             "multi_agent": ["mesh_dispatch", "mesh_send", "mesh_reply", "mesh_wait", "task_handoff", "workflow_advance"],
             "federation": ["federated_servers_list", "federated_tools_search", "federated_tool_call", "federated_agent_invoke"],
+            "kb": ["kb_brief", "kb_search", "kb_get", "kb_health", "kb_contribute", "kb_feedback", "kb_govern"],
         }
 
     guide: dict[str, Any] = {
@@ -346,6 +349,7 @@ def _topic_sections(mode: str, iso: str) -> dict[str, str]:
             "- **Discover**: Call `federated_servers_list` (shows `timeoutSec`, `maxConcurrency`, circuit status, and upstream `instructions`) or `federated_tools_search(query, server)`.\n"
             "- **Invoke**: Call `mcp_<alias>__*` / `agent_<alias>__ask` directly, or use `federated_tool_call(server, tool, arguments, timeoutSec)` (supports native multimodal image passthrough and per-call `timeoutSec` up to 300s).\n"
             "- **Remote Access Checklist**: Gateway `allowRemote=true` + server `exposeInGateway=true` + `exposeRemote=true`; write/modeling tools (e.g. Blender) also require `allowRemoteWrite=true` and a remote `operator` token.\n"
+            "- **General Host Control (`?preset=computer`, `host` toolset)**: When `allowHostControl=true` + operator token `allowHostControl=true`, use `host_shell` / `host_terminal` / `host_fs` / `host_transfer` / `host_mouse` / `host_keyboard` / `host_window` / `host_uia` / `host_clipboard` / `host_sysinfo` / `host_process` / `host_service` / `host_network` / `host_registry` / `host_power` (`confirm=true` required for destructive/power actions).\n"
             "- **Desktop / 3D Modeling MCPs (e.g. Blender `mcp-for-blender`)**: Set `maxConcurrency=1` and `timeoutSec=180..300` for `generate_3d`/`generate_video`/renders; start with `get_addon_status` + `get_scene_info`, run small `execute_blender_code` steps, and visually verify via `look(max_size=768)`."
         ),
         "visual": (
@@ -355,6 +359,12 @@ def _topic_sections(mode: str, iso: str) -> dict[str, str]:
             "- **Batch Publish & Contact Sheet**: Call `media_publish(project, path|paths, contactSheet=True, gallery=True, includeImage=False)` to compress renders/screenshots cleanly (4:4:4 JPEG + LANCZOS + unsharp mask) and generate signed HTTPS `markdown` + an interactive HD review gallery.\n"
             "- **1:1 Detail Zoom**: Call `media_inspect_crop(mediaId=..., crop={x, y, width, height})` to inspect fine UI/3D details without re-sending full 4K images.\n"
             "- **Human-in-the-Loop Feedback**: Embed `markdownBundle` / `galleryUrl` in your chat reply; call `media_gallery_feedback(action='get'|'wait', galleryId=...)` to receive user approvals or change requests."
+        ),
+        "kb": (
+            "## Self-Evolving Autonomous Knowledge Base (`kb`)\n"
+            "- **Consult**: Call `kb_brief` (<=300 tok L0) -> `kb_search(q)` (L1 + graph-augmented + replacement redirect) -> `kb_get(ids)` (L2).\n"
+            "- **Contribute & Feedback**: Call `kb_contribute` for reusable rules/pitfalls/workflows; call `kb_feedback(id, vote='useful'|'stale'|'contradicted')` whenever a card helps or is outdated.\n"
+            "- **Autonomous Governance**: Call `kb_govern(action='inbox')` to inspect stale/dup/gap/distillable items, then run `verify`, `merge`, `link`, `gap_draft`/`gap_resolve`, `lint(apply=True)`, or `distill_episodes`."
         ),
     }
 

@@ -31,6 +31,7 @@ PROJECT_READ_ROUTES = frozenset({
     "/_board/api/kb/search",
     "/_board/api/kb/entry",
     "/_board/api/kb/health",
+    "/_board/api/kb/autonomy",
     "/_board/api/kb/graph",
     "/_board/api/kb/wiki/tree",
     "/_board/api/kb/wiki/note",

@@ -18,18 +18,20 @@ from urllib.parse import unquote, urlencode
 from . import api as board_api
 from . import env_compat
 from . import gui_client_bridge
+from . import kb_mcp
 from . import mcp_catalog_ext
 from . import mcp_ext
 from . import mcp_fs
 from . import mcp_guide
+from . import mcp_host_catalog
 from . import mcp_observe
 from . import mcp_settings
 from . import mcp_visual
 from . import project_access
 
-ALL_TOOLSETS = ("core", "board", "workflow", "runs", "chat", "mesh", "quant", "context", "worktrees", "deploy", "fs", "federation")
-LITE_TOOLSETS = ("core", "board", "workflow", "fs")
-DEV_TOOLSETS = ("core", "board", "fs", "context", "worktrees", "deploy", "chat", "mesh", "quant", "federation")
+ALL_TOOLSETS = ("core", "board", "workflow", "runs", "chat", "mesh", "quant", "context", "worktrees", "deploy", "fs", "federation", "kb", "host")
+LITE_TOOLSETS = ("core", "board", "workflow", "fs", "kb")
+DEV_TOOLSETS = ("core", "board", "fs", "context", "worktrees", "deploy", "chat", "mesh", "quant", "federation", "kb")
 
 R = frozenset({"operator", "viewer", "project"})
 P = frozenset({"operator", "project"})
@@ -378,6 +380,7 @@ ROUTES: list[tuple[str, str, str, str]] = [
     ("GET", "/_deploy/api/metrics", "W", "Deploy queue metrics"),
     ("POST", "/_deploy/api/verify", "W", "Submit deploy verification"),
     ("POST", "/_deploy/api/cancel", "W", "Cancel queued deploy"),
+    *kb_mcp.KB_ROUTES,
 ]
 
 
@@ -663,6 +666,10 @@ _PRESET_TOOLSETS: dict[str, tuple[str, ...]] = {
     "lite": LITE_TOOLSETS,
     "dev": DEV_TOOLSETS,
     "all": ALL_TOOLSETS,
+    "claude": ("preset:claude",),
+    "remote_code": ("preset:claude",),
+    "computer": ("preset:computer",),
+    "pc": ("preset:computer",),
 }
 _SKILL_CONTENT_HINT = "Call skill_get(id) or pass includeContent=true for full SKILL.md body"
 
@@ -982,9 +989,9 @@ def _build_tools() -> list[Tool]:
              }, "method", "path"),
              R, _ann(destructive=True, open_world=True), ("custom", _exec_gateway_api_call)),
         Tool("gateway_toolsets", "Manage Toolsets", "core",
-             "Switch toolset preset (lite/dev/all) or enable/disable toolsets for the current MCP session.",
+             "Switch toolset preset (claude/lite/dev/all) or enable/disable toolsets for the current MCP session.",
              _schema({
-                 "preset": _str(enum=["lite", "dev", "all"]),
+                 "preset": _str(enum=["claude", "remote_code", "computer", "pc", "lite", "dev", "all"]),
                  "enable": _arr(_str(enum=list(ALL_TOOLSETS)), max_items=len(ALL_TOOLSETS)),
                  "disable": _arr(_str(enum=list(ALL_TOOLSETS)), max_items=len(ALL_TOOLSETS)),
              }),
@@ -1414,8 +1421,8 @@ def _build_tools() -> list[Tool]:
 
         # ── worktrees ──
         Tool("worktree_list", "List Worktrees", "worktrees",
-             "List git worktrees managed in the repository.",
-             _schema({}), W, _ann(read_only=True, idempotent=True), ("board", "GET", "/_board/api/worktrees")),
+             "List git worktrees managed in the repository (pass includeStats=false for instant <30ms list).",
+             _schema({"includeStats": _bool(), "fresh": _bool()}), W, _ann(read_only=True, idempotent=True), ("board", "GET", "/_board/api/worktrees")),
         Tool("worktree_diff", "Worktree Diff", "worktrees",
              "Inspect git diff of a worktree by path or taskId.",
              _schema({"path": _str(max_len=400), "taskId": _int(minimum=1), "baseRef": _str(max_len=120)}),
@@ -1622,6 +1629,8 @@ def _build_tools() -> list[Tool]:
              W, _ann(read_only=False, idempotent=False), ("custom", lambda a, c: _quant_exec("research_step", a, c))),
         *_build_autonomy_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann),
         *_build_federation_tools(Tool, R, W, _schema, _str, _int, _bool, _ann),
+        *kb_mcp.build_mcp_tools(Tool, R, P, W, _schema, _str, _int, _bool, _arr, _ann),
+        *mcp_host_catalog.build_host_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann),
     ]
 
 
@@ -1725,9 +1734,17 @@ TOOLS_BY_NAME: dict[str, Tool] = {t.name: t for t in TOOLS}
 
 def visible_tools(role: str, toolsets: set[str] | tuple[str, ...] | None = None, readonly: bool = False) -> list[Tool]:
     allowed_sets = set(toolsets) if toolsets is not None else set(ALL_TOOLSETS)
+    claude_only = "preset:claude" in allowed_sets
+    computer_only = "preset:computer" in allowed_sets
     out: list[Tool] = []
     for t in TOOLS:
-        if t.toolset not in allowed_sets:
+        if claude_only:
+            if t.name not in mcp_catalog_ext.CLAUDE_REMOTE_TOOL_NAMES:
+                continue
+        elif computer_only:
+            if t.name not in mcp_host_catalog.COMPUTER_REMOTE_TOOL_NAMES:
+                continue
+        elif t.toolset not in allowed_sets:
             continue
         if role not in t.roles:
             continue
@@ -1829,6 +1846,7 @@ RESOURCE_TEMPLATES = [
     {"uriTemplate": "allharness://skill/{id}", "name": "Skill Detail", "description": "Read skill metadata and SKILL.md", "mimeType": "application/json"},
     {"uriTemplate": "allharness://project/{project}/file/{path}", "name": "Project File", "description": "Read a sandboxed file inside an authorized local project", "mimeType": "text/plain"},
     {"uriTemplate": "allharness://project/{project}/artifact/{path}", "name": "Project Artifact Image", "description": "Read a bounded PNG/JPEG/WebP test screenshot as a binary base64 blob", "mimeType": "image/jpeg"},
+    *kb_mcp.KB_RESOURCE_TEMPLATES,
 ]
 
 
@@ -1925,6 +1943,8 @@ def read_resource(uri: str, ctx) -> dict[str, Any] | None:
             return None
         return {"uri": uri, "mimeType": str(res.get("_imageMime") or "image/jpeg"), "blob": str(res["_image"])}
 
+    if uri.startswith("allharness://kb/"):
+        return kb_mcp.read_resource(uri, ctx)
     return None
 
 
@@ -1990,6 +2010,7 @@ PROMPTS = [
             {"name": "server", "description": "Federated Blender MCP alias/id (default: blender-mcp)", "required": False},
         ],
     },
+    *kb_mcp.KB_PROMPTS,
 ]
 
 
@@ -2171,4 +2192,4 @@ def get_prompt(name: str, arguments: dict[str, Any], _role: str) -> dict[str, An
             "4. Visually verify each milestone with `look(max_size=768)` and iterate until geometry, materials, and lighting match."
         )
         return {"description": "Remote Blender 3D modeling workflow", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
-    return None
+    return kb_mcp.get_prompt(name, args, _role)

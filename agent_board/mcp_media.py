@@ -31,11 +31,14 @@ _MAX_FEEDBACK_BODY = 8192
 
 MEDIA_PRESETS: dict[str, dict[str, Any]] = {
     "review": {"max_width": 1440, "max_bytes": 420 * 1024, "qualities": (86, 80, 74, 68, 60, 50)},
+    "agent": {"max_width": 1440, "max_bytes": 180 * 1024, "qualities": (88, 82, 76, 68, 58)},
     "chat": {"max_width": 1200, "max_bytes": 260 * 1024, "qualities": (82, 76, 68, 60, 48)},
     "hd": {"max_width": 2048, "max_bytes": 950 * 1024, "qualities": (90, 84, 78, 72, 64, 52)},
     "thumb": {"max_width": 640, "max_bytes": 120 * 1024, "qualities": (80, 72, 64, 50)},
     "original": {"max_width": 0, "max_bytes": _MAX_SOURCE_BYTES, "qualities": (92, 86, 78)},
 }
+
+_CLI_INLINE_FAMILIES = frozenset({"claude-code", "claude", "codex", "allharness-cli", "rmcp"})
 
 _EXT_BY_MIME = {
     "image/jpeg": "jpg",
@@ -77,6 +80,24 @@ def _to_rgb(img):
     return img
 
 
+def _classify_image_content(img) -> str:
+    """Fast (<5ms) heuristic classifying image as 'ui_text' or 'photo_3d'."""
+    try:
+        from PIL import Image, ImageFilter
+
+        thumb = img.convert("RGB").resize((128, 128), Image.Resampling.NEAREST)
+        edges = thumb.convert("L").filter(ImageFilter.FIND_EDGES)
+        edge_vals = list(getattr(edges, "get_flattened_data", edges.getdata)())
+        sharp_ratio = sum(1 for v in edge_vals if v > 32) / max(1, len(edge_vals))
+        colors = thumb.quantize(colors=64, method=Image.Quantize.FASTOCTREE).getcolors(maxcolors=65) or []
+        top3_share = sum(c[0] for c in sorted(colors, reverse=True)[:3]) / (128.0 * 128.0)
+        if top3_share >= 0.42 or sharp_ratio >= 0.09:
+            return "ui_text"
+    except Exception:
+        pass
+    return "photo_3d"
+
+
 def smart_compress_image(
     raw: bytes,
     mime: str = "",
@@ -88,6 +109,7 @@ def smart_compress_image(
     quality: int | None = None,
     sharpen: bool = True,
     allow_passthrough: bool = False,
+    prefer_webp: bool = False,
 ) -> tuple[bytes, str, dict[str, Any]]:
     """Compress & resize an image for sharp remote review within strict byte budgets."""
     orig_len = len(raw)
@@ -99,10 +121,19 @@ def smart_compress_image(
         norm_preset = "review"
     spec = MEDIA_PRESETS[norm_preset]
 
-    norm_fmt = str(fmt or "jpeg").strip().lower()
-    if norm_fmt in ("auto", "jpg"):
-        norm_fmt = "jpeg"
-    if norm_fmt not in ("jpeg", "webp", "png"):
+    raw_fmt = str(fmt or "jpeg").strip().lower()
+    if raw_fmt == "jpg":
+        raw_fmt = "jpeg"
+    if raw_fmt == "auto":
+        try:
+            from PIL import features as _pil_features
+            webp_ok = bool(_pil_features.check("webp"))
+        except Exception:
+            webp_ok = False
+        norm_fmt = "webp" if (prefer_webp and webp_ok) else "jpeg"
+    elif raw_fmt in ("jpeg", "webp", "png"):
+        norm_fmt = raw_fmt
+    else:
         norm_fmt = "jpeg"
 
     target_max_bytes = int(max_bytes) if (max_bytes is not None and max_bytes > 0) else int(spec["max_bytes"])
@@ -159,6 +190,7 @@ def smart_compress_image(
                     "sha256": hashlib.sha256(raw).hexdigest(),
                 }
 
+            content_kind = _classify_image_content(img)
             work = img.copy()
             downscaled = False
             if target_max_w > 0 and orig_w > target_max_w:
@@ -189,6 +221,7 @@ def smart_compress_image(
                         "compressed": True,
                         "compressionRatio": round(len(out) / max(1, orig_len), 3),
                         "qualityUsed": 100,
+                        "contentKind": content_kind,
                         "format": "png",
                         "mimeType": "image/png",
                         "preset": norm_preset,
@@ -209,6 +242,31 @@ def smart_compress_image(
                     cur = cur.filter(ImageFilter.UnsharpMask(radius=0.7, percent=45, threshold=3))
 
                 if norm_fmt == "webp":
+                    if scale == 1.0 and content_kind == "ui_text":
+                        buf_ll = io.BytesIO()
+                        try:
+                            cur.save(buf_ll, format="WEBP", lossless=True, quality=75, method=4)
+                            out_ll = buf_ll.getvalue()
+                            if len(out_ll) <= target_max_bytes:
+                                return out_ll, out_mime, {
+                                    "originalBytes": orig_len,
+                                    "bytes": len(out_ll),
+                                    "originalWidth": orig_w,
+                                    "originalHeight": orig_h,
+                                    "width": cur.width,
+                                    "height": cur.height,
+                                    "compressed": True,
+                                    "compressionRatio": round(len(out_ll) / max(1, orig_len), 3),
+                                    "qualityUsed": 100,
+                                    "lossless": True,
+                                    "contentKind": content_kind,
+                                    "format": "webp",
+                                    "mimeType": out_mime,
+                                    "preset": norm_preset,
+                                    "sha256": hashlib.sha256(out_ll).hexdigest(),
+                                }
+                        except Exception:
+                            pass
                     for q in q_ladder:
                         buf = io.BytesIO()
                         cur.save(buf, format="WEBP", quality=q, method=4)
@@ -224,13 +282,14 @@ def smart_compress_image(
                                 "compressed": True,
                                 "compressionRatio": round(len(out) / max(1, orig_len), 3),
                                 "qualityUsed": q,
+                                "contentKind": content_kind,
                                 "format": "webp",
                                 "mimeType": out_mime,
                                 "preset": norm_preset,
                                 "sha256": hashlib.sha256(out).hexdigest(),
                             }
                 else:
-                    subsamplings = (0, 2) if scale == 1.0 else (2,)
+                    subsamplings = (0, 2) if (scale == 1.0 or content_kind == "ui_text") else (2,)
                     for subsamp in subsamplings:
                         for q in q_ladder:
                             buf = io.BytesIO()
@@ -251,6 +310,7 @@ def smart_compress_image(
                                     "compressed": True,
                                     "compressionRatio": round(len(out) / max(1, orig_len), 3),
                                     "qualityUsed": q,
+                                    "contentKind": content_kind,
                                     "subsampling": "4:4:4" if subsamp == 0 else "4:2:0",
                                     "format": "jpeg",
                                     "mimeType": out_mime,
@@ -1213,23 +1273,63 @@ def _collect_dir_images(ctx, project_arg: str, rel_dir: str, glob_pat: str, *, w
     return proj, out, ""
 
 
-def should_inline_image(args: dict[str, Any] | None, ctx: Any, *, has_signed_media: bool = True) -> bool:
-    """Return True if tool output should inline Base64 image blocks (defaults False on remote sessions when signed media exists)."""
+def _inline_decision(
+    args: dict[str, Any] | None,
+    ctx: Any,
+    *,
+    has_signed_media: bool = True,
+    image_bytes: int = 0,
+) -> tuple[bool, str]:
     if isinstance(args, dict) and args.get("includeImage") is not None:
-        return bool(args.get("includeImage"))
+        val = bool(args.get("includeImage"))
+        return val, ("" if val else "explicitly_disabled")
     is_local = True if ctx is None else bool(getattr(ctx, "is_local", True))
-    if not is_local and has_signed_media:
-        return False
-    return True
+    if is_local or not has_signed_media:
+        return True, ""
+
+    board = getattr(ctx, "board", None)
+    max_inline = 220 * 1024
+    if board is not None and getattr(board, "dir", None):
+        try:
+            max_inline = int(mcp_settings.get_store(board).get().get("inlineImageMaxBytes", 220 * 1024))
+        except Exception:
+            pass
+    if max_inline <= 0:
+        return False, "inline_disabled_by_config"
+
+    explicit_hdr = bool(getattr(ctx, "inline_images", False))
+    from . import mcp_telemetry
+    cname = str(getattr(ctx, "client_name", "") or "")
+    tlabel = str((getattr(ctx, "token_meta", None) or {}).get("label") or "")
+    fam = mcp_telemetry.normalize_client_family(cname, tlabel)
+    if explicit_hdr or fam in _CLI_INLINE_FAMILIES:
+        if image_bytes > 0 and image_bytes > max_inline:
+            return False, "exceeds_inline_budget"
+        return True, ""
+    return False, "remote_default_signed_url_only"
 
 
-def inline_image_omitted_reason(args: dict[str, Any] | None, ctx: Any, *, has_signed_media: bool = True) -> str:
-    if isinstance(args, dict) and args.get("includeImage") is not None and not bool(args.get("includeImage")):
-        return "explicitly_disabled"
-    is_local = True if ctx is None else bool(getattr(ctx, "is_local", True))
-    if not is_local and has_signed_media:
-        return "remote_default_signed_url_only"
-    return ""
+def should_inline_image(
+    args: dict[str, Any] | None,
+    ctx: Any,
+    *,
+    has_signed_media: bool = True,
+    image_bytes: int = 0,
+) -> bool:
+    """Return True if tool output should inline Base64 image blocks."""
+    ok, _ = _inline_decision(args, ctx, has_signed_media=has_signed_media, image_bytes=image_bytes)
+    return ok
+
+
+def inline_image_omitted_reason(
+    args: dict[str, Any] | None,
+    ctx: Any,
+    *,
+    has_signed_media: bool = True,
+    image_bytes: int = 0,
+) -> str:
+    _, reason = _inline_decision(args, ctx, has_signed_media=has_signed_media, image_bytes=image_bytes)
+    return reason
 
 
 def exec_media_publish(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
@@ -1360,7 +1460,8 @@ def exec_media_publish(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
         md_lines.append(f"[打开交互式高清审阅画廊 ({len(all_ids)} 张)]({gallery_info['galleryUrl']})")
 
     has_signed = bool(published_items or sheet_item or gallery_info)
-    include_img = should_inline_image(args, ctx, has_signed_media=has_signed)
+    first_bytes = len(first_preview[0]) if first_preview is not None else 0
+    include_img = should_inline_image(args, ctx, has_signed_media=has_signed, image_bytes=first_bytes)
     inline_ready = bool(include_img and first_preview is not None)
     res: dict[str, Any] = {
         "ok": True,
@@ -1370,13 +1471,14 @@ def exec_media_publish(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
         "gallery": gallery_info or None,
         "markdownBundle": "\n\n".join(md_lines),
         "inlineImage": inline_ready,
+        "inlineImageBytes": first_bytes if inline_ready else 0,
         "userDeliveryHint": "可直接将 markdownBundle 中的 Markdown 图片和画廊链接嵌入回复，用户在手机或远程聊天框即可直接查看与批注。",
     }
     if inline_ready and first_preview is not None:
         res["_image"] = base64.b64encode(first_preview[0]).decode("ascii")
         res["_imageMime"] = first_preview[1]
     elif not include_img:
-        reason = inline_image_omitted_reason(args, ctx, has_signed_media=has_signed)
+        reason = inline_image_omitted_reason(args, ctx, has_signed_media=has_signed, image_bytes=first_bytes)
         if reason:
             res["inlineImageOmittedReason"] = reason
     return res
@@ -1436,18 +1538,19 @@ def exec_media_inspect_crop(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
         meta=meta, ttl_sec=int(args.get("ttlSec") or _DEFAULT_TTL_SEC),
         actor=str(getattr(ctx, "agent", "") or ""), base_url=base_url,
     )
-    include_img = should_inline_image(args, ctx, has_signed_media=bool(pub))
+    inline_img = should_inline_image(args, ctx, has_signed_media=bool(pub), image_bytes=len(comp_b))
     out: dict[str, Any] = {
         "ok": True,
         "cropRect": rect_info,
         "media": pub,
-        "inlineImage": include_img,
+        "inlineImage": inline_img,
+        "inlineImageBytes": len(comp_b) if inline_img else 0,
     }
-    if include_img:
+    if inline_img:
         out["_image"] = base64.b64encode(comp_b).decode("ascii")
         out["_imageMime"] = comp_mime
     else:
-        reason = inline_image_omitted_reason(args, ctx, has_signed_media=bool(pub))
+        reason = inline_image_omitted_reason(args, ctx, has_signed_media=bool(pub), image_bytes=len(comp_b))
         if reason:
             out["inlineImageOmittedReason"] = reason
     return out

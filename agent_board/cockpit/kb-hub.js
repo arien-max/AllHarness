@@ -2097,6 +2097,8 @@ function kbBind(){
       return;
     }
     if(act === 'rebuild'){ kbPost('rebuild', {project: kbState.project}, kbT('索引已重建', 'Index rebuilt')); return; }
+    if(act === 'distill-episodes'){ kbPost('govern', {project: kbState.project, action: 'distill_episodes'}, kbT('已完成流水提炼', 'Episodes distilled')); return; }
+    if(act === 'prune-ghosts'){ kbPost('govern', {project: kbState.project, action: 'prune_ghost_projects'}, kbT('已清理幽灵项目', 'Ghost projects pruned')); return; }
     if(act === 'browse-root'){
       postBoard('projects/browse-dir', {title: kbT('选择知识库根目录', 'Select KB Root'), initialDir: kbEl('kb-cfg-root').value || ''}, 120000).then(function(res){
         if(res.ok && res.body && res.body.path) kbEl('kb-cfg-root').value = res.body.path;
@@ -2113,7 +2115,11 @@ function kbBind(){
         llmMode: kbEl('kb-cfg-llmmode').value,
         providerId: kbEl('kb-cfg-provider').value,
         maxTokensPerRun: Number(kbEl('kb-cfg-tokens').value || 16000),
-        maxActiveEntries: Number(kbEl('kb-cfg-maxentries').value || 120)
+        maxActiveEntries: Number(kbEl('kb-cfg-maxentries').value || 120),
+        autonomyMode: kbEl('kb-cfg-autonomy') ? kbEl('kb-cfg-autonomy').value : 'semi_auto',
+        autoEvolveEnabled: kbEl('kb-cfg-autoevolve') ? !!kbEl('kb-cfg-autoevolve').checked : true,
+        autoEvolveCooldownSec: Number((kbEl('kb-cfg-cooldown') && kbEl('kb-cfg-cooldown').value) || 300),
+        autoPromoteMinCorroborations: Number((kbEl('kb-cfg-corrob') && kbEl('kb-cfg-corrob').value) || 2)
       }, kbT('配置已保存', 'Config saved'));
       return;
     }

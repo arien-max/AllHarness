@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import api as board_api
-from . import env_compat, gui_client_bridge, http_fast, liveness, mcp_audit, mcp_catalog, mcp_federation, mcp_fs, mcp_fs_cache, mcp_guide, mcp_io_http, mcp_media, mcp_oauth, mcp_runtime, mcp_session_store, mcp_settings, mcp_tokens, mcp_tool_ergonomics, mcp_upstream_pool, notices_store, security
+from . import env_compat, gui_client_bridge, http_fast, liveness, mcp_audit, mcp_catalog, mcp_federation, mcp_fs, mcp_fs_cache, mcp_guide, mcp_io_http, mcp_media, mcp_oauth, mcp_runtime, mcp_session_store, mcp_settings, mcp_telemetry, mcp_tokens, mcp_tool_ergonomics, mcp_upstream_pool, notices_store, security
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_STATELESS_PROTOCOL = "2025-03-26"
@@ -388,6 +388,8 @@ class Session:
     readonly: bool
     is_local: bool
     project: str = ""
+    active_project: str = ""
+    inline_images: bool = False
     token_meta: dict[str, Any] = field(default_factory=dict)
     client_ip: str = ""
     client_origin: str = ""
@@ -464,6 +466,7 @@ class ExecContext:
     readonly: bool
     session: Session | None
     project: str = ""
+    inline_images: bool = False
     token_meta: dict[str, Any] = field(default_factory=dict)
     client_ip: str = ""
     client_origin: str = ""
@@ -526,6 +529,10 @@ def _resolve_toolset_spec(val: str) -> set[str]:
         return set(mcp_catalog.LITE_TOOLSETS)
     if val in ("dev", "remote_dev", "remote-dev"):
         return set(mcp_catalog.DEV_TOOLSETS)
+    if val in ("claude", "remote_code", "remote-code"):
+        return {"preset:claude"}
+    if val in ("computer", "pc", "host", "remote_pc"):
+        return {"preset:computer"}
     return {part.strip() for part in val.split(",") if part.strip() in mcp_catalog.ALL_TOOLSETS}
 
 
@@ -1045,6 +1052,9 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
         hdr_tid = int(_header(headers, "X-Task-Id") or 0)
     except ValueError:
         hdr_tid = 0
+    inline_hdr = _header(headers, "X-MCP-Inline-Images").strip().lower() in ("1", "true", "yes")
+    inline_q = _first_query_val(query, "inlineImages").strip().lower() in ("1", "true", "yes")
+    eff_project = auth.project or (session.active_project if session is not None else "")
     ctx = ExecContext(
         board=board,
         queue=queue_obj,
@@ -1058,7 +1068,8 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
         toolsets=toolsets,
         readonly=readonly,
         session=session,
-        project=auth.project,
+        project=eff_project,
+        inline_images=bool(inline_hdr or inline_q or (session is not None and session.inline_images)),
         token_meta=dict(auth.token_meta or {}),
         client_ip=auth.client_ip,
         client_origin=auth.client_origin,
@@ -1105,7 +1116,23 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
                 ), None
             return _rpc_error(req_id, -32602, f"Unknown tool: {name}"), None
 
-        def _persist_op_log(rec: mcp_audit.StepRecorder, *, ok_flag: bool, elapsed_ms: float, detail_msg: str) -> None:
+        try:
+            req_bytes = len(json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        except Exception:
+            req_bytes = 0
+        tlabel = str((ctx.token_meta or {}).get("label") or "")
+        client_fam = mcp_telemetry.normalize_client_family(cname, tlabel)
+
+        def _persist_op_log(
+            rec: mcp_audit.StepRecorder,
+            *,
+            ok_flag: bool,
+            elapsed_ms: float,
+            detail_msg: str,
+            resp_bytes: int = 0,
+            wire_bytes: int = 0,
+            image_bytes: int = 0,
+        ) -> None:
             if board is None or not getattr(board, "dir", None):
                 return
             try:
@@ -1137,6 +1164,12 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
                         "argsSummary": mcp_audit.summarize_args(arguments),
                         "detail": detail_msg,
                         "meta": rec.meta,
+                        "reqBytes": req_bytes,
+                        "respBytes": resp_bytes,
+                        "wireBytes": wire_bytes,
+                        "imageBytes": image_bytes,
+                        "errorCode": mcp_telemetry.classify_error_code(detail_msg, ok_flag),
+                        "clientFamily": client_fam,
                     },
                     rec.snapshot_steps(),
                 )
@@ -1232,7 +1265,6 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
             duration_ms=elapsed_ms,
             detail=res_detail or ("ok" if not is_err else "error"),
         )
-        _persist_op_log(rec, ok_flag=not is_err, elapsed_ms=elapsed_ms, detail_msg=res_detail or ("ok" if not is_err else "error"))
         if isinstance(obj, dict) and not is_err and name != "gateway_notices" and "activeNotices" not in obj:
             try:
                 active = mcp_fs_cache.BOARD_CACHE.get_active_notices(
@@ -1246,6 +1278,28 @@ def _handle_rpc_item(item: Any, *, auth: AuthContext, session: Session | None, h
         if isinstance(obj, dict) and not is_err and ("_image" in obj or "_images" in obj) and "media" not in obj and "inlineImage" not in obj:
             obj = mcp_media.auto_publish_tool_images(board, ctx, name, obj)
         res = mcp_catalog.format_tool_result(obj, is_error=is_err, protocol_version=version)
+        img_bytes = 0
+        resp_bytes = 0
+        wire_bytes = 0
+        try:
+            for blk in res.get("content") or ():
+                if isinstance(blk, dict) and blk.get("type") == "image" and isinstance(blk.get("data"), str):
+                    img_bytes += (len(blk["data"]) * 3) // 4
+            raw_res = json.dumps(res, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            resp_bytes = len(raw_res)
+            comp_b, _ = http_fast.compress_body_negotiated(raw_res, _header(headers, "Accept-Encoding"), min_bytes=GZIP_THRESHOLD_BYTES)
+            wire_bytes = len(comp_b)
+        except Exception:
+            pass
+        _persist_op_log(
+            rec,
+            ok_flag=not is_err,
+            elapsed_ms=elapsed_ms,
+            detail_msg=res_detail or ("ok" if not is_err else "error"),
+            resp_bytes=resp_bytes,
+            wire_bytes=wire_bytes or resp_bytes,
+            image_bytes=img_bytes,
+        )
         return {"jsonrpc": "2.0", "id": req_id, "result": res}, None
 
     if method == "resources/list":
@@ -1332,9 +1386,10 @@ def _json_response(status: int, obj: Any, *, extra_headers: dict[str, str] | Non
     }
     if extra_headers:
         hdrs.update(extra_headers)
-    if len(raw) > GZIP_THRESHOLD_BYTES and "gzip" in accept_encoding.lower():
-        raw = gzip.compress(raw, compresslevel=1)
-        hdrs["Content-Encoding"] = "gzip"
+    comp_raw, comp_enc = http_fast.compress_body_negotiated(raw, accept_encoding, min_bytes=GZIP_THRESHOLD_BYTES)
+    if comp_enc:
+        raw = comp_raw
+        hdrs["Content-Encoding"] = comp_enc
         vary = hdrs.get("Vary", "")
         hdrs["Vary"] = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
     hdrs["Content-Length"] = str(len(raw))
@@ -1393,6 +1448,16 @@ def handle_post(headers, body: bytes, query: dict, is_local: bool, board, queue_
 
     if len(body) > MAX_BODY_BYTES:
         return _json_response(413, {"jsonrpc": "2.0", "error": {"code": -32000, "message": "Payload too large"}}, extra_headers=cors)
+
+    in_enc = _header(headers, "Content-Encoding").strip().lower()
+    if in_enc and in_enc != "identity":
+        body, dec_err = http_fast.decompress_body_bounded(body, in_enc, MAX_BODY_BYTES)
+        if dec_err == "PAYLOAD_TOO_LARGE":
+            return _json_response(413, {"jsonrpc": "2.0", "error": {"code": -32000, "message": "Decompressed payload too large"}}, extra_headers=cors)
+        if dec_err.startswith("UNSUPPORTED_ENCODING:"):
+            return _json_response(415, {"jsonrpc": "2.0", "error": {"code": -32000, "message": f"Unsupported Content-Encoding: {in_enc}"}}, extra_headers=cors)
+        if dec_err:
+            return _json_response(400, _rpc_error(None, -32700, "Invalid compressed request body"), extra_headers=cors)
 
     gw_id = _header(headers, "X-AllHarness-Gateway-Id").strip()
     try:
@@ -1728,6 +1793,7 @@ def serve(handler, *, method: str, route: str, query: dict, body: bytes,
                 req.get("role", "viewer"),
                 projects=req.get("projects"),
                 allow_remote=bool(req["allowRemote"]) if "allowRemote" in req else None,
+                allow_host_control=bool(req["allowHostControl"]) if "allowHostControl" in req else None,
                 expires_days=int(req.get("expiresDays") or 0),
             )
         except Exception as exc:
@@ -1781,86 +1847,17 @@ def serve(handler, *, method: str, route: str, query: dict, body: bytes,
         _send_tuple(handler, status, hdrs, payload)
         return
 
-    if route == "/_board/mcp/admin/tool-health" and method in ("GET", "HEAD"):
-        auth = board_api.auth_context(handler.headers, is_local, False, board=board)
-        if not is_local or str((auth or {}).get("role") or "") != "operator":
-            status, hdrs, payload = _json_response(403, {"ok": False, "error": "查看工具健康度需要本机 operator 权限"})
-            _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
-            return
-        qval = lambda k, d="": str((query.get(k) or [d])[0] or d).strip()
-        try:
-            win_h = float(qval("windowHours", "24") or 24.0)
-        except ValueError:
-            win_h = 24.0
-        try:
-            lim = int(qval("limit", "30") or 30)
-        except ValueError:
-            lim = 30
-        only_fail = qval("onlyFailing").lower() in ("1", "true", "yes")
-        res = mcp_tool_ergonomics.compute_tool_health(
-            board, window_hours=win_h, project=qval("project"), tool=qval("tool"), limit=lim, only_failing=only_fail
-        )
-        status, hdrs, payload = _json_response(200, res, accept_encoding=_header(handler.headers, "Accept-Encoding"))
-        _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
-        return
-
-    if route in ("/_board/mcp/admin/logs", "/_board/mcp/admin/audit") and method in ("GET", "HEAD"):
-        auth = board_api.auth_context(handler.headers, is_local, False, board=board)
-        if not is_local or str((auth or {}).get("role") or "") != "operator":
-            status, hdrs, payload = _json_response(403, {"ok": False, "error": "查看审计日志需要本机 operator 权限"})
-            _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
-            return
-        qval = lambda k, d="": str((query.get(k) or [d])[0] or d).strip()
-        try:
-            pg = int(qval("page", "1") or 1)
-        except ValueError:
-            pg = 1
-        default_ps = "80" if route.endswith("/audit") else "20"
-        try:
-            ps = int(qval("pageSize", default_ps) or default_ps)
-        except ValueError:
-            ps = int(default_ps)
-        try:
-            bid = int(qval("beforeId", "0") or 0)
-        except ValueError:
-            bid = 0
-        res = mcp_settings.get_store(board).query_logs(
-            page=pg,
-            page_size=ps,
-            before_id=bid,
-            project=qval("project"),
-            tool=qval("tool"),
-            toolset=qval("toolset"),
-            category=qval("category"),
-            scope=qval("scope", "all"),
-            result=qval("result", "all"),
-            q=qval("q"),
-        )
-        if route.endswith("/audit"):
-            res = dict(res)
-            res["audit"] = res.get("items") or []
-        status, hdrs, payload = _json_response(200, res, accept_encoding=_header(handler.headers, "Accept-Encoding"))
-        _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
-        return
-
-    if route == "/_board/mcp/admin/logs/detail" and method in ("GET", "HEAD"):
-        auth = board_api.auth_context(handler.headers, is_local, False, board=board)
-        if not is_local or str((auth or {}).get("role") or "") != "operator":
-            status, hdrs, payload = _json_response(403, {"ok": False, "error": "查看操作步骤详情需要本机 operator 权限"})
-            _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
-            return
-        qval = lambda k, d="": str((query.get(k) or [d])[0] or d).strip()
-        try:
-            lid = int(qval("id", "0") or 0)
-        except ValueError:
-            lid = 0
-        oid = qval("opId")
-        detail_res = mcp_settings.get_store(board).get_log_detail(log_id=lid, op_id=oid)
-        if detail_res is None:
-            status, hdrs, payload = _json_response(404, {"ok": False, "error": "Log record not found"})
-        else:
-            status, hdrs, payload = _json_response(200, detail_res, accept_encoding=_header(handler.headers, "Accept-Encoding"))
-        _send_tuple(handler, status, hdrs, payload, head_only=(method == "HEAD"))
+    if mcp_telemetry.handle_admin_telemetry_route(
+        handler,
+        method=method,
+        route=route,
+        query=query,
+        is_local=is_local,
+        board=board,
+        json_response_fn=_json_response,
+        send_tuple_fn=_send_tuple,
+        header_fn=_header,
+    ):
         return
 
     if route == "/_board/mcp/admin/tokens/revoke" and method == "POST":
@@ -1895,6 +1892,7 @@ def serve(handler, *, method: str, route: str, query: dict, body: bytes,
                 role=req.get("role") if "role" in req else None,
                 projects=req.get("projects") if "projects" in req else None,
                 allow_remote=bool(req["allowRemote"]) if "allowRemote" in req else None,
+                allow_host_control=bool(req["allowHostControl"]) if "allowHostControl" in req else None,
             )
         except Exception as exc:
             status, hdrs, payload = _json_response(400, {"ok": False, "error": str(exc)})

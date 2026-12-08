@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import env_compat, execution_recovery, security
+from . import env_compat, execution_recovery, gateway_turbo, security
 
 TOKEN = env_compat.env_str("ALLHARNESS_KEY", "SCOPEBATON_KEY", "FLOWOPS_MAINT_KEY", default="")
 VIEW_TOKEN = env_compat.env_str("ALLHARNESS_VIEW_KEY", "SCOPEBATON_VIEW_KEY", "FLOWOPS_BOARD_VIEW_KEY", default="")
@@ -50,7 +50,7 @@ _PROJECT_WRITE_ROUTES = {
     "/_board/api/mcp-errors/report",
     "/_board/api/tasks/handoff", "/_board/api/tasks/verify", "/_board/api/tasks/workflow",
     "/_board/api/executions/begin", "/_board/api/executions/commit",
-    "/_board/api/kb/propose", "/_board/api/kb/feedback", "/_board/api/kb/wiki/note/status",
+    "/_board/api/kb/propose", "/_board/api/kb/feedback", "/_board/api/kb/govern", "/_board/api/kb/wiki/note/status",
     "/_board/api/traces/ingest",
 }
 _PROJECT_ID_ROUTES = {
@@ -191,6 +191,24 @@ def _password_matches(password: str, encoded: str) -> bool:
         return False
 
 
+_DEFAULT_PW_HASH_CACHE: dict[str, bool] = {}
+_DEFAULT_PW_CACHE_LOCK = threading.Lock()
+
+
+def _is_default_operator_password(operator_hash: str) -> bool:
+    if not operator_hash:
+        return False
+    with _DEFAULT_PW_CACHE_LOCK:
+        if operator_hash in _DEFAULT_PW_HASH_CACHE:
+            return _DEFAULT_PW_HASH_CACHE[operator_hash]
+    matched = _password_matches(DEFAULT_OPERATOR_PASSWORD, operator_hash)
+    with _DEFAULT_PW_CACHE_LOCK:
+        if len(_DEFAULT_PW_HASH_CACHE) >= 8:
+            _DEFAULT_PW_HASH_CACHE.clear()
+        _DEFAULT_PW_HASH_CACHE[operator_hash] = matched
+    return matched
+
+
 def _auth_status_snapshot(board=None) -> dict:
     record = _ensure_auth_record(board)
     operator_hash = str(record.get("operatorHash") or "")
@@ -202,7 +220,7 @@ def _auth_status_snapshot(board=None) -> dict:
         "source": "database",
         "storage": "sqlite:board.db",
         "updatedAt": str(record.get("updatedAt") or ""),
-        "operatorIsDefault": _password_matches(DEFAULT_OPERATOR_PASSWORD, operator_hash),
+        "operatorIsDefault": _is_default_operator_password(operator_hash),
         "setupRequired": not bool(operator_hash),
     }
 
@@ -529,7 +547,7 @@ def _security(event: str, detail: str = "") -> None:
 
 
 def _json(status: int, obj) -> tuple[int, dict, bytes]:
-    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    body = gateway_turbo.fast_json_bytes(obj)
     return status, {"Content-Type": "application/json; charset=utf-8",
                     "Cache-Control": "no-store",
                     "Content-Length": str(len(body))}, body

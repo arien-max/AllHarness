@@ -82,6 +82,7 @@ from .collaboration_store import (
     normalize_lane,
 )
 from . import collaboration_mcp
+from . import collaboration_supernova
 from . import collaboration_tools
 from .collaboration_lease import DEFAULT_TIMEOUT_SEC, LeaseTracker, apply_manual_extension, finalize_pause_run, handle_control_lease, heal_orphan_run, parse_lease_config, sync_lease_fields
 from .collaboration_horizon import parse_thought_config
@@ -391,6 +392,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                 self.store.save("run", run)
         for rid in auto_resume_ids:
             self._schedule_restart_resume(rid)
+        collaboration_supernova.init_supernova(self)
 
     def _schedule_restart_resume(self, run_id: str, delay_sec: float = 0.6) -> None:
         if getattr(self, "_shutting_down", False):
@@ -508,6 +510,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
         # 按创建时间倒序，保证最新创建的专家稳定排在最前面，编辑旧专家不会顶掉新专家
         experts.sort(
             key=lambda x: (
+                1 if collaboration_supernova.is_supernova_expert(x) else 0,
                 float(x.get("createdAt") or x.get("updatedAt") or 0),
                 float(x.get("updatedAt") or 0),
                 str(x.get("id") or ""),
@@ -611,6 +614,8 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
         with self.lock:
             ident = str(payload.get("id") or "")
             old = self.store.get("expert", ident) if ident else None
+            if collaboration_supernova.is_supernova_expert(ident):
+                payload = collaboration_supernova.guard_supernova_save(payload, old)
             if ident and not old:
                 raise ValueError("专家不存在")
             if not old and len(self.store.list("expert")) >= 200:
@@ -636,7 +641,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
             resolved_permission = ""
             if backend == "api":
                 provider = self.board.runner.openai_store.get_provider(provider_id, purpose="chat")
-                if not provider:
+                if not provider and not collaboration_supernova.is_supernova_expert(ident):
                     raise ValueError("请选择已启用聊天用途的 API 模型配置")
             else:
                 item = self._harness_item(harness)
@@ -703,6 +708,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                         avatar=avatar, maxOutputTokens=max_output_tokens, maxTotalTokens=max_total_tokens,
                         mcpConfig=mcp_cfg, skillsConfig=skills_cfg, createdAt=created_at,
                         **({"toolPolicy": tool_policy} if tool_policy is not None else {}),
+                        **({"systemDefault": True, "immutable": True, "supernova": True} if collaboration_supernova.is_supernova_expert(ident) else {}),
                         enabled=payload.get("enabled", True) is True)
             if any(x["name"] == data["name"] and x["id"] != data["id"] for x in self.store.list("expert")):
                 raise ValueError("专家名称不能重复")
@@ -814,6 +820,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                 **({"toolPolicy": room_tp} if room_tp is not None else {}),
                 **parse_lease_config(payload), **parse_compaction_config(payload), **thought_cfg,
                 enforceQuantGate=bool(payload.get("enforceQuantGate", False)),
+                isolateWorktrees=bool(payload.get("isolateWorktrees", (old_room or {}).get("isolateWorktrees", False))),
                 longHorizon=bool(payload.get("longHorizon", False)),
                 continuousMode=payload.get("continuousMode", True) is not False), payload.get("version", 0))
 
@@ -1397,6 +1404,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
             if kind not in ("room", "expert", "run"):
                 raise ValueError("归档类型必须为 room / expert / run")
             ident = text(payload.get("id"), 80, True)
+            collaboration_supernova.guard_supernova_archive(kind, ident)
             archived = payload.get("archived", True) is not False
             obj = self.store.get(kind, ident)
             if not obj:
@@ -1520,6 +1528,8 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                     provider = self.board.runner.openai_store.get_provider(expert["providerId"], purpose="chat")
                     if not provider:
                         raise ValueError("群成员的 API 配置已不可用")
+                    if not expert.get("providerId") and provider.get("id"):
+                        expert["providerId"] = str(provider["id"])
                     expert["model"] = expert["model"] or str(provider.get("model") or "")
                     expert["providerBaseUrl"] = str(provider.get("baseUrl") or "")
                 else:
@@ -1561,6 +1571,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                                fileAttachments=norm_files,
                                step="clarify" if mention_ids == [room["leadId"]] else "dispatch")
             self._start(run)
+            collaboration_supernova.on_user_message(self, room, run, prompt)
             return run
 
     def _clarification_reply(self, run, request_id, prompt, mention_ids, extra_context_refs=None, extra_file_attachments=None):
@@ -1617,6 +1628,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
         run.update(status="queued", error="", errorKind="", turnStartedAt=time.time())
         run = self.store.save("run", run)
         self._start(run)
+        collaboration_supernova.on_user_message(self, run.get("room"), run, prompt)
         return run
 
     def resend(self, payload):
@@ -2037,6 +2049,7 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
 
     def shutdown(self, timeout: float = 2.5) -> None:
         """优雅停机：先置位停止信号并等待在途 worker 收口，避免底层 chat 先被强杀导致误标 failed。"""
+        collaboration_supernova.shutdown_supernova(self)
         with self.lock:
             self._shutting_down = True
             for tm in list(getattr(self, "_resume_timers", ())):
@@ -2086,6 +2099,11 @@ class Collaboration(CollaborationWorktreeMixin, CollaborationDocsMixin, Collabor
                 live_st.flush(timeout=1.0)
             except Exception:
                 pass
+        try:
+            from . import collaboration_graph
+            collaboration_graph.close_checkpoint_pool()
+        except Exception:
+            pass
 
     def _check(self, run, stop, started):
         tr = self.trackers.get(run.get("id"))

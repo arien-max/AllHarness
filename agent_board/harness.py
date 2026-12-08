@@ -592,6 +592,10 @@ class HarnessRunner:
         return list(specs.values())
 
     def discover_worktrees(self, *, force_refresh: bool = False, project: str = "") -> list[dict[str, Any]]:
+        from . import gateway_turbo
+        return gateway_turbo.cached_discover_worktrees(self.board, project, force_refresh, lambda: self._discover_worktrees_uncached(force_refresh=force_refresh, project=project))
+
+    def _discover_worktrees_uncached(self, *, force_refresh: bool = False, project: str = "") -> list[dict[str, Any]]:
         from . import worktree_auto
         target_root = worktree_auto.resolve_repo_root(self.board, project=project) if project else self.repo_root
         if force_refresh:

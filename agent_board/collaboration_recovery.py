@@ -308,6 +308,32 @@ def is_quota_or_infra_cli_error(exc_or_msg: BaseException | str) -> bool:
     return any(hint in low for hint in _QUOTA_OR_INFRA_CLI_HINTS)
 
 
+_TRANSIENT_DAG_HINTS = (
+    "timeout", "timed out", "429", "502", "503", "504",
+    "connection", "reset", "rate limit", "temporarily",
+    "空输出", "empty", "eof", "broken pipe", "冷启动超时",
+)
+_DETERMINISTIC_DAG_HINTS = (
+    "预算", "token", "配置不可用", "凭据已过期", "Base URL",
+    "权限", "不可用", "不存在", "无效", "非法", "禁止", "格式", "CLAIM_REQUIRED",
+)
+
+
+def is_retryable_dag_error(exc: BaseException) -> bool:
+    """区分 DAG 节点瞬态故障（可安全 :recover 重试）与确定性逻辑/配置/预算错误（直接抛出避免盲烧配额）。"""
+    if is_fallback_blocked_error(exc):
+        return False
+    raw = str(exc or "")
+    low = raw.lower()
+    if any(tok in low for tok in _TRANSIENT_DAG_HINTS):
+        return True
+    if any(tok in raw for tok in _DETERMINISTIC_DAG_HINTS):
+        return False
+    if isinstance(exc, (ValueError, PermissionError, FileNotFoundError, KeyError, TypeError)):
+        return False
+    return True
+
+
 def harness_concurrency_limit(harness: str) -> int:
     hid = str(harness or "").strip().lower()
     if hid == "devin":

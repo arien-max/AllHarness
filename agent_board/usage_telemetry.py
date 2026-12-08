@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS usage_tag_index (
 );
 
 CREATE INDEX IF NOT EXISTS idx_utl_ts_id ON usage_telemetry_logs(ts_epoch DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_utl_ts_proj ON usage_telemetry_logs(ts_epoch DESC, project);
+CREATE INDEX IF NOT EXISTS idx_utl_ts_out_q ON usage_telemetry_logs(ts_epoch DESC, outcome, quality_score);
 CREATE INDEX IF NOT EXISTS idx_utl_proj_id ON usage_telemetry_logs(project, id DESC);
 CREATE INDEX IF NOT EXISTS idx_utl_src_out_id ON usage_telemetry_logs(source, outcome, id DESC);
 CREATE INDEX IF NOT EXISTS idx_utl_evo_id ON usage_telemetry_logs(evolution_status, id DESC);
@@ -475,6 +477,7 @@ class UsageTelemetryStore:
         self._errors = 0
         self._last_flush_ms = 0.0
         self._since_prune = 0
+        self._write_seq = 0
         self._ensure_schema()
         self._worker = threading.Thread(
             target=self._worker_loop,
@@ -492,6 +495,8 @@ class UsageTelemetryStore:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA temp_store=MEMORY;")
+            conn.execute("PRAGMA mmap_size=67108864;")
+            conn.execute("PRAGMA cache_size=-16384;")
             conn.execute("PRAGMA busy_timeout=5000;")
             if not self._initialized:
                 conn.executescript(_SCHEMA_SQL)
@@ -693,6 +698,7 @@ class UsageTelemetryStore:
                             (lid, t),
                         )
             conn.commit()
+            self._write_seq += 1
 
     def _row_to_dict(self, row: sqlite3.Row, include_detail: bool = False) -> dict[str, Any]:
         def _load_list(val: Any) -> list[str]:
@@ -813,6 +819,44 @@ class UsageTelemetryStore:
         return where_sql, params
 
     def query(
+        self,
+        *,
+        project: str = "",
+        source: str = "",
+        category: str = "",
+        outcome: str = "",
+        signal: str = "",
+        evolution_status: str = "",
+        tag: str = "",
+        pinned_only: bool = False,
+        actor: str = "",
+        model: str = "",
+        q: str = "",
+        days: int = 0,
+        page: int = 1,
+        page_size: int = 20,
+        before_id: int = 0,
+    ) -> dict[str, Any]:
+        from . import gateway_turbo
+        ckey = (
+            "query", id(self), self._write_seq,
+            project, source, category, outcome, signal, evolution_status,
+            tag, bool(pinned_only), actor, model, q, int(days), int(page), int(page_size), int(before_id),
+        )
+        return gateway_turbo.GLOBAL_CACHE.get_or_compute(
+            "usage",
+            ckey,
+            lambda: self._query_uncached(
+                project=project, source=source, category=category, outcome=outcome,
+                signal=signal, evolution_status=evolution_status, tag=tag,
+                pinned_only=pinned_only, actor=actor, model=model, q=q,
+                days=days, page=page, page_size=page_size, before_id=before_id,
+            ),
+            ttl=15.0,
+            swr=20.0,
+        )
+
+    def _query_uncached(
         self,
         *,
         project: str = "",
@@ -983,6 +1027,7 @@ class UsageTelemetryStore:
                     (int(log_id), t),
                 )
             conn.commit()
+            self._write_seq += 1
             updated = conn.execute(
                 f"SELECT {_LIST_COLS} FROM usage_telemetry_logs WHERE id = ?",
                 (int(log_id),),
@@ -1016,9 +1061,22 @@ class UsageTelemetryStore:
             )
             if res.get("ok"):
                 updated += 1
+        if updated:
+            self._write_seq += 1
         return {"ok": True, "updated": updated, "requested": len(clean_ids)}
 
     def analytics(self, *, days: int = 14, project: str = "") -> dict[str, Any]:
+        from . import gateway_turbo
+        ckey = ("analytics", id(self), self._write_seq, int(days), str(project or ""))
+        return gateway_turbo.GLOBAL_CACHE.get_or_compute(
+            "usage",
+            ckey,
+            lambda: self._analytics_uncached(days=days, project=project),
+            ttl=15.0,
+            swr=20.0,
+        )
+
+    def _analytics_uncached(self, *, days: int = 14, project: str = "") -> dict[str, Any]:
         safe_days = max(1, min(90, int(days)))
         cutoff = time.time() - safe_days * 86400
         clauses = ["ts_epoch >= ?"]

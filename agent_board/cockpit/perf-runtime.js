@@ -256,15 +256,26 @@
     return _coreInFlight;
   }
 
+  function getConfiguredPollMs(opts) {
+    var raw = opts && opts.pollMs != null ? Number(opts.pollMs) : 0;
+    if (!raw && typeof window.gwGetSettings === 'function') {
+      try { raw = Number(window.gwGetSettings().pollMs) || 0; } catch (e) { raw = 0; }
+    }
+    return (raw >= 2000 && raw <= 120000) ? raw : 0;
+  }
+
   function computeFallbackIntervalMs(opts) {
     opts = opts || {};
     var eco = getPerfMode() === 'eco';
     var sseHealthy = !!opts.sseHealthy;
     var hasActive = !!opts.hasActive;
+    var customMs = getConfiguredPollMs(opts);
+    var scale = (customMs && customMs !== 10000) ? (customMs / 10000) : 1;
+    var clampMs = function (v) { return Math.max(2500, Math.min(180000, Math.round(v * scale))); };
     if (sseHealthy) {
-      return hasActive ? (eco ? 45000 : 30000) : (eco ? 90000 : 60000);
+      return clampMs(hasActive ? (eco ? 45000 : 30000) : (eco ? 90000 : 60000));
     }
-    return hasActive ? (eco ? 15000 : 8000) : (eco ? 30000 : 18000);
+    return clampMs(hasActive ? (eco ? 15000 : 8000) : (eco ? 30000 : 18000));
   }
 
   function startAdaptiveFallback(hooks) {

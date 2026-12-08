@@ -662,12 +662,14 @@ def _agent_worktree(
             edit_owned = [r for r in owned if str(r.get("intent") or "edit").strip().lower() == "edit"]
             matches = edit_owned if len(edit_owned) == 1 else []
             if len(edit_owned) > 1:
-                return project, "当前 agent 在该项目有多个活跃任务，无法唯一确定任务 worktree；请按任务路径分开操作或传入 taskId"
+                cands = ", ".join(f"#{r.get('id')}({str(r.get('title') or '')[:24]})" for r in edit_owned[:5])
+                return project, f"当前 agent 在该项目有多个活跃任务 [{cands}]，无法唯一确定任务 worktree；请按任务路径分开操作或传入 taskId"
         else:
             matches = owned if len(owned) == 1 else []
     unique = {str(row.get("id") or id(row)): row for row in matches}
     if len(unique) > 1 or ((write or ws_mode == "worktree") and not rel and len(owned) > 1):
-        return project, "当前 agent 在该项目有多个活跃任务，无法唯一确定任务 worktree；请按任务路径分开操作或传入 taskId"
+        cands = ", ".join(f"#{r.get('id')}({str(r.get('title') or '')[:24]})" for r in (list(unique.values()) or owned)[:5])
+        return project, f"当前 agent 在该项目有多个活跃任务 [{cands}]，无法唯一确定任务 worktree；请按任务路径分开操作或传入 taskId"
     if len(unique) != 1:
         if require_worktree:
             return project, "远程写操作要求先认领任务并用 git_branch(action='create') 创建独立 worktree"
@@ -798,6 +800,7 @@ def _agent_worktree(
     return {
         **project,
         "root": str(wt),
+        "mainRoot": str(root),
         "isolationMode": "worktree",
         "impactLevel": impact_level,
         "impactReasons": impact_reasons,
@@ -889,6 +892,19 @@ def _resolve_project(
                 return None, msg
 
     ws_mode = str(workspace_mode or "auto").strip().lower()
+    ws_override = str(getattr(ctx, "workspace_root_override", "") or "").strip()
+    if ws_override and ctx.is_local and ctx.role == "operator" and Path(ws_override).is_dir():
+        resolved_ws = str(Path(ws_override).resolve())
+        _step(
+            ctx,
+            "resolve_workspace",
+            "解析协作隔离 Worktree",
+            target=chosen_key,
+            status="ok",
+            duration_ms=(time.perf_counter() - t_res) * 1000.0,
+            detail=f"isolation=worktree ({resolved_ws})",
+        )
+        return {**proj, "root": resolved_ws, "isolationMode": "worktree", "worktreePath": resolved_ws}, ""
     if ws_mode == "main":
         if write and str(cfg.get("isolationMode") or "smart").strip().lower() == "always":
             msg = "当前网关策略 isolationMode=always 禁止远程直接修改主工作区"

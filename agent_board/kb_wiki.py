@@ -101,6 +101,7 @@ def _select_curated_kb_entries(store: KbStore, project_key: str, *, limit: int =
         project_key=proj,
         include_global=True,
         exclude_categories=("episode",),
+        exclude_statuses=("archived",),
         limit=250,
     )
     filtered: list[dict[str, Any]] = []
@@ -193,21 +194,29 @@ class WikiStore:
         os.replace(tmp, p)
 
     def _current_git_head(self, repo_root: str) -> str:
-        if not repo_root or not (Path(repo_root) / ".git").exists():
+        if not repo_root:
             return ""
-        try:
-            proc = subprocess.run(
-                ["git", "-C", repo_root, "rev-parse", "--short", "HEAD"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            return proc.stdout.strip() if proc.returncode == 0 else ""
-        except Exception:
-            return ""
+        from . import gateway_turbo
+        return gateway_turbo.fast_git_head(repo_root, short=7)
 
     def get_tree(self, project_key: str, *, repo_root: str = "") -> dict[str, Any]:
         proj = norm_project_key(project_key) or GLOBAL_PROJECT
+        meta_path = self._meta_path(proj)
+        try:
+            meta_mtime = meta_path.stat().st_mtime_ns if meta_path.exists() else 0
+        except OSError:
+            meta_mtime = 0
+        head_sha = self._current_git_head(repo_root) if repo_root else ""
+        from . import gateway_turbo
+        return gateway_turbo.GLOBAL_CACHE.get_or_compute(
+            "kb",
+            ("wiki_tree", id(self), proj, meta_mtime, head_sha),
+            lambda: self._get_tree_uncached(proj, repo_root=repo_root),
+            ttl=15.0,
+            swr=30.0,
+        )
+
+    def _get_tree_uncached(self, proj: str, *, repo_root: str = "") -> dict[str, Any]:
         with self._lock:
             meta = self._load_meta(proj)
             notes_map: dict[str, dict[str, Any]] = meta.get("notes") or {}
@@ -947,11 +956,11 @@ def synthesize_project_sync(
     curated_entries = _select_curated_kb_entries(store, proj, limit=60)
     kb_fp = _compute_kb_fingerprint(curated_entries)
     habits = [
-        h for h in store.list_entries(project_key=proj, category="user_habit", include_global=True, limit=40)
+        h for h in store.list_entries(project_key=proj, category="user_habit", include_global=True, exclude_statuses=("archived",), limit=40)
         if h.get("status") == "active" and str(h.get("freshness") or "fresh") != "deprecated"
     ]
     stale_cards = [
-        e for e in store.list_entries(project_key=proj, exclude_categories=("episode",), limit=100)
+        e for e in store.list_entries(project_key=proj, exclude_categories=("episode",), exclude_statuses=("archived",), limit=100)
         if not str(e.get("id") or "").startswith("kb-wiki-")
         and (e.get("freshness") in ("stale", "deprecated") or e.get("status") == "stale")
     ]

@@ -77,7 +77,7 @@ def drift_level(commits: int, changed_lines: int) -> str:
 def rebuild_links(store: KbStore, project_key: str) -> int:
     """Rebuild 0-LLM relationship edges (shares_file / related / supersedes) for a project."""
     proj = norm_project_key(project_key) or GLOBAL_PROJECT
-    entries = [e for e in store.list_entries(project_key=proj, limit=400) if e.get("status") != "archived"]
+    entries = store.list_entries(project_key=proj, exclude_statuses=("archived",), limit=500)
     links: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str, str]] = set()
 
@@ -129,7 +129,7 @@ def link_entry_incremental(store: KbStore, entry: dict[str, Any]) -> int:
     existing_links = store.list_links(proj, entry_id=eid, include_invalid=False, limit=200)
     already = {(lk["srcId"], lk["dstId"], lk["rel"]) for lk in existing_links}
     added = 0
-    for other in store.list_entries(project_key=proj, limit=400):
+    for other in store.list_entries(project_key=proj, exclude_statuses=("archived",), limit=500):
         oid = str(other.get("id") or "")
         if not oid or oid == eid or other.get("status") == "archived":
             continue
@@ -196,7 +196,7 @@ def _compact_run_key(entry: dict[str, Any]) -> tuple[str, str] | None:
 def lint(store: KbStore, engine: KbEngine, project_key: str, repo_root: str = "") -> dict[str, Any]:
     """Comprehensive KB lint: detects near-dups, exact dups, dup compaction runs, bad summaries, junk, wiki pollution & drift."""
     proj = norm_project_key(project_key) or GLOBAL_PROJECT
-    entries = store.list_entries(project_key=proj, limit=1000)
+    entries = store.list_entries(project_key=proj, exclude_statuses=("archived",), limit=1200)
     links = store.list_links(proj, include_invalid=False, limit=1000)
     linked_ids: set[str] = set()
     dup_pairs: list[dict[str, Any]] = []
@@ -746,19 +746,28 @@ def health(
 ) -> dict[str, Any]:
     """Compute 0-100 health score, grade, counts, lint issues & actionable inbox."""
     proj = norm_project_key(project_key) or GLOBAL_PROJECT
-    entries = store.list_entries(project_key=proj, limit=1000)
-    counts = {"active": 0, "curatedActive": 0, "candidate": 0, "stale": 0, "archived": 0, "episode": 0}
-    for e in entries:
-        st = e.get("status") or "active"
-        if e.get("category") == "episode":
-            if st != "archived":
-                counts["episode"] += 1
-            else:
-                counts["archived"] += 1
-        else:
-            counts[st] = counts.get(st, 0) + 1
-            if st == "active" and str(e.get("sourceHarness") or "") != "wiki":
-                counts["curatedActive"] += 1
+    from . import gateway_turbo
+    return gateway_turbo.GLOBAL_CACHE.get_or_compute(
+        "kb",
+        ("kb_health", id(store), proj, bool(has_llm)),
+        lambda: _health_uncached(store, engine, proj, repo_root, cfg, scheduler_status, has_llm=has_llm),
+        ttl=15.0,
+        swr=25.0,
+    )
+
+
+def _health_uncached(
+    store: KbStore,
+    engine: KbEngine,
+    proj: str,
+    repo_root: str,
+    cfg: dict[str, Any],
+    scheduler_status: dict[str, Any] | None = None,
+    *,
+    has_llm: bool = False,
+) -> dict[str, Any]:
+    counts = store.count_entries_by_status(proj)
+    entries = store.list_entries(project_key=proj, exclude_statuses=("archived",), limit=1000)
 
     denom = counts["curatedActive"] + counts["episode"]
     snr = 1.0 if denom == 0 else round(counts["curatedActive"] / float(denom), 3)
@@ -1095,6 +1104,133 @@ def draft_card_from_gap(mgr: Any, project_key: str, query: str) -> dict[str, Any
     }
 
 
+def distill_episodes(
+    mgr: Any,
+    project_key: str,
+    *,
+    dry_run: bool = False,
+    actor: str = "kb-evolve",
+    max_cards: int = 3,
+) -> dict[str, Any]:
+    """Cluster recurring active episodes into structured candidate knowledge cards with derived_from links."""
+    store, _engine, cfg = mgr._ensure_engine()
+    proj = norm_project_key(project_key) or GLOBAL_PROJECT
+    episodes = [
+        e for e in store.list_entries(project_key=proj, category="episode", exclude_statuses=("archived",), limit=300)
+        if not e.get("pinned") and "distilled" not in (e.get("tags") or [])
+    ]
+    if len(episodes) < 3:
+        return {"ok": True, "projectKey": proj, "distilled": 0, "createdIds": [], "clusters": 0}
+
+    # Cluster by shared non-generic fileRef or title/summary token Jaccard >= 0.45
+    used_ids: set[str] = set()
+    clusters: list[tuple[str, list[dict[str, Any]]]] = []
+    by_ref: dict[str, list[dict[str, Any]]] = {}
+    for ep in episodes:
+        for rf in (ep.get("fileRefs") or [])[:6]:
+            norm_rf = str(rf).strip().replace("\\", "/")
+            if norm_rf and not norm_rf.startswith(".allharness"):
+                by_ref.setdefault(norm_rf, []).append(ep)
+    for rf, grp in sorted(by_ref.items(), key=lambda kv: len(kv[1]), reverse=True):
+        avail = [e for e in grp if e["id"] not in used_ids]
+        if len(avail) >= 3:
+            clusters.append((f"file:{rf}", avail[:8]))
+            for e in avail[:8]:
+                used_ids.add(e["id"])
+
+    rem = [e for e in episodes if e["id"] not in used_ids]
+    tok_map = {e["id"]: _tokens(f"{e.get('title', '')} {e.get('summary', '')}") for e in rem}
+    for i, ea in enumerate(rem):
+        if ea["id"] in used_ids:
+            continue
+        grp = [ea]
+        for eb in rem[i + 1 :]:
+            if eb["id"] in used_ids:
+                continue
+            if _jaccard(tok_map[ea["id"]], tok_map[eb["id"]]) >= 0.45:
+                grp.append(eb)
+        if len(grp) >= 3:
+            clusters.append((f"topic:{ea.get('title', '')[:40]}", grp[:8]))
+            for e in grp[:8]:
+                used_ids.add(e["id"])
+
+    if not clusters:
+        return {"ok": True, "projectKey": proj, "distilled": 0, "createdIds": [], "clusters": 0}
+
+    provider = None if dry_run else mgr._resolve_llm_provider(cfg)
+    created_ids: list[str] = []
+    cur_head = _current_git_head(mgr._resolve_project_root(proj))
+    for label, grp in clusters[: max(1, int(max_cards or 3))]:
+        if dry_run:
+            created_ids.append(f"dry-distill-{len(created_ids) + 1}")
+            continue
+        all_refs = list(dict.fromkeys(r for e in grp for r in (e.get("fileRefs") or []) if str(r).strip()))[:8]
+        all_actors = list(dict.fromkeys(str(e.get("sourceActor") or "").strip() for e in grp if str(e.get("sourceActor") or "").strip()))[:6]
+        ep_ids = [e["id"] for e in grp]
+        card_payload: dict[str, Any] | None = None
+        if provider:
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Distill a cluster of recurring engineering episodes into ONE concise, reusable KB card in Chinese. "
+                        'Output STRICT JSON ONLY: {"category":"pitfall_fix|architecture_rule|backtest_workflow","title":"<=80 chars","summary":"<=160 chars","body":"<=900 chars Markdown","tags":["..."]}'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps({
+                        "project": proj,
+                        "cluster": label,
+                        "fileRefs": all_refs,
+                        "episodes": [{"id": e["id"], "title": e["title"], "summary": e["summary"], "body": str(e.get("body") or "")[:360]} for e in grp[:6]],
+                    }, ensure_ascii=False),
+                },
+            ]
+            try:
+                res = openai_api.stream_chat_completion(provider, msgs, temperature=0.1, max_tokens=900, stream=False, timeout_sec=40)
+                parsed = _extract_json_object(str(res.get("content") or ""))
+                if parsed and parsed.get("title") and parsed.get("summary"):
+                    card_payload = {
+                        "category": parsed.get("category") if parsed.get("category") in ("pitfall_fix", "architecture_rule", "backtest_workflow") else "pitfall_fix",
+                        "title": parsed["title"],
+                        "summary": parsed["summary"],
+                        "body": parsed.get("body") or parsed["summary"],
+                        "tags": list(dict.fromkeys(list(parsed.get("tags") or []) + ["distilled", "auto-evolve"]))[:10],
+                    }
+            except Exception:
+                card_payload = None
+
+        if card_payload is None:
+            topic = label.split(":", 1)[-1]
+            bullets = "\n".join(f"- `{e['id']}`: {kb_quality.normalize_single_line(e.get('summary') or e.get('title'), 160)}" for e in grp[:6])
+            card_payload = {
+                "category": "pitfall_fix" if label.startswith("file:") else "architecture_rule",
+                "title": f"共性经验沉淀: {topic[:70]}",
+                "summary": f"从 {len(grp)} 条高频协作流水中提炼的共性规范与排障要点（涉及 {', '.join(all_refs[:3]) or proj}）",
+                "body": f"围绕 `{topic}` 的 {len(grp)} 次协作/交接流水共性沉淀（参与者: {', '.join(all_actors) or 'agents'}）：\n\n{bullets}",
+                "tags": ["distilled", "auto-evolve"],
+            }
+
+        clean = sanitize_entry_payload({
+            **card_payload,
+            "scope": "global" if proj == GLOBAL_PROJECT else "project",
+            "projectKey": proj,
+            "fileRefs": all_refs,
+            "evidence": [f"episode:{eid}" for eid in ep_ids[:10]],
+            "status": "candidate",
+            "confidence": 0.76,
+            "gitHead": cur_head,
+        })
+        saved = store.upsert_entry(clean, actor=actor, harness="evolve", reason="episode_distill")
+        created_ids.append(saved["id"])
+        for eid in ep_ids:
+            store.add_link(proj, saved["id"], eid, "derived_from", weight=1.0, origin="auto")
+            store.add_tag(eid, "distilled")
+
+    return {"ok": True, "projectKey": proj, "distilled": len(created_ids), "createdIds": created_ids, "clusters": len(clusters)}
+
+
 def heal_project(
     mgr: Any,
     project_key: str,
@@ -1103,7 +1239,7 @@ def heal_project(
     trigger: str = "heal",
     progress_cb: Any = None,
 ) -> dict[str, Any]:
-    """Self-heal a project KB: snapshot -> lint/reclassify -> heal stale cards -> incremental wiki refresh -> rebuild links."""
+    """Self-heal a project KB: snapshot -> drift audit -> lint/reclassify -> merge dups/stalled -> heal stale -> gap triage -> distill -> wiki -> links."""
     def step(pct: int, msg: str) -> None:
         if progress_cb:
             progress_cb(pct, msg)
@@ -1122,12 +1258,58 @@ def heal_project(
         started_at = _now_iso()
         snap_id = "" if dry_run else store.create_snapshot(proj, run_id)
 
-        step(15, "正在执行全面体检 (Lint) 与重复/垃圾清理…")
+        if not dry_run and repo_root and proj != GLOBAL_PROJECT:
+            step(10, "正在执行代码漂移与时效预检…")
+            try:
+                engine.audit_freshness(proj, repo_root)
+            except Exception:
+                pass
+
+        step(18, "正在执行全面体检 (Lint) 与重复/垃圾清理…")
         lint_res = lint(store, engine, proj, repo_root)
         lint_stats = apply_lint(store, proj, lint_res, actor="kb-heal", dry_run=dry_run)
 
-        step(35, "正在核验与修复疑似过时知识卡…")
-        entries = store.list_entries(project_key=proj, exclude_categories=("episode",), limit=400)
+        step(32, "正在合并明显重复条目与处置滞留候选卡…")
+        merged_dups = 0
+        resolved_stalled = 0
+        for dup in (lint_res.get("duplicates") or [])[:12]:
+            ea = store.get_entry(dup["id"])
+            eb = store.get_entry(dup["otherId"])
+            if not ea or not eb or ea["status"] == "archived" or eb["status"] == "archived":
+                continue
+            if ea["pinned"] or eb["pinned"]:
+                continue
+            ta = kb_quality.normalize_single_line(ea["title"], 120).lower()
+            tb = kb_quality.normalize_single_line(eb["title"], 120).lower()
+            if ta == tb and ea["category"] == eb["category"]:
+                keep, drop = (ea, eb) if (ea["hitCount"], ea["usefulCount"], ea["updatedAt"]) >= (eb["hitCount"], eb["usefulCount"], eb["updatedAt"]) else (eb, ea)
+                if not dry_run:
+                    try:
+                        merge_entries(store, proj, drop["id"], keep["id"], actor="kb-heal")
+                    except Exception:
+                        continue
+                merged_dups += 1
+
+        now_ts = time.time()
+        root_path = Path(repo_root) if repo_root else None
+        for st_item in (lint_res.get("stalled") or [])[:15]:
+            cand = store.get_entry(st_item["id"])
+            if not cand or cand["status"] != "candidate" or cand["pinned"]:
+                continue
+            age_days = (now_ts - _parse_ts(cand.get("updatedAt") or "")) / 86400.0
+            refs = [r for r in (cand.get("fileRefs") or []) if not re.match(r"^[A-Za-z]:[/\\]|^/", r)]
+            refs_ok = bool(refs and root_path and root_path.exists() and all((root_path / r).exists() for r in refs[:4]))
+            if int(cand.get("usefulCount") or 0) >= 1 or (refs_ok and float(cand.get("confidence") or 0.0) >= 0.82):
+                if not dry_run:
+                    store.upsert_entry({**cand, "status": "active", "freshness": "fresh", "verifiedAt": _now_iso()}, actor="kb-heal", harness="heal", reason="heal_promote_stalled")
+                resolved_stalled += 1
+            elif age_days > 21.0 and int(cand.get("hitCount") or 0) == 0 and float(cand.get("confidence") or 0.7) <= 0.65:
+                if not dry_run:
+                    store.upsert_entry({**cand, "status": "archived"}, actor="kb-heal", harness="heal", reason="heal_archive_stalled")
+                resolved_stalled += 1
+
+        step(46, "正在核验与修复疑似过时知识卡…")
+        entries = store.list_entries(project_key=proj, exclude_categories=("episode",), exclude_statuses=("archived",), limit=400)
         stale_targets = [
             e for e in entries
             if e["status"] != "archived"
@@ -1298,7 +1480,11 @@ def heal_project(
                             pass
                     gaps_dismissed += 1
 
-        step(70, "正在检查并增量刷新项目 Wiki 与动态架构图…")
+        step(76, "正在提炼高频流水为结构化知识卡…")
+        distill_res = distill_episodes(mgr, proj, dry_run=dry_run, actor="kb-heal", max_cards=2)
+        distilled_cards = int(distill_res.get("distilled") or 0)
+
+        step(84, "正在检查并增量刷新项目 Wiki 与动态架构图…")
         wiki_refreshed = 0
         wiki_reason = "无需刷新"
         if proj != GLOBAL_PROJECT:
@@ -1339,11 +1525,11 @@ def heal_project(
         step(90, "正在重建知识关系图谱边…")
         links_count = 0 if dry_run else rebuild_links(store, proj)
 
-        cleaned_dups = lint_stats["archivedExactDups"] + lint_stats["archivedDupCompactions"]
+        cleaned_dups = lint_stats["archivedExactDups"] + lint_stats["archivedDupCompactions"] + merged_dups
         gaps_resolved = gaps_auto_resolved + gaps_dismissed + gaps_drafted
         diff_summary = (
             f"{'[预览] ' if dry_run else ''}自愈: 去重 {cleaned_dups} · 归档垃圾 {lint_stats['archivedJunk']} · "
-            f"精简流水 {lint_stats['archivedEpisodes']} · 修复过时 {fixed} · "
+            f"精简流水 {lint_stats['archivedEpisodes']} · 提炼 {distilled_cards} · 修复过时 {fixed} · "
             f"处置缺口 {gaps_resolved} · Wiki刷新 {wiki_refreshed}({wiki_reason})"
         )
         run_record = {
@@ -1357,6 +1543,9 @@ def heal_project(
                 "fixed": fixed,
                 "deprecated": deprecated,
                 "needsHuman": needs_human,
+                "mergedDups": merged_dups,
+                "resolvedStalled": resolved_stalled,
+                "distilledCards": distilled_cards,
                 "wikiRefreshed": wiki_refreshed,
                 "links": links_count,
                 "gapsResolved": gaps_resolved,
@@ -1432,3 +1621,236 @@ def get_job(job_id: str) -> dict[str, Any] | None:
     with _JOBS_LOCK:
         j = _JOBS.get(str(job_id or "").strip())
         return dict(j) if j else None
+
+
+_VALID_LINK_RELS = frozenset({"related", "shares_file", "supersedes", "depends_on", "contradicts", "fixes", "derived_from"})
+_OPERATOR_ONLY_GOVERN_ACTIONS = frozenset({"heal", "curate", "move_scope", "prune_ghost_projects", "rollback"})
+_SUPERVISED_READ_ACTIONS = frozenset({"inbox", "lint", "gap_draft", "snapshots"})
+
+
+def govern_project(
+    mgr: Any,
+    project_key: str,
+    action: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    actor: str = "agent",
+    harness: str = "agent",
+    is_operator: bool = False,
+) -> dict[str, Any]:
+    """Unified, policy-enforced autonomous KB governance entrypoint for Agents & Operators."""
+    store, engine, cfg = mgr._ensure_engine()
+    proj = norm_project_key(project_key) or GLOBAL_PROJECT
+    act = str(action or "inbox").strip().lower()
+    data = dict(payload or {})
+    autonomy_mode = str(cfg.get("autonomyMode") or "semi_auto")
+    repo_root = mgr._resolve_project_root(proj)
+
+    if not is_operator:
+        if act in _OPERATOR_ONLY_GOVERN_ACTIONS:
+            raise PermissionError(f"自治操作 {act} 仅限本机 operator 权限执行")
+        if autonomy_mode == "supervised" and act not in _SUPERVISED_READ_ACTIONS:
+            raise PermissionError(f"当前知识库处于 supervised（人工监督）模式，仅允许只读巡检操作，禁止自动变更 ({act})")
+        if autonomy_mode == "supervised" and act == "lint":
+            data["dryRun"] = True
+            data["apply"] = False
+
+    if act == "inbox":
+        hl = health(store, engine, proj, repo_root, cfg, mgr.scheduler.status(cfg), has_llm=mgr._resolve_llm_provider(cfg) is not None)
+        ep_cnt = int((hl.get("counts") or {}).get("episode") or 0)
+        return {
+            "ok": True,
+            "action": "inbox",
+            "projectKey": proj,
+            "autonomyMode": autonomy_mode,
+            "score": hl["score"],
+            "grade": hl["grade"],
+            "snr": hl["snr"],
+            "counts": hl["counts"],
+            "distillableEpisodes": ep_cnt >= 3,
+            "inbox": hl["inbox"],
+            "issues": hl["issues"],
+        }
+
+    if act == "snapshots":
+        return {"ok": True, "action": "snapshots", "projectKey": proj, "snapshots": store.list_snapshots(proj, limit=20)}
+
+    if act == "rollback":
+        snap_id = str(data.get("snapshotId") or "").strip()
+        if not snap_id:
+            raise ValueError("缺少 snapshotId")
+        return {"action": "rollback", **store.rollback_snapshot(proj, snap_id, actor=actor)}
+
+    if act == "lint":
+        lr = lint(store, engine, proj, repo_root)
+        do_apply = bool(data.get("apply", False)) and not bool(data.get("dryRun", False))
+        applied = None
+        if do_apply:
+            snap_id = store.create_snapshot(proj, f"gov-lint-{uuid.uuid4().hex[:8]}")
+            applied = {"snapshotId": snap_id, **apply_lint(store, proj, lr, actor=actor)}
+            rebuild_links(store, proj)
+        return {"ok": True, "action": "lint", "projectKey": proj, "lint": lr, "applied": applied}
+
+    if act == "trim_episodes":
+        return {"action": "trim_episodes", **trim_episodes_for_snr(store, proj, actor=actor)}
+
+    if act == "distill_episodes":
+        return {"action": "distill_episodes", **distill_episodes(mgr, proj, dry_run=bool(data.get("dryRun", False)), actor=actor)}
+
+    if act == "gap_draft":
+        return {"action": "gap_draft", **draft_card_from_gap(mgr, proj, str(data.get("query") or ""))}
+
+    if act == "gap_resolve":
+        sub = str(data.get("resolveAction") or data.get("subAction") or "dismiss").strip().lower()
+        q_str = str(data.get("query") or "").strip()
+        if not q_str and not bool(data.get("all", False)):
+            raise ValueError("缺少缺口 query 参数")
+        queries = [str(g.get("query") or "") for g in store.query_gaps(proj, days=14, limit=50)] if bool(data.get("all", False)) else [q_str]
+        res_list = []
+        for qi in [x for x in queries if x]:
+            if sub == "reopen":
+                res_list.append({"query": qi, "reopened": store.reopen_gap(proj, qi, actor=actor)})
+            else:
+                st = "filled" if sub == "fill" else "dismissed"
+                res_list.append(store.resolve_gap(proj, qi, status=st, entry_id=str(data.get("entryId") or ""), reason=str(data.get("reason") or ""), actor=actor, harness=harness))
+        return {"ok": True, "action": "gap_resolve", "projectKey": proj, "count": len(res_list), "resolved": res_list}
+
+    if act == "verify":
+        eid = str(data.get("id") or "").strip()
+        entry = store.get_entry(eid)
+        if not entry or entry["projectKey"] != proj:
+            raise ValueError(f"知识卡不存在或不属于 {proj}: {eid}")
+        if entry["pinned"] and not is_operator:
+            raise PermissionError("Pin 锁定条目仅管理员可变更")
+        verdict = str(data.get("verdict") or "fresh").strip().lower()
+        if verdict not in ("fresh", "update", "deprecate"):
+            raise ValueError("verdict 必须是 fresh / update / deprecate")
+        now = _now_iso()
+        cur_head = _current_git_head(repo_root)
+        patch = dict(entry)
+        if verdict == "deprecate":
+            patch.update({"status": "stale", "freshness": "deprecated", "staleReason": str(data.get("reason") or "Agent 核验已失效")[:160]})
+        else:
+            clean = sanitize_entry_payload(data)
+            patch.update({
+                "status": "active",
+                "freshness": "fresh",
+                "staleReason": "",
+                "verifiedAt": now,
+                "gitHead": cur_head or entry.get("gitHead", ""),
+            })
+            if verdict == "update":
+                if clean.get("summary"):
+                    patch["summary"] = clean["summary"]
+                if clean.get("body"):
+                    patch["body"] = clean["body"]
+                if clean.get("fileRefs"):
+                    patch["fileRefs"] = clean["fileRefs"]
+        updated = store.upsert_entry(patch, actor=actor, harness=harness, reason="agent_verify", allow_pinned_override=is_operator)
+        return {"ok": True, "action": "verify", "verdict": verdict, "item": updated}
+
+    if act == "promote":
+        eid = str(data.get("id") or "").strip()
+        entry = store.get_entry(eid)
+        if not entry or entry["projectKey"] != proj:
+            raise ValueError(f"知识卡不存在或不属于 {proj}: {eid}")
+        ok_q, q_reason = kb_quality.validate_card_quality(entry)
+        if not ok_q:
+            raise ValueError(f"知识卡质量校验未通过: {q_reason}")
+        updated = store.upsert_entry(
+            {**entry, "status": "active", "freshness": "fresh", "staleReason": "", "verifiedAt": _now_iso()},
+            actor=actor, harness=harness, reason="agent_promote", allow_pinned_override=is_operator,
+        )
+        return {"ok": True, "action": "promote", "item": updated}
+
+    if act == "archive":
+        eid = str(data.get("id") or "").strip()
+        entry = store.get_entry(eid)
+        if not entry or entry["projectKey"] != proj:
+            raise ValueError(f"知识卡不存在或不属于 {proj}: {eid}")
+        if entry["pinned"] and not is_operator:
+            raise PermissionError("Pin 锁定条目仅管理员可归档")
+        snap_id = store.create_snapshot(proj, f"gov-arch-{uuid.uuid4().hex[:8]}")
+        updated = store.upsert_entry(
+            {**entry, "status": "archived", "staleReason": str(data.get("reason") or entry.get("staleReason") or "")[:160]},
+            actor=actor, harness=harness, reason="agent_archive", allow_pinned_override=is_operator,
+        )
+        return {"ok": True, "action": "archive", "snapshotId": snap_id, "item": updated}
+
+    if act == "merge":
+        src_id = str(data.get("id") or "").strip()
+        into_id = str(data.get("intoId") or "").strip()
+        snap_id = store.create_snapshot(proj, f"gov-merge-{uuid.uuid4().hex[:8]}")
+        res = merge_entries(store, proj, src_id, into_id, actor=actor if is_operator else "agent")
+        return {"action": "merge", "snapshotId": snap_id, **res}
+
+    if act == "link":
+        src_id = str(data.get("id") or data.get("srcId") or "").strip()
+        dst_id = str(data.get("intoId") or data.get("dstId") or "").strip()
+        rel = str(data.get("rel") or "related").strip().lower()
+        if rel not in _VALID_LINK_RELS:
+            raise ValueError(f"不支持的关系类型: {rel}")
+        if not src_id or not dst_id or src_id == dst_id:
+            raise ValueError("link 需要两个不同的有效条目 ID")
+        src_ent = store.get_entry(src_id)
+        dst_ent = store.get_entry(dst_id)
+        if not src_ent or not dst_ent:
+            raise ValueError("关联条目不存在")
+        if src_ent["projectKey"] != proj or dst_ent["projectKey"] != proj:
+            raise PermissionError("禁止跨项目建立关联边")
+        lk = store.add_link(proj, src_id, dst_id, rel, weight=float(data.get("weight") or 1.0), origin="agent" if not is_operator else "manual")
+        store.log_event(proj, "agent_link", entry_id=src_id, actor=actor, harness=harness, detail={"dstId": dst_id, "rel": rel})
+        return {"ok": True, "action": "link", "link": lk}
+
+    if act == "unlink":
+        src_id = str(data.get("id") or data.get("srcId") or "").strip()
+        dst_id = str(data.get("intoId") or data.get("dstId") or "").strip()
+        rel = str(data.get("rel") or "").strip().lower()
+        removed = store.invalidate_link(proj, src_id=src_id, dst_id=dst_id, rel=rel)
+        store.log_event(proj, "agent_unlink", entry_id=src_id, actor=actor, harness=harness, detail={"dstId": dst_id, "rel": rel, "removed": removed})
+        return {"ok": True, "action": "unlink", "removed": removed}
+
+    if act == "move_scope":
+        eid = str(data.get("id") or "").strip()
+        target_proj = norm_project_key(str(data.get("targetProject") or ""))
+        if not eid or not target_proj:
+            raise ValueError("move_scope 需要 id 与 targetProject")
+        entry = store.get_entry(eid)
+        if not entry or entry["projectKey"] != proj:
+            raise ValueError(f"条目不存在或不属于 {proj}: {eid}")
+        if target_proj == proj:
+            return {"ok": True, "action": "move_scope", "item": entry, "unchanged": True}
+        snap_id = store.create_snapshot(proj, f"gov-move-{uuid.uuid4().hex[:8]}")
+        for lk in store.list_links(proj, entry_id=eid, include_invalid=False, limit=200):
+            store.invalidate_link(proj, src_id=lk["srcId"], dst_id=lk["dstId"], rel=lk["rel"])
+        moved = store.upsert_entry(
+            {**entry, "projectKey": target_proj, "scope": "global" if target_proj == GLOBAL_PROJECT else "project"},
+            actor=actor, harness=harness, reason="move_scope", allow_pinned_override=True,
+        )
+        store.refresh_index(proj)
+        rebuild_links(store, target_proj)
+        return {"ok": True, "action": "move_scope", "snapshotId": snap_id, "fromProject": proj, "toProject": target_proj, "item": moved}
+
+    if act == "prune_ghost_projects":
+        keep: set[str] = {GLOBAL_PROJECT}
+        try:
+            from . import project_ai_context
+            for p in project_ai_context.list_active_projects(mgr.board, include_runtime=False, include_paths=False):
+                k = norm_project_key(str(p.get("key") or ""))
+                if k:
+                    keep.add(k)
+        except Exception:
+            pass
+        if getattr(mgr.board, "default_project", ""):
+            dk = norm_project_key(str(mgr.board.default_project))
+            if dk:
+                keep.add(dk)
+        return {"action": "prune_ghost_projects", **store.prune_ghost_projects(keep, dry_run=bool(data.get("dryRun", False)), actor=actor)}
+
+    if act == "heal":
+        return {"action": "heal", **heal_project(mgr, proj, dry_run=bool(data.get("dryRun", False)), trigger="govern-heal")}
+
+    if act == "curate":
+        return {"action": "curate", **mgr.curate_project(proj, trigger="govern-curate", dry_run=bool(data.get("dryRun", False)), actor=actor)}
+
+    raise ValueError(f"不支持的自治治理动作: {act}")

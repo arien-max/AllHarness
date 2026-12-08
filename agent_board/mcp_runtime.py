@@ -454,7 +454,9 @@ def exec_mcp_batch(args: dict[str, Any], ctx) -> dict[str, Any]:
     final_list = [r if r is not None else {"ok": False, "skipped": True} for r in results]
     succeeded = sum(1 for r in final_list if r.get("ok"))
     failed = len(final_list) - succeeded
-    return {
+    first_err = next((str(r.get("error") or "") for r in final_list if not r.get("ok") and r.get("error")), "")
+    failed_tools = [str(r.get("tool") or "") for r in final_list if not r.get("ok") and r.get("tool")][:4]
+    out_batch: dict[str, Any] = {
         "ok": True,
         "allSucceeded": failed == 0,
         "partialFailure": failed > 0 and succeeded > 0,
@@ -465,6 +467,9 @@ def exec_mcp_batch(args: dict[str, Any], ctx) -> dict[str, Any]:
         "elapsedMs": round((time.perf_counter() - t_start) * 1000.0, 2),
         "results": final_list,
     }
+    if failed > 0:
+        out_batch["summaryError"] = f"{failed}/{len(final_list)} failed ({', '.join(failed_tools)}): {first_err[:140]}"
+    return out_batch
 
 
 # ── Persistent Runtime Store: Idempotency + Async Tasks & DAG ────────────────

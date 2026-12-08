@@ -278,17 +278,29 @@ def probe_local_port(port: int, *, timeout: float = 1.0) -> dict[str, Any]:
 def dispatch(method: str, route: str, query: dict, body: bytes, auth: dict, is_local: bool, board: Any):
     if route == "/_board/api/worktrees/ports" and method == "GET":
         if not is_local or not auth or auth.get("role") not in ("operator", "viewer"):
+            err = json.dumps({"ok": False, "error": "local authenticated session required"}).encode("utf-8")
             return (
                 403,
-                {"Content-Type": "application/json; charset=utf-8"},
-                json.dumps({"ok": False, "error": "local authenticated session required"}).encode("utf-8"),
+                {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))},
+                err,
             )
-        from . import worktree_mgr
-        wts = worktree_mgr.list_worktrees(board.repo_root, include_stats=False) if board else []
-        ports = attribute_ports_to_worktrees(wts)
+        from . import gateway_turbo, worktree_mgr
+
+        def _compute_ports() -> list[dict[str, Any]]:
+            wts = worktree_mgr.list_worktrees(board.repo_root, include_stats=False) if board else []
+            return attribute_ports_to_worktrees(wts)
+
+        ports = gateway_turbo.GLOBAL_CACHE.get_or_compute(
+            "worktrees",
+            ("ports", id(board)),
+            _compute_ports,
+            ttl=8.0,
+            swr=20.0,
+        )
+        out = json.dumps({"ok": True, "ports": ports}, ensure_ascii=False).encode("utf-8")
         return (
             200,
-            {"Content-Type": "application/json; charset=utf-8"},
-            json.dumps({"ok": True, "ports": ports}, ensure_ascii=False).encode("utf-8"),
+            {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(out))},
+            out,
         )
     return None

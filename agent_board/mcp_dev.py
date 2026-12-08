@@ -161,7 +161,10 @@ ALLOWED_CHECK_ACTIONS = (
     "job_cancel",
 )
 
-_CHECK_KEYWORD_RE = re.compile(r"^[A-Za-z0-9_.\-#$* ]{1,120}$")
+_CHECK_KEYWORD_RE = re.compile(r"^[A-Za-z0-9_.\-#$*,+ ]{1,160}$")
+_SLOW_AUTO_DETACH_ACTIONS = frozenset({
+    "pytest", "unittest", "mvn_test", "mvn_compile", "npm_build", "npm_test", "playwright_test", "audit_gate", "cargo_test",
+})
 _CHECK_UNITTEST_MOD_RE = re.compile(r"^[A-Za-z0-9_./\\-]{1,200}$")
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9_./@^~:\-]{1,120}$")
 _SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,119}$")
@@ -317,13 +320,19 @@ def _truncate_check_outputs(stdout: str, stderr: str, max_chars: int) -> tuple[s
     err_budget = max(300, max_chars - out_budget)
     out_trunc = len(stdout) > out_budget
     err_trunc = len(stderr) > err_budget
-    # Build/test failures live at the TAIL of the output: keep the end of the
-    # stream so the agent sees the actual error instead of a long compile preamble.
-    out_text = ("... (stdout truncated)\n" + stdout[-out_budget:]) if out_trunc else stdout
-    err_text = ("... (stderr truncated)\n" + stderr[-err_budget:]) if err_trunc else stderr
+    # Keep 25% head (first compile/root-cause error) + 75% tail (final summary/traceback)
+    def _head_tail(txt: str, budget: int, label: str) -> str:
+        if len(txt) <= budget:
+            return txt
+        head_n = max(200, int(budget * 0.25))
+        tail_n = max(200, budget - head_n)
+        return f"{txt[:head_n]}\n... ({label} middle truncated, {len(txt)} chars total) ...\n{txt[-tail_n:]}"
+
+    out_text = _head_tail(stdout, out_budget, "stdout") if out_trunc else stdout
+    err_text = _head_tail(stderr, err_budget, "stderr") if err_trunc else stderr
     if not out_trunc and not err_trunc:
         remain = max(200, max_chars - len(out_text))
-        err_text = "... (stderr truncated)\n" + err_text[-remain:]
+        err_text = _head_tail(err_text, remain, "stderr")
     return out_text, err_text, True
 
 
@@ -1996,6 +2005,86 @@ def exec_project_check(args: dict[str, Any], ctx) -> dict[str, Any]:
             "isolationMode": proj.get("isolationMode", "direct"),
             "action": action,
             "timeoutSec": timeout_sec,
+        }
+
+    # Auto-detach slow checks when remote caller did not explicitly pass background=False
+    raw_detach = args.get("autoDetachAfterSec")
+    if raw_detach is not None:
+        detach_sec = max(0, min(int(raw_detach), 120))
+    elif not getattr(ctx, "is_local", True) and "background" not in args and action in _SLOW_AUTO_DETACH_ACTIONS:
+        detach_sec = 25
+    else:
+        detach_sec = 0
+
+    if detach_sec > 0:
+        done_evt = threading.Event()
+        holder: dict[str, Any] = {}
+        with _CHECK_JOBS_LOCK:
+            running_cnt = sum(1 for j in _CHECK_JOBS.values() if j["status"] == "running")
+            if running_cnt >= _MAX_RUNNING_CHECK_JOBS:
+                return _run_once()
+            job_id = "chk_" + secrets.token_hex(6)
+            job = {
+                "jobId": job_id,
+                "status": "running",
+                "project": proj["key"],
+                "action": action,
+                "target": target_summary[:120],
+                "timeoutSec": timeout_sec,
+                "startedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "finishedAt": "",
+                "durationMs": None,
+                "proc": None,
+                "cancelRequested": False,
+                "result": None,
+            }
+            _CHECK_JOBS[job_id] = job
+            _CHECK_JOBS_ORDER.append(job_id)
+            while len(_CHECK_JOBS_ORDER) > _MAX_CHECK_JOBS:
+                old_id = _CHECK_JOBS_ORDER.pop(0)
+                if old_id != job_id and _CHECK_JOBS.get(old_id, {}).get("status") != "running":
+                    _CHECK_JOBS.pop(old_id, None)
+
+        def _detach_worker() -> None:
+            def _on_spawn(proc: subprocess.Popen[str]) -> None:
+                kill_now = False
+                with _CHECK_JOBS_LOCK:
+                    j = _CHECK_JOBS.get(job_id)
+                    if j is not None:
+                        j["proc"] = proc
+                        kill_now = bool(j.get("cancelRequested"))
+                if kill_now:
+                    _kill_process_tree(proc.pid)
+
+            res = _run_once(_on_spawn)
+            holder["result"] = res
+            with _CHECK_JOBS_LOCK:
+                j = _CHECK_JOBS.get(job_id)
+                if j is not None:
+                    j["proc"] = None
+                    j["result"] = res
+                    j["durationMs"] = res.get("durationMs")
+                    j["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    if j.get("cancelRequested"):
+                        j["status"] = "cancelled"
+                    else:
+                        j["status"] = "succeeded" if res.get("ok") else "failed"
+            done_evt.set()
+
+        threading.Thread(target=_detach_worker, name=f"mcp-chk-{job_id}", daemon=True).start()
+        if done_evt.wait(timeout=float(detach_sec)):
+            return holder["result"]
+        return {
+            "ok": True,
+            "detached": True,
+            "background": True,
+            "jobId": job_id,
+            "status": "running",
+            "project": proj["key"],
+            "action": action,
+            "elapsedMs": detach_sec * 1000,
+            "nextAction": {"tool": "project_check", "arguments": {"action": "job_status", "jobId": job_id}},
+            "hint": f"校验耗时超过 {detach_sec}s 已自动转入后台，请用 project_check(action='job_status', jobId='{job_id}') 查询结果。",
         }
 
     return _run_once()

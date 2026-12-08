@@ -651,6 +651,11 @@ window.KbHubHelpers = {
     var ringColor = gradeCls === 'ok' ? 'var(--kb-ok)' : (gradeCls === 'warn' ? 'var(--kb-warn)' : 'var(--kb-bad)');
     var snrPct = hl.snr != null ? Math.round(Number(hl.snr) * 100) : 100;
     var bdText = (hl.scoreBreakdown || []).map(function(b){ return b.label + ' (-' + b.deduct + ')'; }).join(' · ');
+    var cfg = (kbState.data && kbState.data.config) || {};
+    var sched = (kbState.data && kbState.data.scheduler) || {};
+    var amode = cfg.autonomyMode || sched.autonomyMode || 'semi_auto';
+    var amodeLbl = amode === 'full_auto' ? kbT('全自动自治', 'Full Auto') : (amode === 'supervised' ? kbT('人工监督', 'Supervised') : kbT('半自动自治', 'Semi-Auto'));
+    var reactiveTxt = (cfg.autoEvolveEnabled !== false) ? kbT('实时自进化已开启', 'Reactive On') : kbT('实时自进化已关闭', 'Reactive Off');
     var html = '';
     html += '<div class="kb-kpi-row">' +
       '<button type="button" class="kb-kpi ' + gradeCls + '" data-kb-jump="cards" title="' + kbEsc(bdText || kbT('全部指标健康', 'All healthy')) + '">' +
@@ -665,6 +670,11 @@ window.KbHubHelpers = {
     if(bdText){
       html += '<div class="kb-sub" style="margin:-4px 0 10px 2px">' + kbEsc(kbT('扣分明细：', 'Score Deductions: ') + bdText) + '</div>';
     }
+    html += '<div class="kb-sub" style="margin:0 0 10px 2px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="kb-badge cat">' + kbEsc(kbT('Agent 自治策略：', 'Autonomy: ') + amodeLbl) + '</span>' +
+      '<span class="kb-badge fresh">' + kbEsc(reactiveTxt) + (sched.reactiveCount ? (' · ' + sched.reactiveCount + kbT('次', 'x')) : '') + '</span>' +
+      '<span>MCP: <code>kb_brief</code> / <code>kb_search</code> / <code>kb_contribute</code> / <code>kb_feedback</code> / <code>kb_govern</code></span>' +
+    '</div>';
     var inbox = hl.inbox || [];
     var hasGap = inbox.some(function(it){ return it.type === 'gap'; });
     var inboxHtml = inbox.length ? ('<div class="kb-inbox-list">' + inbox.map(function(it){
@@ -715,7 +725,7 @@ window.KbHubHelpers = {
       '<div class="kb-cmd-row"><span>allharness kb brief</span><button class="btn sm" type="button" data-kb-copy="allharness kb brief">' + kbEsc(kbT('复制', 'Copy')) + '</button></div>' +
       '<div class="kb-cmd-row"><span>allharness kb search "&lt;关键词&gt;"</span><button class="btn sm" type="button" data-kb-copy="allharness kb search \"\"">' + kbEsc(kbT('复制', 'Copy')) + '</button></div>' +
       '<div class="kb-cmd-row"><span>allharness kb add --category architecture_rule --title "..." --summary "..."</span><button class="btn sm" type="button" data-kb-copy="allharness kb add --category architecture_rule --title \"\" --summary \"\"">' + kbEsc(kbT('复制', 'Copy')) + '</button></div>' +
-      '<div class="kb-sub" style="margin-top:6px">MCP: <code>allharness_kb_brief</code> / <code>kb_search</code> / <code>kb_contribute</code> / <code>kb_feedback</code> / <code>kb_health</code></div>' +
+      '<div class="kb-sub" style="margin-top:6px">MCP: <code>kb_brief</code> / <code>kb_search</code> / <code>kb_get</code> / <code>kb_contribute</code> / <code>kb_feedback</code> / <code>kb_govern</code> / <code>kb_wiki_*</code></div>' +
     '</details>';
     return html + '<div class="kb-two-col">' +
       '<div class="kb-panel"><div class="kb-panel-title"><span>' + kbEsc(kbT('待处理收件箱', 'Actionable Inbox')) + '</span><div class="kb-actions">' +
@@ -776,10 +786,20 @@ window.KbHubHelpers = {
         }).join('') + '</select></label>' +
         '<label class="kb-field">' + kbEsc(kbT('单次 Token 上限', 'Max Tokens')) + '<input id="kb-cfg-tokens" type="number" value="' + kbEsc(cfg.maxTokensPerRun || 16000) + '"></label>' +
         '<label class="kb-field">' + kbEsc(kbT('活跃卡上限', 'Max Active')) + '<input id="kb-cfg-maxentries" type="number" value="' + kbEsc(cfg.maxActiveEntries || 120) + '"></label>' +
+        '<label class="kb-field">' + kbEsc(kbT('Agent 自治模式', 'Autonomy Mode')) + '<select id="kb-cfg-autonomy">' +
+          '<option value="supervised"' + (cfg.autonomyMode === 'supervised' ? ' selected' : '') + '>' + kbEsc(kbT('supervised (人工监督)', 'supervised')) + '</option>' +
+          '<option value="semi_auto"' + ((!cfg.autonomyMode || cfg.autonomyMode === 'semi_auto') ? ' selected' : '') + '>' + kbEsc(kbT('semi_auto (半自动自治)', 'semi_auto')) + '</option>' +
+          '<option value="full_auto"' + (cfg.autonomyMode === 'full_auto' ? ' selected' : '') + '>' + kbEsc(kbT('full_auto (全自动自治)', 'full_auto')) + '</option>' +
+        '</select></label>' +
+        '<label class="kb-field"><input id="kb-cfg-autoevolve" type="checkbox"' + (cfg.autoEvolveEnabled !== false ? ' checked' : '') + ' style="width:auto;margin-right:6px">' + kbEsc(kbT('启用事件驱动实时自进化', 'Reactive Auto-Evolve')) + '</label>' +
+        '<label class="kb-field">' + kbEsc(kbT('实时自进化冷却 (秒)', 'Cooldown (sec)')) + '<input id="kb-cfg-cooldown" type="number" value="' + kbEsc(cfg.autoEvolveCooldownSec || 300) + '"></label>' +
+        '<label class="kb-field">' + kbEsc(kbT('共识自动晋升阈值', 'Corroborations')) + '<input id="kb-cfg-corrob" type="number" value="' + kbEsc(cfg.autoPromoteMinCorroborations || 2) + '"></label>' +
       '</div>' +
       '<div class="kb-actions">' +
         '<button class="btn primary" type="button" data-kb-act="save-config">' + kbEsc(kbT('保存配置', 'Save Config')) + '</button>' +
         '<button class="btn" type="button" data-kb-act="rebuild">' + kbEsc(kbT('从 Markdown 重建索引', 'Rebuild Index')) + '</button>' +
+        '<button class="btn" type="button" data-kb-act="distill-episodes">' + kbEsc(kbT('提炼高价值流水为知识卡', 'Distill Episodes')) + '</button>' +
+        '<button class="btn" type="button" data-kb-act="prune-ghosts">' + kbEsc(kbT('清理空/测试幽灵项目', 'Prune Ghost Projects')) + '</button>' +
       '</div>' +
     '</div>';
   }

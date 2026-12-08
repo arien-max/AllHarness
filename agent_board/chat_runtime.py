@@ -66,6 +66,27 @@ _BOOT_TIMEOUT_SEC = env_compat.env_float("ALLHARNESS_ACP_BOOT_TIMEOUT_SEC", "FLO
 _SUPERVISOR_INTERVAL_SEC = env_compat.env_float("ALLHARNESS_CHAT_SUPERVISOR_SEC", "FLOWOPS_CHAT_SUPERVISOR_SEC", default=25.0, minimum=1.0)
 
 
+_CHAT_LIST_HEAVY_META_KEYS = frozenset({
+    "configOptions",
+    "pendingSeed",
+    "stderrTail",
+    "mcpServers",
+    "agentCapabilities",
+})
+
+
+def _compact_chat_list_item(item: dict) -> dict:
+    """Trim detail-only meta blobs from chat/list rows (1.01MB -> ~35KB)."""
+    out = dict(item)
+    stail = out.get("stderrTail")
+    if isinstance(stail, str) and len(stail) > 400:
+        out["stderrTail"] = stail[-400:]
+    meta = out.get("meta")
+    if isinstance(meta, dict) and any(k in meta for k in _CHAT_LIST_HEAVY_META_KEYS):
+        out["meta"] = {k: v for k, v in meta.items() if k not in _CHAT_LIST_HEAVY_META_KEYS}
+    return out
+
+
 class AcpChatManager(AcpChatStreamMixin, ChatRuntimeSupportMixin):
     def __init__(self, board: Any, repo_root: str):
         self.board = board
@@ -340,7 +361,7 @@ class AcpChatManager(AcpChatStreamMixin, ChatRuntimeSupportMixin):
             q=q, harnesses=harnesses, project_key=pk,
         )
         summaries = self.storage.chat_message_summaries([int(row.get("id") or 0) for row in rows])
-        items = [self._enrich_chat_row(row, summaries.get(int(row.get("id") or 0), {})) for row in rows]
+        items = [_compact_chat_list_item(self._enrich_chat_row(row, summaries.get(int(row.get("id") or 0), {}))) for row in rows]
         return {"items": items, "total": total, "limit": lim, "offset": off, "hasMore": (off + len(items)) < total}
 
     def list_task_chats(self, task_id: int, limit: int = 30) -> list[dict]:

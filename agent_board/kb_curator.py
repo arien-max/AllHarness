@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -69,6 +70,15 @@ class KbCuratorScheduler:
         self._last_run_date = ""
         self._running_now = False
         self._last_error = ""
+        self._dirty_projects: dict[str, float] = {}
+        self._last_reactive_by_proj: dict[str, float] = {}
+        self._last_reactive_at = ""
+        self._reactive_count = 0
+
+    def notify_change(self, project_key: str, reason: str = "") -> None:
+        proj = norm_project_key(project_key) or GLOBAL_PROJECT
+        with self._lock:
+            self._dirty_projects[proj] = time.time()
 
     def start(self) -> None:
         with self._lock:
@@ -86,6 +96,8 @@ class KbCuratorScheduler:
             t.join(timeout=2.0)
 
     def status(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            dirty_list = sorted(self._dirty_projects.keys())
         return {
             "enabled": bool(cfg.get("scheduleEnabled", True)),
             "scheduleTime": str(cfg.get("scheduleTime") or "03:30"),
@@ -93,6 +105,11 @@ class KbCuratorScheduler:
             "lastNightlyDate": self._last_run_date,
             "lastError": self._last_error,
             "threadAlive": bool(self._thread and self._thread.is_alive()),
+            "autoEvolveEnabled": bool(cfg.get("autoEvolveEnabled", True)),
+            "autonomyMode": str(cfg.get("autonomyMode") or "semi_auto"),
+            "lastReactiveAt": self._last_reactive_at,
+            "reactiveCount": self._reactive_count,
+            "dirtyProjects": dirty_list,
         }
 
     def _already_ran_nightly_today(self, today: str) -> bool:
@@ -105,6 +122,42 @@ class KbCuratorScheduler:
         except Exception:
             pass
         return False
+
+    def _reactive_evolve_project(self, proj: str) -> None:
+        """Lightweight 0-Token reactive self-evolution pass after cooldown."""
+        from . import kb_evolve
+        store, engine, _cfg = self._mgr._ensure_engine()
+        repo_root = self._mgr._resolve_project_root(proj)
+        if repo_root and proj != GLOBAL_PROJECT:
+            try:
+                engine.audit_freshness(proj, repo_root)
+            except Exception:
+                pass
+        lr = kb_evolve.lint(store, engine, proj, repo_root)
+        needs_fix = any(
+            len(lr.get(k) or []) > 0
+            for k in ("exactDuplicates", "dupCompactionRuns", "badSummaries", "junk", "legacyEpisodes", "coveredGaps")
+        )
+        counts = store.count_entries_by_status(proj)
+        if counts.get("episode", 0) > max(12, counts.get("curatedActive", 0)):
+            needs_fix = True
+        if not needs_fix and counts.get("episode", 0) < 3:
+            return
+        snap_id = store.create_snapshot(proj, f"auto-{uuid.uuid4().hex[:8]}") if needs_fix else ""
+        applied = kb_evolve.apply_lint(store, proj, lr, actor="reactive-evolve") if needs_fix else {}
+        distilled = kb_evolve.distill_episodes(self._mgr, proj, dry_run=False, actor="reactive-evolve", max_cards=2)
+        kb_evolve.rebuild_links(store, proj)
+        if any(int(v or 0) > 0 for v in applied.values()) or int(distilled.get("distilled") or 0) > 0:
+            store.log_event(
+                proj,
+                "auto_evolve",
+                actor="reactive-evolve",
+                harness="scheduler",
+                detail={"snapshotId": snap_id, "applied": applied, "distilled": distilled.get("distilled", 0)},
+            )
+            with self._lock:
+                self._last_reactive_at = _now_iso()
+                self._reactive_count += 1
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -127,6 +180,23 @@ class KbCuratorScheduler:
                             self._last_error = str(exc)[:200]
                         finally:
                             self._running_now = False
+                if cfg.get("autoEvolveEnabled", True) and str(cfg.get("autonomyMode") or "semi_auto") != "supervised" and not self._running_now:
+                    cooldown = max(30, int(cfg.get("autoEvolveCooldownSec") or 300))
+                    now_ts = time.time()
+                    ready_proj = ""
+                    with self._lock:
+                        for pk, dirty_ts in list(self._dirty_projects.items()):
+                            last_r = self._last_reactive_by_proj.get(pk, 0.0)
+                            if (now_ts - dirty_ts) >= cooldown and (now_ts - last_r) >= cooldown:
+                                ready_proj = pk
+                                self._dirty_projects.pop(pk, None)
+                                self._last_reactive_by_proj[pk] = now_ts
+                                break
+                    if ready_proj:
+                        try:
+                            self._reactive_evolve_project(ready_proj)
+                        except Exception as exc:
+                            self._last_error = str(exc)[:200]
             except Exception as exc:
                 self._last_error = str(exc)[:200]
             self._stop_event.wait(30.0)
@@ -138,6 +208,14 @@ class KbManager:
     def __init__(self, board: Any) -> None:
         self.board = board
         self.state_dir = Path(getattr(board, "dir", "."))
+        self._temp_isolated_root = ""
+        try:
+            resolved_state = self.state_dir.resolve()
+            tmp_root = Path(tempfile.gettempdir()).resolve()
+            if resolved_state.is_relative_to(tmp_root):
+                self._temp_isolated_root = str(resolved_state / "kb")
+        except Exception:
+            self._temp_isolated_root = ""
         self._lock = threading.RLock()
         self._store: KbStore | None = None
         self._engine: KbEngine | None = None
@@ -146,7 +224,14 @@ class KbManager:
         self.scheduler = KbCuratorScheduler(self)
 
     def get_config(self) -> dict[str, Any]:
-        return load_kb_config(self.state_dir)
+        cfg = load_kb_config(self.state_dir)
+        if (
+            self._temp_isolated_root
+            and not cfg.get("envOverride")
+            and not (self.state_dir / "kb_config.json").exists()
+        ):
+            cfg["storageRoot"] = self._temp_isolated_root
+        return cfg
 
     def _ensure_engine(self) -> tuple[KbStore, KbEngine, dict[str, Any]]:
         cfg = self.get_config()
@@ -171,7 +256,14 @@ class KbManager:
                 self._wiki_store = None
 
     def update_config(self, patch: dict[str, Any], *, migrate_existing: bool = False) -> dict[str, Any]:
-        cfg = save_kb_config(self.state_dir, patch, migrate_existing=migrate_existing)
+        eff_patch = dict(patch or {})
+        if (
+            self._temp_isolated_root
+            and "storageRoot" not in eff_patch
+            and not (self.state_dir / "kb_config.json").exists()
+        ):
+            eff_patch["storageRoot"] = self._temp_isolated_root
+        cfg = save_kb_config(self.state_dir, eff_patch, migrate_existing=migrate_existing)
         with self._lock:
             if self._store is not None:
                 self._store.close()
@@ -212,6 +304,8 @@ class KbManager:
         category: str = "",
         include_global: bool = True,
         include_candidates: bool = False,
+        include_episodes: bool = False,
+        expand_graph: bool = True,
         limit: int = 6,
     ) -> dict[str, Any]:
         store, engine, _cfg = self._ensure_engine()
@@ -221,6 +315,8 @@ class KbManager:
             category=category,
             include_global=include_global,
             include_candidates=include_candidates,
+            include_episodes=include_episodes,
+            expand_graph=expand_graph,
             limit=limit,
         )
         if str(query or "").strip():
@@ -276,14 +372,24 @@ class KbManager:
             raise ValueError("知识卡标题不能为空")
         new_summary = kb_quality.normalize_single_line(clean.get("summary") or title, 240)
         new_body = str(clean.get("body") or new_summary or title).strip()
+        if not is_operator and cat != "episode":
+            ok_q, q_reason = kb_quality.validate_card_quality({"title": title, "summary": new_summary, "body": new_body, "category": cat, "tags": clean.get("tags") or []})
+            if not ok_q:
+                raise ValueError(f"知识卡质量校验未通过: {q_reason}")
         new_fp = kb_quality.content_fingerprint(title, new_summary, new_body)
         new_sim = kb_quality.simhash64(f"{title} {new_summary} {new_body[:600]}")
+
+        from . import kb_evolve
+        git_head = str(clean.get("gitHead") or "").strip()
+        if not git_head and proj != GLOBAL_PROJECT:
+            git_head = kb_evolve._current_git_head(self._resolve_project_root(proj))
 
         # Deduplicate against all non-archived, non-episode entries in the same project
         existing_list = store.list_entries(
             project_key=proj,
             exclude_categories=("episode",),
-            limit=400,
+            exclude_statuses=("archived",),
+            limit=500,
         )
         new_toks = _title_tokens(title)
         for ex in existing_list:
@@ -361,21 +467,43 @@ class KbManager:
                 else:
                     merged_body = new_body or old_body
                 conf_delta = 0.05 if (has_new_ev or is_diff_actor) else 0.0
+                next_conf = min(0.99, float(ex.get("confidence", 0.7)) + conf_delta)
+                next_status = ex["status"]
+                next_reason = "propose_merge"
+                autonomy_mode = str(_cfg.get("autonomyMode") or "semi_auto")
+                min_corrob = max(1, int(_cfg.get("autoPromoteMinCorroborations") or 2))
+                if ex["status"] == "candidate" and is_diff_actor and autonomy_mode in ("semi_auto", "full_auto"):
+                    corrob_actors = {str(ex.get("sourceActor") or "")} - {""}
+                    for ev_item in merged_ev:
+                        if str(ev_item).startswith("corrob:"):
+                            corrob_actors.add(str(ev_item)[7:])
+                    if actor:
+                        corrob_actors.add(actor)
+                        if f"corrob:{actor}" not in merged_ev and len(merged_ev) < 20:
+                            merged_ev.append(f"corrob:{actor}")
+                    if len(corrob_actors) >= min_corrob:
+                        next_status = "active"
+                        next_reason = "auto_corroborate_promote"
                 updated = store.upsert_entry(
                     {
                         **ex,
+                        "status": next_status,
+                        "freshness": "fresh" if next_status == "active" else ex.get("freshness", "fresh"),
+                        "verifiedAt": _now_iso() if next_status == "active" else ex.get("verifiedAt", ""),
+                        "gitHead": git_head or ex.get("gitHead", ""),
                         "summary": new_summary or ex["summary"],
                         "body": merged_body,
                         "tags": merged_tags,
                         "fileRefs": merged_refs,
                         "evidence": merged_ev,
-                        "confidence": min(0.99, float(ex.get("confidence", 0.7)) + conf_delta),
+                        "confidence": next_conf,
                     },
                     actor=actor,
                     harness=harness,
-                    reason="propose_merge",
+                    reason=next_reason,
                     allow_pinned_override=is_operator,
                 )
+                self.scheduler.notify_change(proj, next_reason)
                 return {"ok": True, "action": "merged", "item": updated}
 
         created = store.upsert_entry(
@@ -394,6 +522,7 @@ class KbManager:
                 "confidence": 0.85 if is_operator else 0.72,
                 "sourceHarness": harness,
                 "sourceActor": actor,
+                "gitHead": git_head,
             },
             actor=actor,
             harness=harness,
@@ -401,12 +530,12 @@ class KbManager:
             allow_pinned_override=is_operator,
         )
         try:
-            from . import kb_evolve
             matched = kb_evolve.link_on_write(store, engine, created)
             if matched:
                 created = store.get_entry(created["id"]) or created
         except Exception:
             pass
+        self.scheduler.notify_change(proj, "propose")
         from_gap = str(payload.get("fromGap") or "").strip()
         if from_gap:
             try:
@@ -454,13 +583,28 @@ class KbManager:
             patch["confidence"] = min(0.99, float(entry.get("confidence", 0.7)) + 0.08)
             if entry["status"] == "candidate" and patch["usefulCount"] >= 2:
                 patch["status"] = "active"
+                patch["freshness"] = "fresh"
+                patch["staleReason"] = ""
+                patch["verifiedAt"] = _now_iso()
             elif entry["status"] == "stale" and patch["usefulCount"] > int(entry.get("staleCount", 0)):
                 patch["status"] = "active"
+                patch["freshness"] = "fresh"
+                patch["staleReason"] = ""
+                patch["verifiedAt"] = _now_iso()
+            elif entry.get("freshness") == "aging":
+                patch["freshness"] = "fresh"
+                patch["staleReason"] = ""
+                patch["verifiedAt"] = _now_iso()
         else:
             patch["staleCount"] = int(entry.get("staleCount", 0)) + 1
             patch["confidence"] = max(0.15, float(entry.get("confidence", 0.7)) - 0.18)
-            if not entry["pinned"] and patch["staleCount"] >= 2:
+            if not entry["pinned"] and (v == "contradicted" or patch["staleCount"] >= 2):
                 patch["status"] = "stale"
+                patch["freshness"] = "stale"
+                patch["staleReason"] = clean_note or ("被标记存在冲突" if v == "contradicted" else "多次反馈过时")
+            elif not entry["pinned"]:
+                patch["freshness"] = "aging"
+                patch["staleReason"] = clean_note or "收到过时反馈待核验"
 
         updated = store.upsert_entry(
             patch,
@@ -469,6 +613,7 @@ class KbManager:
             reason=f"feedback:{v}",
             allow_pinned_override=True,
         )
+        self.scheduler.notify_change(proj, f"feedback:{v}")
         return {"ok": True, "vote": v, "item": updated}
 
     def save_entry_admin(self, payload: dict[str, Any], *, actor: str = "operator", harness: str = "cockpit") -> dict[str, Any]:
@@ -539,6 +684,8 @@ class KbManager:
 
         tasks_summary: list[dict[str, Any]] = []
         verifications: list[dict[str, Any]] = []
+        mcp_fixes: list[dict[str, Any]] = []
+        autonomy_notes: list[dict[str, Any]] = []
         storage = getattr(self.board, "storage", None)
         if storage is not None and hasattr(storage, "conn"):
             try:
@@ -567,6 +714,36 @@ class KbManager:
                             "passed": bool(v["passed"]),
                             "summary": str(v["summary"] or "")[:140],
                         })
+                    try:
+                        erows = storage.conn.execute(
+                            "SELECT id, server_name, error_summary, fix_summary FROM mcp_errors "
+                            "WHERE project = ? AND fix_summary != '' ORDER BY id DESC LIMIT 10",
+                            (proj,),
+                        ).fetchall()
+                        for er in erows:
+                            mcp_fixes.append({
+                                "id": er["id"],
+                                "server": str(er["server_name"] or "")[:60],
+                                "error": str(er["error_summary"] or "")[:120],
+                                "fix": str(er["fix_summary"] or "")[:180],
+                            })
+                    except Exception:
+                        pass
+                    try:
+                        brows = storage.conn.execute(
+                            "SELECT b.entry_type, b.topic, b.body FROM autonomy_blackboard b "
+                            "JOIN autonomy_missions m ON m.id = b.mission_id "
+                            "WHERE m.project = ? AND b.entry_type IN ('decision', 'finding') ORDER BY b.id DESC LIMIT 10",
+                            (proj,),
+                        ).fetchall()
+                        for br in brows:
+                            autonomy_notes.append({
+                                "type": str(br["entry_type"] or ""),
+                                "topic": str(br["topic"] or "")[:80],
+                                "body": str(br["body"] or "")[:200],
+                            })
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
@@ -575,6 +752,8 @@ class KbManager:
             "gitCommits": git_commits,
             "recentTasks": tasks_summary,
             "verifications": verifications,
+            "mcpFixes": mcp_fixes,
+            "autonomyNotes": autonomy_notes,
         }
 
     def _structural_curate(
@@ -588,7 +767,7 @@ class KbManager:
         actor: str,
     ) -> dict[str, int]:
         stats = {"promoted": 0, "added": 0, "updated": 0, "archived": 0, "invalidated": 0}
-        entries = store.list_entries(project_key=project_key, limit=400)
+        entries = store.list_entries(project_key=project_key, exclude_statuses=("archived",), limit=500)
 
         # 1. Auto-promote high-confidence candidates
         for e in entries:
@@ -630,6 +809,37 @@ class KbManager:
                         reason="extract_backtest",
                     )
                 stats["updated" if ex else "added"] += 1
+
+        # 2b. Extract resolved MCP error fixes into pitfall_fix candidates
+        for mf in (signals.get("mcpFixes") or [])[:3]:
+            fix_txt = str(mf.get("fix") or "").strip()
+            err_txt = str(mf.get("error") or "").strip()
+            srv_txt = str(mf.get("server") or "mcp").strip()
+            if not fix_txt or not err_txt:
+                continue
+            mf_id = f"kb-mcpfix-{mf.get('id')}"
+            if not store.get_entry(mf_id):
+                if not dry_run:
+                    store.upsert_entry(
+                        {
+                            "id": mf_id,
+                            "scope": "project" if project_key != GLOBAL_PROJECT else "global",
+                            "projectKey": project_key,
+                            "category": "pitfall_fix",
+                            "title": kb_quality.normalize_single_line(f"MCP [{srv_txt}] 排障: {err_txt}", 110),
+                            "summary": kb_quality.normalize_single_line(fix_txt, 220),
+                            "body": f"**触发 MCP**: `{srv_txt}`\n**报错**: {err_txt}\n**修复**: {fix_txt}",
+                            "tags": ["mcp-fix", srv_txt[:24]],
+                            "status": "candidate",
+                            "confidence": 0.75,
+                            "sourceHarness": "gateway",
+                            "sourceActor": actor,
+                        },
+                        actor=actor,
+                        harness="curator",
+                        reason="extract_mcp_fix",
+                    )
+                stats["added"] += 1
 
         # 3. Enforce maxActiveEntries budget (exempt pinned, episode, and wiki mirror entries)
         max_active = int(cfg.get("maxActiveEntries") or 120)
@@ -674,7 +884,7 @@ class KbManager:
         actor: str,
         trigger: str = "manual",
     ) -> tuple[dict[str, int], str, dict[str, Any]]:
-        entries = store.list_entries(project_key=project_key, limit=250)
+        entries = store.list_entries(project_key=project_key, exclude_statuses=("archived",), limit=250)
         compact_entries = [
             {
                 "id": e["id"],
@@ -830,15 +1040,18 @@ class KbManager:
         error_msg = ""
 
         if provider is not None:
+            st_base = self._structural_curate(store, proj, signals, cfg, dry_run=dry_run, actor=actor)
             try:
                 stats, diff_summary, token_usage = self._llm_curate(
                     store, proj, signals, provider, cfg, dry_run=dry_run, actor=actor, trigger=trigger
                 )
                 mode = "llm"
                 model_name = str(provider.get("model") or provider.get("name") or "")
+                for k, v in st_base.items():
+                    stats[k] = int(stats.get(k, 0)) + int(v or 0)
             except Exception as exc:
                 error_msg = f"LLM 降级为结构化治理: {str(exc)[:120]}"
-                stats = self._structural_curate(store, proj, signals, cfg, dry_run=dry_run, actor=actor)
+                stats = st_base
         else:
             stats = self._structural_curate(store, proj, signals, cfg, dry_run=dry_run, actor=actor)
 
@@ -1400,8 +1613,8 @@ def build_task_kb_pack(
 
         ref_hits: list[dict[str, Any]] = []
         if scope_set:
-            for e in store.list_entries(project_key=proj, exclude_categories=("episode",), limit=400):
-                if e.get("status") == "archived" or str(e.get("id") or "").startswith("kb-wiki-"):
+            for e in store.list_entries(project_key=proj, exclude_categories=("episode",), exclude_statuses=("archived",), limit=500):
+                if str(e.get("id") or "").startswith("kb-wiki-"):
                     continue
                 erefs = {str(r).strip().replace("\\", "/") for r in (e.get("fileRefs") or []) if str(r).strip()}
                 if erefs & scope_set:
@@ -1537,6 +1750,68 @@ def hook_task_handoff(board: Any, task_obj: dict[str, Any], *, task_id: Any, act
     except Exception:
         pass
     return handoff_note, kb_pack
+
+
+def ingest_autonomy_mission(
+    board: Any,
+    mission: dict[str, Any],
+    nodes: list[dict[str, Any]],
+    blackboard: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Distill completed Autonomy Mission findings & decisions into a candidate KB card."""
+    if board is None or not isinstance(mission, dict):
+        return None
+    try:
+        mgr = manager(board)
+        proj = norm_project_key(str(mission.get("project") or "")) or GLOBAL_PROJECT
+        title_raw = str(mission.get("title") or mission.get("id") or "").strip()
+        if not title_raw:
+            return None
+        bb_items = [
+            b for b in (blackboard or [])
+            if isinstance(b, dict) and str(b.get("entryType") or "") in ("decision", "finding")
+        ]
+        node_lines = [
+            f"- `{n.get('key')}` ({n.get('role')}): {kb_quality.normalize_single_line(n.get('outputSummary') or '', 160)}"
+            for n in (nodes or [])
+            if n.get("status") == "completed" and str(n.get("outputSummary") or "").strip()
+        ]
+        if not bb_items and not node_lines:
+            return None
+        summary_src = (
+            str(bb_items[0].get("body") or bb_items[0].get("topic") or "")
+            if bb_items
+            else str(node_lines[0])
+        )
+        title = kb_quality.normalize_single_line(redact_text(f"自治任务沉淀: {title_raw[:72]}"), 120)
+        summary = kb_quality.normalize_single_line(redact_text(summary_src), 220)
+        body_parts = [f"来自自治 DAG 任务 `{mission.get('id')}`（目标：{str(mission.get('goal') or '')[:200]}）：", ""]
+        if bb_items:
+            body_parts.append("**黑板决策与发现**：")
+            for b in bb_items[:6]:
+                body_parts.append(f"- [{b.get('entryType')}] {b.get('topic') or b.get('nodeKey')}: {redact_text(str(b.get('body') or ''))[:200]}")
+            body_parts.append("")
+        if node_lines:
+            body_parts.append("**节点产出摘要**：")
+            body_parts.extend(node_lines[:6])
+        return mgr.propose(
+            proj,
+            {
+                "scope": "global" if proj == GLOBAL_PROJECT else "project",
+                "category": "architecture_rule",
+                "title": title,
+                "summary": summary,
+                "body": "\n".join(body_parts),
+                "tags": ["autonomy-mission", "auto-recorded"],
+                "evidence": [f"mission:{mission.get('id')}"],
+            },
+            actor="autonomy-engine",
+            harness="autonomy",
+            is_operator=False,
+            allow_global_candidate=True,
+        )
+    except Exception:
+        return None
 
 
 def manager(board: Any) -> KbManager:

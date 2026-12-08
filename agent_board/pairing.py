@@ -510,10 +510,11 @@ def consume_ticket_jti(storage: Any, jti: str, purpose: str, expires_at: float) 
 def dispatch_ticket_route(method: str, route: str, query: dict, body: bytes, auth: dict, is_local: bool, board: Any):
     if route == "/_board/api/pairing/stream-ticket" and method == "POST":
         if not auth or auth.get("role") not in ("operator", "viewer"):
+            err = json.dumps({"ok": False, "error": "authenticated session required"}).encode("utf-8")
             return (
                 403,
-                {"Content-Type": "application/json; charset=utf-8"},
-                json.dumps({"ok": False, "error": "authenticated session required"}).encode("utf-8"),
+                {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))},
+                err,
             )
         from . import api, security
         data = json.loads(body or b"{}") if body else {}
@@ -522,9 +523,10 @@ def dispatch_ticket_route(method: str, route: str, query: dict, body: bytes, aut
         role = "operator" if (is_local and auth.get("role") == "operator") else "viewer"
         secret = api._session_key(board)
         issued = security.issue_stream_ticket(secret, use=use, role=role, ttl_sec=ttl, subject=str(auth.get("actor") or ""))
+        out = json.dumps({"ok": True, **issued}, ensure_ascii=False).encode("utf-8")
         return (
             200,
-            {"Content-Type": "application/json; charset=utf-8"},
-            json.dumps({"ok": True, **issued}, ensure_ascii=False).encode("utf-8"),
+            {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(out))},
+            out,
         )
     return None

@@ -1287,7 +1287,7 @@ def exec_fs_stream_read(args: dict[str, Any], ctx) -> dict[str, Any]:
     byte_offset = max(0, int(args.get("byteOffset") or 0))
     chunk_bytes = max(1024, min(int(args.get("chunkBytes") or DEFAULT_STREAM_CHUNK), MAX_STREAM_CHUNK))
     encoding = str(args.get("encoding") or "base64").strip().lower()
-    if encoding not in ("base64", "gzip_base64", "utf-8"):
+    if encoding not in ("base64", "gzip_base64", "zstd_base64", "utf-8"):
         return {"ok": False, "error": f"不支持的流式编码: {encoding}"}
     include_file_hash = bool(args.get("includeFileHash", False))
 
@@ -1310,6 +1310,13 @@ def exec_fs_stream_read(args: dict[str, Any], ctx) -> dict[str, Any]:
 
     if encoding == "gzip_base64":
         encoded = base64.b64encode(gzip.compress(chunk, compresslevel=1)).decode("ascii")
+    elif encoding == "zstd_base64":
+        try:
+            import zstandard as _zstd  # type: ignore
+            encoded = base64.b64encode(_zstd.ZstdCompressor(level=3).compress(chunk)).decode("ascii")
+        except Exception:
+            encoded = base64.b64encode(gzip.compress(chunk, compresslevel=1)).decode("ascii")
+            encoding = "gzip_base64"
     elif encoding == "utf-8":
         encoded = chunk.decode("utf-8", errors="replace")
     else:
@@ -1342,6 +1349,9 @@ def _decode_stream_chunk(data: str, encoding: str) -> bytes:
         return base64.b64decode(data.encode("ascii"))
     if enc == "gzip_base64":
         return gzip.decompress(base64.b64decode(data.encode("ascii")))
+    if enc == "zstd_base64":
+        import zstandard as _zstd  # type: ignore
+        return _zstd.ZstdDecompressor().decompress(base64.b64decode(data.encode("ascii")), max_output_size=MAX_STREAM_CHUNK * 2)
     if enc == "utf-8":
         return data.encode("utf-8")
     raise ValueError(f"不支持的流式编码: {encoding}")
@@ -1378,10 +1388,63 @@ def exec_fs_stream_write(args: dict[str, Any], ctx) -> dict[str, Any]:
         return {"ok": False, "error": "流式写入需要活跃的 Gateway Board 状态目录"}
 
     action = str(args.get("action") or "").strip().lower()
-    if action not in ("begin", "chunk", "commit", "status", "abort"):
+    if action not in ("begin", "chunk", "commit", "status", "abort", "put"):
         return {"ok": False, "error": f"不支持的流式动作: {action}"}
 
     task_id = int(args.get("taskId") or 0)
+
+    if action == "put":
+        rel_arg, eff_proj, conflict_err = mcp_tool_ergonomics.resolve_project_path_arg(
+            str(args.get("path") or ""), str(args.get("project") or ""), ctx
+        )
+        if conflict_err:
+            return {"ok": False, "error": conflict_err}
+        proj, err = fs._resolve_project(ctx, eff_proj, write=True, tool="fs_stream_write", rel_path=rel_arg, task_id=task_id)
+        if err or proj is None:
+            return {"ok": False, "error": err}
+        rel_norm = mcp_tool_ergonomics.normalize_rel_path_for_root(proj["root"], rel_arg)
+        target, rel_posix, path_err = fs._resolve_safe_path(proj["root"], rel_norm, allow_root=False)
+        if path_err or target is None:
+            return {"ok": False, "error": path_err}
+        raw_data = args.get("data")
+        if not isinstance(raw_data, str):
+            return {"ok": False, "error": "put 需要字符串 data"}
+        encoding = str(args.get("encoding") or "base64").strip().lower()
+        try:
+            payload = _decode_stream_chunk(raw_data, encoding)
+        except Exception as exc:
+            return {"ok": False, "error": f"解码数据失败: {exc}"}
+        if len(payload) > 2 * 1024 * 1024:
+            return {"ok": False, "error": "单次 put 上限为 2 MiB（大文件请用 begin/chunk/commit 或 fs_transfer）"}
+        final_sha = _sha256_bytes(payload)
+        exp_final = str(args.get("expectedFinalSha256") or "").strip().lower()
+        if exp_final and exp_final != final_sha:
+            return {"ok": False, "error": f"expectedFinalSha256 不匹配: 期望 {exp_final}, 实际 {final_sha}"}
+        exp_cas = str(args.get("expectedSha256") or "").strip().lower()
+        with mcp_fs_cache.serialize_file_mutation(target):
+            if exp_cas:
+                if exp_cas == "absent" and target.exists():
+                    return {"ok": False, "error": "目标文件已存在（期望 absent）"}
+                if exp_cas != "absent":
+                    if not target.exists():
+                        return {"ok": False, "error": "目标文件不存在"}
+                    cur_sha = _sha256_file(target)
+                    if cur_sha != exp_cas:
+                        return {"ok": False, "error": f"目标文件 CAS 冲突: 当前 {cur_sha}", "currentSha256": cur_sha}
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fs._atomic_write_bytes(target, payload)
+            mcp_fs_cache.FILE_CACHE.invalidate(target)
+        mcp_fast_search.DIR_TREE_CACHE.invalidate(proj["root"])
+        fs._step(ctx, "fs_stream", "单次流式写入 (put)", target=rel_posix, detail=f"bytes={len(payload)} sha={final_sha[:12]}")
+        fs._audit(ctx, "fs_stream_write", proj["key"], rel_posix, "write", True, f"put bytes={len(payload)}")
+        return {
+            "ok": True,
+            "project": proj["key"],
+            "path": rel_posix,
+            "bytes": len(payload),
+            "sha256": final_sha,
+            "isolationMode": proj.get("isolationMode", "direct"),
+        }
 
     if action == "begin":
         rel_arg, eff_proj, conflict_err = mcp_tool_ergonomics.resolve_project_path_arg(
@@ -1626,7 +1689,13 @@ def _exec_edit_common(args: dict[str, Any], ctx, *, tool_name: str, edits: list[
     if not target.exists() or not target.is_file():
         msg = f"文件不存在: {rel_posix}"
         fs._audit(ctx, tool_name, proj["key"], rel_posix, "write", False, msg)
-        return {"ok": False, "error": msg}
+        out_nf: dict[str, Any] = {"ok": False, "error": msg}
+        if proj.get("isolationMode") == "worktree" and proj.get("mainRoot"):
+            main_cand = Path(str(proj["mainRoot"])) / rel_posix
+            if main_cand.is_file():
+                out_nf["existsInMain"] = True
+                out_nf["hint"] = "该文件存在于主仓但当前任务 worktree 中尚未包含，可传 workspace='main' 或先同步工作树。"
+        return out_nf
 
     expected_sha = str(args.get("expectedSha256") or "").strip().lower()
     match_mode = str(args.get("matchMode") or "exact")
@@ -1835,6 +1904,8 @@ def exec_fs_write_v2(args: dict[str, Any], ctx) -> dict[str, Any]:
             mcp_fs_cache.VERSION_RING.record(target, new_sha, lf_after)
             if not existed:
                 mcp_fast_search.DIR_TREE_CACHE.invalidate(proj["root"])
+            elif hasattr(mcp_fast_search.DIR_TREE_CACHE, "notify_write"):
+                mcp_fast_search.DIR_TREE_CACHE.notify_write(proj["root"])
 
     out: dict[str, Any] = {
         "ok": True,

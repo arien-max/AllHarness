@@ -248,6 +248,8 @@ def _fit_image_bytes(
     max_bytes: int = _SCREENSHOT_LIMIT,
     max_width: int = 0,
     quality: int = 75,
+    fmt: str = "jpeg",
+    preset: str = "hd",
 ) -> tuple[bytes, str, dict[str, Any]]:
     """Resize/recompress oversized images cleanly via mcp_media.smart_compress_image."""
     from . import mcp_media
@@ -255,13 +257,14 @@ def _fit_image_bytes(
     return mcp_media.smart_compress_image(
         raw,
         mime,
-        preset="hd",
-        fmt="jpeg",
+        preset=preset,
+        fmt=fmt,
         max_bytes=max_bytes,
         max_width=max_width,
         quality=quality,
         sharpen=True,
         allow_passthrough=True,
+        prefer_webp=(fmt in ("auto", "webp")),
     )
 
 
@@ -355,8 +358,8 @@ def exec_page_observe(args: dict, ctx) -> dict:
         return {"ok": False, "error": "deviceScaleFactor 仅支持 1 或 2"}
 
     img_fmt = str(args.get("imageFormat") or "jpeg").strip().lower()
-    if img_fmt not in ("jpeg", "png"):
-        return {"ok": False, "error": "imageFormat 仅支持 jpeg 或 png"}
+    if img_fmt not in ("jpeg", "png", "webp", "auto"):
+        return {"ok": False, "error": "imageFormat 仅支持 jpeg、png、webp 或 auto"}
 
     quality = args.get("quality", 60)
     if type(quality) is not int or not 30 <= quality <= 90:
@@ -385,149 +388,173 @@ def exec_page_observe(args: dict, ctx) -> dict:
     url = f"http://127.0.0.1:{port}{path}"
     started = time.perf_counter()
     try:
+        from . import mcp_browser_pool
+        ctx_kwargs: dict[str, Any] = {
+            "viewport": {"width": width, "height": height},
+            "device_scale_factor": dpr,
+        }
+        if color_scheme:
+            ctx_kwargs["color_scheme"] = color_scheme
+
+        def _run_with_context(context) -> dict[str, Any]:
+            context.add_init_script(
+                "window.WebSocket = class { constructor() { throw Error('WebSocket blocked by observer') } }; "
+                "navigator.sendBeacon = () => false"
+            )
+
+            def route_request(route):
+                nonlocal blocked_truncated
+                request = route.request
+                target = urlsplit(request.url)
+                if target.scheme in ("data", "blob", "about"):
+                    route.continue_()
+                    return
+                same_origin = target.scheme == "http" and target.hostname in ("127.0.0.1", "localhost") and target.port == port
+                if not same_origin or request.method not in ("GET", "HEAD"):
+                    reason = "cross_origin" if not same_origin else "mutation_blocked"
+                    pub = _public_url(request.url)
+                    if len(blocked) < 20:
+                        blocked.append(f"{request.method} {pub} [{reason}]")
+                        blocked_details.append({"url": pub, "method": request.method, "reason": reason, "resourceType": request.resource_type})
+                    else:
+                        blocked_truncated = True
+                    route.abort()
+                else:
+                    route.continue_()
+
+            context.route("**/*", route_request)
+            page = context.new_page()
+
+            def on_console(msg):
+                txt = msg.text or ""
+                if "WebSocket blocked by observer" in txt:
+                    return
+                if msg.type == "error" and len(console) < 20:
+                    console.append(mcp_dev.redact_secrets_text(txt[:_TEXT_LIMIT]))
+                elif include_warnings and msg.type == "warning" and len(warnings) < 20:
+                    warnings.append(mcp_dev.redact_secrets_text(txt[:_TEXT_LIMIT]))
+
+            page.on("console", on_console)
+            page.on(
+                "pageerror",
+                lambda exc: console.append(mcp_dev.redact_secrets_text(str(exc)[:_TEXT_LIMIT]))
+                if "WebSocket blocked by observer" not in str(exc) and len(console) < 20
+                else None,
+            )
+            page.on(
+                "response",
+                lambda res: failed.append({"url": _public_url(res.url), "status": res.status})
+                if res.status >= 400 and len(failed) < 20
+                else None,
+            )
+            response = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+
+            wait_sel_timed_out = False
+            if wait_for_sel:
+                try:
+                    page.wait_for_selector(wait_for_sel, timeout=min(timeout_ms, 10000))
+                except Exception:
+                    wait_sel_timed_out = True
+
+            if scroll_y > 0:
+                page.evaluate("y => window.scrollTo(0, y)", scroll_y)
+            if wait_ms > 0:
+                page.wait_for_timeout(wait_ms)
+
+            health = page.evaluate(_PAGE_HEALTH_JS)
+            elements = page.evaluate(_INSPECT_JS, selectors) if selectors else []
+
+            cap_type = "png" if img_fmt in ("png", "webp", "auto") else "jpeg"
+            shot_kw: dict[str, Any] = {"type": cap_type, "animations": "disabled", "timeout": 10000}
+            if cap_type == "jpeg":
+                shot_kw["quality"] = quality
+            if elem_sel:
+                loc = page.locator(elem_sel).first
+                if loc.count() == 0:
+                    return {"ok": False, "error": f"elementSelector 未匹配到元素: {elem_sel}"}
+                shot = loc.screenshot(**shot_kw)
+            else:
+                shot = page.screenshot(full_page=full_page, **shot_kw)
+                if cap_type == "jpeg" and len(shot) > _SCREENSHOT_LIMIT and quality > 42:
+                    shot = page.screenshot(type="jpeg", quality=42, full_page=full_page, animations="disabled", timeout=10000)
+
+            out_mime = "image/png" if cap_type == "png" else "image/jpeg"
+            fit_meta: dict[str, Any] = {"originalBytes": len(shot), "compressed": False}
+            if img_fmt in ("webp", "auto") or (len(shot) > _SCREENSHOT_LIMIT and cap_type == "jpeg"):
+                shot, out_mime, fit_meta = _fit_image_bytes(
+                    shot,
+                    out_mime,
+                    max_bytes=220 * 1024 if img_fmt in ("webp", "auto") else _SCREENSHOT_LIMIT,
+                    quality=quality if img_fmt in ("webp", "auto") else 42,
+                    fmt=img_fmt,
+                    preset="agent" if img_fmt in ("webp", "auto") else "hd",
+                )
+                if not shot:
+                    return {"ok": False, "error": fit_meta.get("error") or "截图超过 1MB；请缩小视口"}
+
+            for element in elements:
+                if "text" in element:
+                    element["text"] = mcp_dev.redact_secrets_text(element["text"])
+
+            final_url = page.url or url
+            final_parsed = urlsplit(final_url)
+            final_public = f"{final_parsed.path or '/'}{'#' + final_parsed.fragment if final_parsed.fragment else ''}"
+            redirected_login = "/login" in final_url.lower() and "/login" not in path.lower()
+            dur = round((time.perf_counter() - started) * 1000)
+
+            result: dict[str, Any] = {
+                "ok": True,
+                "project": proj["key"],
+                "url": url,
+                "finalUrl": final_public,
+                "redirectedToLogin": redirected_login,
+                "status": response.status if response else None,
+                "durationMs": dur,
+                "title": mcp_dev.redact_secrets_text(health["title"]),
+                "horizontalOverflow": health["documentWidth"] > health["viewportWidth"],
+                "documentWidth": health["documentWidth"],
+                "documentHeight": health.get("documentHeight", 0),
+                "viewportHeight": health.get("viewportHeight", height),
+                "elements": elements,
+                "brokenImages": health["brokenImages"],
+                "consoleErrors": console,
+                "httpErrors": failed,
+                "blockedRequests": blocked,
+                "blockedDetails": blocked_details,
+                "blockedTruncated": blocked_truncated,
+                "screenshotBytes": len(shot),
+                "compressed": bool(fit_meta.get("compressed")),
+                "_imageMime": out_mime,
+                "_image": base64.b64encode(shot).decode("ascii"),
+            }
+            if include_warnings:
+                result["consoleWarnings"] = warnings
+            if wait_for_sel:
+                result["waitForSelectorTimedOut"] = wait_sel_timed_out
+            if redirected_login:
+                result["hint"] = "页面被重定向至登录页；公开壳层可直接观察，登录态业务页请使用 page_interact(authProfile=...)。"
+            elif wait_sel_timed_out:
+                result["hint"] = "waitForSelector 超时，当前截图可能处于未完全渲染状态，建议增大 timeoutMs 或检查选择器。"
+            _safe_step(ctx, "page_observe", f"页面渲染观察 {path}", target=f":{port}{path}", duration_ms=float(dur), detail=f"bytes={len(shot)} errors={len(console)}")
+            mcp_fs._audit(ctx, "page_observe", proj["key"], path, "read", True)
+            return result
+
+        use_pool = getattr(sync_playwright, "__module__", "").startswith("playwright")
+        if use_pool:
+            try:
+                return mcp_browser_pool.get_pool().run(
+                    _run_with_context,
+                    ctx_kwargs=ctx_kwargs,
+                    timeout_sec=min(40.0, (timeout_ms / 1000.0) + 12.0),
+                )
+            except mcp_browser_pool.BrowserPoolBusyError as exc:
+                return {"ok": False, "error": str(exc), "errorCode": "browser_busy", "retryAfterMs": 1500}
+
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, env=mcp_dev._scrubbed_env())
             try:
-                ctx_kwargs: dict[str, Any] = {
-                    "viewport": {"width": width, "height": height},
-                    "device_scale_factor": dpr,
-                }
-                if color_scheme:
-                    ctx_kwargs["color_scheme"] = color_scheme
                 context = browser.new_context(**ctx_kwargs)
-                context.add_init_script(
-                    "window.WebSocket = class { constructor() { throw Error('WebSocket blocked by observer') } }; "
-                    "navigator.sendBeacon = () => false"
-                )
-
-                def route_request(route):
-                    nonlocal blocked_truncated
-                    request = route.request
-                    target = urlsplit(request.url)
-                    if target.scheme in ("data", "blob", "about"):
-                        route.continue_()
-                        return
-                    same_origin = target.scheme == "http" and target.hostname in ("127.0.0.1", "localhost") and target.port == port
-                    if not same_origin or request.method not in ("GET", "HEAD"):
-                        reason = "cross_origin" if not same_origin else "mutation_blocked"
-                        pub = _public_url(request.url)
-                        if len(blocked) < 20:
-                            blocked.append(f"{request.method} {pub} [{reason}]")
-                            blocked_details.append({"url": pub, "method": request.method, "reason": reason, "resourceType": request.resource_type})
-                        else:
-                            blocked_truncated = True
-                        route.abort()
-                    else:
-                        route.continue_()
-
-                context.route("**/*", route_request)
-                page = context.new_page()
-
-                def on_console(msg):
-                    txt = msg.text or ""
-                    if "WebSocket blocked by observer" in txt:
-                        return
-                    if msg.type == "error" and len(console) < 20:
-                        console.append(mcp_dev.redact_secrets_text(txt[:_TEXT_LIMIT]))
-                    elif include_warnings and msg.type == "warning" and len(warnings) < 20:
-                        warnings.append(mcp_dev.redact_secrets_text(txt[:_TEXT_LIMIT]))
-
-                page.on("console", on_console)
-                page.on(
-                    "pageerror",
-                    lambda exc: console.append(mcp_dev.redact_secrets_text(str(exc)[:_TEXT_LIMIT]))
-                    if "WebSocket blocked by observer" not in str(exc) and len(console) < 20
-                    else None,
-                )
-                page.on(
-                    "response",
-                    lambda res: failed.append({"url": _public_url(res.url), "status": res.status})
-                    if res.status >= 400 and len(failed) < 20
-                    else None,
-                )
-                response = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
-
-                wait_sel_timed_out = False
-                if wait_for_sel:
-                    try:
-                        page.wait_for_selector(wait_for_sel, timeout=min(timeout_ms, 10000))
-                    except Exception:
-                        wait_sel_timed_out = True
-
-                if scroll_y > 0:
-                    page.evaluate("y => window.scrollTo(0, y)", scroll_y)
-                if wait_ms > 0:
-                    page.wait_for_timeout(wait_ms)
-
-                health = page.evaluate(_PAGE_HEALTH_JS)
-                elements = page.evaluate(_INSPECT_JS, selectors) if selectors else []
-
-                shot_kw: dict[str, Any] = {"type": img_fmt, "animations": "disabled", "timeout": 10000}
-                if img_fmt == "jpeg":
-                    shot_kw["quality"] = quality
-                if elem_sel:
-                    loc = page.locator(elem_sel).first
-                    if loc.count() == 0:
-                        return {"ok": False, "error": f"elementSelector 未匹配到元素: {elem_sel}"}
-                    shot = loc.screenshot(**shot_kw)
-                else:
-                    shot = page.screenshot(full_page=full_page, **shot_kw)
-                    if img_fmt == "jpeg" and len(shot) > _SCREENSHOT_LIMIT and quality > 42:
-                        shot = page.screenshot(type="jpeg", quality=42, full_page=full_page, animations="disabled", timeout=10000)
-
-                out_mime = "image/png" if img_fmt == "png" else "image/jpeg"
-                fit_meta: dict[str, Any] = {"originalBytes": len(shot), "compressed": False}
-                if len(shot) > _SCREENSHOT_LIMIT and img_fmt == "jpeg":
-                    shot, out_mime, fit_meta = _fit_image_bytes(shot, out_mime, max_bytes=_SCREENSHOT_LIMIT, quality=42)
-                    if not shot:
-                        return {"ok": False, "error": fit_meta.get("error") or "截图超过 1MB；请缩小视口"}
-
-                for element in elements:
-                    if "text" in element:
-                        element["text"] = mcp_dev.redact_secrets_text(element["text"])
-
-                final_url = page.url or url
-                final_parsed = urlsplit(final_url)
-                final_public = f"{final_parsed.path or '/'}{'#' + final_parsed.fragment if final_parsed.fragment else ''}"
-                redirected_login = "/login" in final_url.lower() and "/login" not in path.lower()
-                dur = round((time.perf_counter() - started) * 1000)
-
-                result: dict[str, Any] = {
-                    "ok": True,
-                    "project": proj["key"],
-                    "url": url,
-                    "finalUrl": final_public,
-                    "redirectedToLogin": redirected_login,
-                    "status": response.status if response else None,
-                    "durationMs": dur,
-                    "title": mcp_dev.redact_secrets_text(health["title"]),
-                    "horizontalOverflow": health["documentWidth"] > health["viewportWidth"],
-                    "documentWidth": health["documentWidth"],
-                    "documentHeight": health.get("documentHeight", 0),
-                    "viewportHeight": health.get("viewportHeight", height),
-                    "elements": elements,
-                    "brokenImages": health["brokenImages"],
-                    "consoleErrors": console,
-                    "httpErrors": failed,
-                    "blockedRequests": blocked,
-                    "blockedDetails": blocked_details,
-                    "blockedTruncated": blocked_truncated,
-                    "screenshotBytes": len(shot),
-                    "compressed": bool(fit_meta.get("compressed")),
-                    "_imageMime": out_mime,
-                    "_image": base64.b64encode(shot).decode("ascii"),
-                }
-                if include_warnings:
-                    result["consoleWarnings"] = warnings
-                if wait_for_sel:
-                    result["waitForSelectorTimedOut"] = wait_sel_timed_out
-                if redirected_login:
-                    result["hint"] = "页面被重定向至登录页；公开壳层可直接观察，登录态业务页请使用 page_interact(authProfile=...)。"
-                elif wait_sel_timed_out:
-                    result["hint"] = "waitForSelector 超时，当前截图可能处于未完全渲染状态，建议增大 timeoutMs 或检查选择器。"
-                _safe_step(ctx, "page_observe", f"页面渲染观察 {path}", target=f":{port}{path}", duration_ms=float(dur), detail=f"bytes={len(shot)} errors={len(console)}")
-                mcp_fs._audit(ctx, "page_observe", proj["key"], path, "read", True)
-                return result
+                return _run_with_context(context)
             finally:
                 browser.close()
     except Exception as exc:

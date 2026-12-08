@@ -266,6 +266,27 @@ def _dispatch_inner(method: str, path: str, headers, body: bytes, is_local: bool
                            "error": "项目令牌无权读取该全局/运维接口",
                            "hint": "项目令牌只开放 allharness/MCP 协作所需的最小读接口"})
 
+    from . import gateway_turbo
+    if method not in ("GET", "HEAD"):
+        res = _dispatch_authed_route(method, route, path, query, headers, body, auth, is_local, is_v1, board)
+        gateway_turbo.DomainResponseCache.invalidate_for_write(route)
+        return res
+
+    cached_res = gateway_turbo.DomainResponseCache.get_or_dispatch(
+        route,
+        path,
+        query,
+        auth,
+        board,
+        lambda: _dispatch_authed_route(method, route, path, query, headers, body, auth, is_local, is_v1, board),
+    )
+    if cached_res is not None:
+        return cached_res
+    return _dispatch_authed_route(method, route, path, query, headers, body, auth, is_local, is_v1, board)
+
+
+def _dispatch_authed_route(method: str, route: str, path: str, query: dict, headers, body: bytes, auth: dict, is_local: bool, is_v1: bool, board):
+
     if route == "/_board/api/extensions":
         from . import extensions
         return _json(200, extensions.describe())
@@ -491,6 +512,10 @@ def _dispatch_inner(method: str, path: str, headers, body: bytes, is_local: bool
             return _json(403, {"ok": False, "error": "查看 Worktree 列表需要本机 operator 权限"})
         fresh = str(query.get("refresh", query.get("fresh", [""]))[0] or "").strip().lower() in ("1", "true", "yes")
         proj = str(query.get("project", [""])[0] or "").strip()
+        inc_stats = str(query.get("includeStats", ["true"])[0] or "true").strip().lower() not in ("0", "false", "no")
+        if not inc_stats and board.repo_root:
+            from . import worktree_mgr
+            return _json(200, {"ok": True, "items": worktree_mgr.list_worktrees(board.repo_root, include_stats=False)})
         return _json(200, {"ok": True, "items": board.runner.discover_worktrees(force_refresh=fresh, project=proj)})
 
     if route in ("/_board/api/worktrees/advise", "/_board/api/worktrees/radar", "/_board/api/worktrees/snapshots", "/_board/api/worktrees/health"):

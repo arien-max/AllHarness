@@ -3,7 +3,44 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import mcp_ext, mcp_fast_search, mcp_fs, mcp_fs_io, mcp_runtime, mcp_tool_ergonomics, mcp_visual
+from . import mcp_ext, mcp_fast_search, mcp_fs, mcp_fs_io, mcp_runtime, mcp_tool_ergonomics, mcp_transfer, mcp_visual
+
+CLAUDE_REMOTE_TOOL_NAMES: frozenset[str] = frozenset({
+    "gateway_overview", "gateway_guide", "gateway_toolsets",
+    "projects_list", "project_info", "project_use",
+    "fs_list", "fs_find", "fs_stat", "fs_read", "fs_read_batch", "fs_search",
+    "fs_edit", "fs_multi_edit", "fs_write", "fs_patch", "fs_tx_apply",
+    "fs_move", "fs_mkdir", "fs_delete", "fs_stream_read", "fs_stream_write", "fs_transfer",
+    "code_symbols",
+    "git_status", "git_diff", "git_log", "git_show", "git_branch", "git_commit", "git_restore",
+    "project_check", "dev_service",
+    "task_check", "task_claim", "task_release", "task_verify",
+    "worktree_list", "worktree_integrate",
+    "screen_windows_list", "screen_capture", "page_observe", "media_publish",
+    "mcp_batch", "mcp_tool_health",
+})
+
+
+def exec_project_use(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """Set or inspect the active default project for the current MCP session."""
+    req_proj = str(args.get("project") or "").strip()
+    if not req_proj:
+        cur = str(getattr(ctx, "project", "") or "")
+        return {"ok": True, "activeProject": cur or None, "hint": "传入 project 参数可切换当前会话默认项目。"}
+    proj, err = mcp_fs._resolve_project(ctx, req_proj, write=False, tool="project_use")
+    if err or proj is None:
+        return {"ok": False, "error": err or f"无法切换到项目: {req_proj}"}
+    sess = getattr(ctx, "session", None)
+    if sess is not None:
+        sess.active_project = proj["key"]
+    ctx.project = proj["key"]
+    return {
+        "ok": True,
+        "activeProject": proj["key"],
+        "root": proj["root"],
+        "writable": bool(proj.get("writable", False)),
+        "isolationMode": proj.get("isolationMode", "direct"),
+    }
 
 
 def _observe_tool_factory(Tool):
@@ -58,11 +95,14 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
              R, _ann(open_world=True), ("custom", lambda a, c: ((r := mcp_runtime.exec_mcp_task(a, c)), not bool(r.get("ok"))))),
 
         Tool("mcp_tool_health", "MCP Tool Health & Error Rate Analytics", "context",
-             "Aggregate call volume, error rate, P50/P95 latency, and top failure reasons from mcp-logs.db.",
+             "Aggregate call volume, error rate, P50/P95/P99 latency, bandwidth, retryWaste, priorityTop5, and actionable hints from mcp-logs.db.",
              _schema({
                  "windowHours": {"type": "number", "minimum": 0.1, "maximum": 720},
                  "project": _str(max_len=80),
                  "tool": _str(max_len=80),
+                 "clientFamily": _str(max_len=40),
+                 "scope": _str(enum=["all", "remote", "local"]),
+                 "format": _str(enum=["full", "summary", "one_liner"]),
                  "limit": _int(minimum=1, maximum=100),
                  "onlyFailing": _bool(),
              }),
@@ -72,9 +112,16 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
                  window_hours=float(a.get("windowHours") or 24.0),
                  project=str(a.get("project") or ""),
                  tool=str(a.get("tool") or ""),
+                 client_family=str(a.get("clientFamily") or ""),
+                 scope=str(a.get("scope") or "all"),
                  limit=int(a.get("limit") or 30),
                  only_failing=bool(a.get("onlyFailing", False)),
+                 fmt=str(a.get("format") or "full"),
              )), not bool(r.get("ok"))))),
+        Tool("project_use", "Switch Active Session Project", "fs",
+             "Switch or inspect the active default project for the current MCP session (explicit project args still override).",
+             _schema({"project": _str(max_len=80)}),
+             R, _ann(idempotent=True), ("custom", lambda a, c: ((r := exec_project_use(a, c)), not bool(r.get("ok"))))),
         Tool("project_info", "Project Remote-Dev Info", "fs",
              "Inspect an authorized project's root, detected tech stack, git state, writable policy, and available project_check actions in one call.",
              _schema({
@@ -107,6 +154,7 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
                  "excludeGlob": _str(max_len=240),
                  "sortBy": _str(enum=["name", "relevance", "mtime", "size"]),
                  "fuzzy": _bool(),
+                 "fresh": _bool(),
                  "limit": _int(minimum=1, maximum=500),
                  "workspace": _str(enum=["auto", "main", "worktree"]),
                  "taskId": _int(minimum=1),
@@ -158,9 +206,10 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
              }, "items"),
              R, _ann(read_only=True, idempotent=True), ("custom", lambda a, c: ((r := mcp_fs_io.exec_fs_read_batch(a, c)), not bool(r.get("ok"))))),
         Tool("fs_search", "Search Project Code", "fs",
-             "High-speed streaming Early-Exit rg + hybrid WorkspaceIndex search across an authorized project (supports query or queries[], fileType, excludeGlob, wordBoundary, includeSymbol, includeSha256, mode='smart').",
+             "High-speed streaming Early-Exit rg + hybrid WorkspaceIndex search across one or multiple projects (supports project or projects[], query or queries[], fileType, excludeGlob, wordBoundary, includeSymbol, includeSha256, mode='smart').",
              _schema({
                  "project": _str(max_len=80),
+                 "projects": _arr(_str(min_len=1, max_len=80), max_items=8),
                  "query": _str(min_len=1, max_len=240),
                  "queries": _arr(_str(min_len=1, max_len=240), min_items=1, max_items=10),
                  "path": _str(max_len=300),
@@ -178,6 +227,8 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
                  "maxPerFile": _int(minimum=1, maximum=50),
                  "offset": _int(minimum=0),
                  "maxResults": _int(minimum=1, maximum=200),
+                 "fresh": _bool(),
+                 "timeoutSec": _int(minimum=1, maximum=30),
                  "workspace": _str(enum=["auto", "main", "worktree"]),
                  "taskId": _int(minimum=1),
              }),
@@ -272,27 +323,27 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
              }, "ops"),
              W, _ann(idempotent=False), ("custom", lambda a, c: ((r := mcp_fs_io.exec_fs_tx_apply(a, c)), not bool(r.get("ok"))))),
         Tool("fs_stream_read", "Stream Read Large / Binary File", "fs",
-             "Read a byte-range chunk (up to 512KB/call, files up to 256MB) in base64, gzip_base64, or utf-8 encoding.",
+             "Read a byte-range chunk (up to 512KB/call, files up to 256MB) in base64, gzip_base64, zstd_base64, or utf-8 encoding.",
              _schema({
                  "project": _str(max_len=80),
                  "path": _str(min_len=1, max_len=300),
                  "byteOffset": _int(minimum=0),
                  "chunkBytes": _int(minimum=1024, maximum=524288),
-                 "encoding": _str(enum=["base64", "gzip_base64", "utf-8"]),
+                 "encoding": _str(enum=["base64", "gzip_base64", "zstd_base64", "utf-8"]),
                  "includeFileHash": _bool(),
                  "taskId": _int(minimum=1),
              }, "path"),
              R, _ann(read_only=True, idempotent=True), ("custom", lambda a, c: ((r := mcp_fs_io.exec_fs_stream_read(a, c)), not bool(r.get("ok"))))),
         Tool("fs_stream_write", "Resumable Stream Write Large / Binary File", "fs",
-             "Resumable chunked upload (begin/chunk/commit/status/abort) for large or binary files up to 256MB with atomic cross-volume commit.",
+             "1-RTT small upload (action='put', <=2MB; >20KB binary prefer fs_transfer) or resumable chunked upload (begin/chunk/commit/status/abort) up to 256MB.",
              _schema({
                  "project": _str(max_len=80),
-                 "action": _str(enum=["begin", "chunk", "commit", "status", "abort"]),
+                 "action": _str(enum=["put", "begin", "chunk", "commit", "status", "abort"]),
                  "path": _str(max_len=300),
                  "uploadId": _str(max_len=80),
                  "offset": _int(minimum=0),
                  "data": _str(max_len=1048576),
-                 "encoding": _str(enum=["base64", "gzip_base64", "utf-8"]),
+                 "encoding": _str(enum=["base64", "gzip_base64", "zstd_base64", "utf-8"]),
                  "chunkSha256": _str(max_len=64),
                  "expectedSha256": _str(max_len=64),
                  "expectedFinalSha256": _str(max_len=64),
@@ -300,6 +351,25 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
                  "taskId": _int(minimum=1),
              }, "action"),
              W, _ann(idempotent=False), ("custom", lambda a, c: ((r := mcp_fs_io.exec_fs_stream_write(a, c)), not bool(r.get("ok"))))),
+        Tool("fs_transfer", "Signed HTTP File Transfer & Sync", "fs",
+             "Issue zero-token HMAC-signed HTTP download/upload URLs (curl-ready), multi-project sync_manifest, tar.zst/tar.gz bundle_download_url/bundle_upload_url, or revoke/list_tickets.",
+             _schema({
+                 "action": _str(enum=["download_url", "upload_url", "sync_manifest", "bundle_download_url", "bundle_upload_url", "revoke", "list_tickets"]),
+                 "project": _str(max_len=80),
+                 "projects": _arr(_str(min_len=1, max_len=80), max_items=8),
+                 "path": _str(max_len=300),
+                 "paths": _arr(_str(min_len=1, max_len=300), max_items=200),
+                 "format": _str(enum=["tar.gz", "tar.zst"]),
+                 "ttlSec": _int(minimum=30, maximum=900),
+                 "resumable": _bool(),
+                 "expectedSha256": _str(max_len=64),
+                 "maxBytes": _int(minimum=1024, maximum=268435456),
+                 "overwrite": _bool(),
+                 "dryRun": _bool(),
+                 "ticketId": _str(max_len=80),
+                 "taskId": _int(minimum=1),
+             }, "action"),
+             W, _ann(idempotent=False), ("custom", lambda a, c: ((r := mcp_transfer.exec_fs_transfer(a, c)), not bool(r.get("ok"))))),
         Tool("fs_move", "Move / Rename Project File", "fs",
              "Safely move or rename a single file inside the same authorized project root (requires writable project + operator role).",
              _schema({
@@ -589,6 +659,7 @@ def build_fs_and_engine_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann
                  "query": _str(min_len=1, max_len=200),
                  "withTests": _bool(),
                  "background": _bool(),
+                 "autoDetachAfterSec": _int(minimum=0, maximum=120),
                  "jobId": _str(min_len=1, max_len=80),
                  "workspace": _str(enum=["auto", "main", "worktree"]),
                  "taskId": _int(minimum=1),

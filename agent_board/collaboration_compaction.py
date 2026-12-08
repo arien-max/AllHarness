@@ -1824,14 +1824,18 @@ def prepare_call_budget_or_compact(
     *,
     max_out: int,
     expert_total_limit: int,
+    tools_tokens: int = 0,
+    provider_context_tokens: int = 0,
 ) -> tuple[str, int, int]:
     """在每次模型调用前校验工作窗口与专家预算；超限/高水位时自动触发智能压缩（最多 N 次）。"""
     effective_prompt = prompt
+    eff_single_limit = min(expert_total_limit, provider_context_tokens) if provider_context_tokens > 0 else expert_total_limit
+    t_tok = max(0, int(tools_tokens or 0))
 
     def _measure(p_text: str) -> tuple[int, int, int, int, int, int]:
         raw_chars = len(system) + len(p_text)
         raw_bytes = len((system + p_text).encode("utf-8"))
-        est_in = max(raw_chars // 2, raw_bytes // 3)
+        est_in = max(raw_chars // 2, raw_bytes // 3) + t_tok
         resv = est_in + max_out + 1024
         cur_epoch = int(run.get("compactionEpoch") or 0)
         calls = run.get("calls") or {}
@@ -1852,7 +1856,7 @@ def prepare_call_budget_or_compact(
         snap = compaction_snapshot(run)
         hard_room = (run["reservedTokens"] + reserve > room_budget) or (active_calls >= MAX_CALLS_PER_EPOCH)
         hard_expert = (expert_used + reserve > expert_total_limit)
-        hard_single = (reserve > expert_total_limit)
+        hard_single = (reserve > eff_single_limit)
         carry_floor = int((run.get("compactedContext") or {}).get("carryoverTokens") or 0)
         proactive_used = (run["reservedTokens"] + est_in) if room_budget >= 65536 else (run["reservedTokens"] + reserve)
         proactive = (
@@ -1895,15 +1899,15 @@ def prepare_call_budget_or_compact(
             if latest:
                 sync_compaction_fields(latest, run)
             est_in, reserve, _, active_calls, expert_used, room_budget = _measure(effective_prompt)
-            if (reserve > expert_total_limit or run["reservedTokens"] + reserve > room_budget) and isinstance(run.get("compactedContext"), dict):
-                target_tok = max(1024, min(expert_total_limit, room_budget - run["reservedTokens"]) - max_out - 1200)
+            if (reserve > eff_single_limit or run["reservedTokens"] + reserve > room_budget) and isinstance(run.get("compactedContext"), dict):
+                target_tok = max(1024, min(eff_single_limit, room_budget - run["reservedTokens"]) - max_out - 1200 - t_tok)
                 effective_prompt = repack_prompt_with_compaction(effective_prompt, run["compactedContext"], max(1600, int(target_tok * 2)))
                 est_in, reserve, _, active_calls, expert_used, room_budget = _measure(effective_prompt)
 
     with service.lock:
         est_in, reserve, _, active_calls, expert_used, room_budget = _measure(effective_prompt)
         snap_after = compaction_snapshot(run)
-        if reserve > expert_total_limit or expert_used + reserve > expert_total_limit or run["reservedTokens"] + reserve > room_budget or active_calls >= MAX_CALLS_PER_EPOCH:
+        if reserve > eff_single_limit or expert_used + reserve > expert_total_limit or run["reservedTokens"] + reserve > room_budget or active_calls >= MAX_CALLS_PER_EPOCH:
             if not snap_after["canAutoCompact"] and snap_after["maxAutoCompactions"] > 0:
                 run["errorKind"] = "token_budget_compact_required"
                 run["needsManualCompact"] = True
@@ -1912,8 +1916,8 @@ def prepare_call_budget_or_compact(
                     f"已达到自动智能压缩上限（{snap_after['autoCompactCount']}/{snap_after['maxAutoCompactions']}），"
                     "任务 token/调用次数预算已满；请点击「智能压缩并继续」手动压缩保留有效信息后继续会话"
                 )
-            if reserve > expert_total_limit:
-                limit_k = max(1, round(expert_total_limit / 1024))
+            if reserve > eff_single_limit:
+                limit_k = max(1, round(eff_single_limit / 1024))
                 raise ValueError(f"单次上下文超过专家总 token 限制（{limit_k}K），请拆分任务或缩短输入；原文未被静默截断")
             if expert_used + reserve > expert_total_limit:
                 limit_k = max(1, round(expert_total_limit / 1024))

@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from . import api as board_api
-from . import collaboration_mcp, mcp_auto_adapt, mcp_federation, mcp_upstream_pool
+from . import collaboration_mcp, gateway_turbo, mcp_auto_adapt, mcp_federation, mcp_upstream_pool
 
 
 def _json_reply(status: int, data: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
-    encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    encoded = gateway_turbo.fast_json_bytes(data)
     return (
         status,
         {
@@ -97,21 +97,37 @@ def handle_route(
 
     try:
         if route == "/_board/mcp/admin/external/servers" and method in ("GET", "HEAD"):
-            hub = mcp_federation.get_hub(board)
-            return _json_reply(200, {
-                "ok": True,
-                "servers": _enriched_servers(board, reg),
-                "federationSummary": hub.summary(),
-                "localAgents": hub.list_local_agents(),
-            })
+            force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+            payload_data = gateway_turbo.GLOBAL_CACHE.get_or_compute(
+                "mcp_ext",
+                ("servers", id(board)),
+                lambda: {
+                    "ok": True,
+                    "servers": _enriched_servers(board, reg),
+                    "federationSummary": mcp_federation.get_hub(board).summary(),
+                    "localAgents": mcp_federation.get_hub(board).list_local_agents(),
+                },
+                ttl=5.0,
+                swr=10.0,
+                force=force,
+            )
+            return _json_reply(200, payload_data)
 
         if route == "/_board/mcp/admin/external/agents" and method in ("GET", "HEAD"):
-            hub = mcp_federation.get_hub(board)
-            return _json_reply(200, {
-                "ok": True,
-                "agents": hub.list_local_agents(),
-                "federationSummary": hub.summary(),
-            })
+            force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+            payload_data = gateway_turbo.GLOBAL_CACHE.get_or_compute(
+                "mcp_ext",
+                ("agents", id(board)),
+                lambda: {
+                    "ok": True,
+                    "agents": mcp_federation.get_hub(board).list_local_agents(),
+                    "federationSummary": mcp_federation.get_hub(board).summary(),
+                },
+                ttl=5.0,
+                swr=10.0,
+                force=force,
+            )
+            return _json_reply(200, payload_data)
 
         if route == "/_board/mcp/admin/external/discover" and method in ("GET", "HEAD"):
             repo_root, extra_roots = _collect_discover_roots(board)
@@ -120,6 +136,8 @@ def handle_route(
 
         if method != "POST":
             return _json_reply(405, {"ok": False, "error": "method not allowed"})
+
+        gateway_turbo.DomainResponseCache.invalidate_for_write("/_board/mcp/admin/external")
 
         payload = _parse_body(body)
 

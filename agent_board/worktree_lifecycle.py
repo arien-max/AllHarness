@@ -110,6 +110,17 @@ def snapshot_worktree(repo_root: str | Path, worktree_path: str | Path, *, label
 
 def list_snapshots(repo_root: str | Path) -> list[dict[str, Any]]:
     root = Path(repo_root).resolve()
+    from . import gateway_turbo
+    return gateway_turbo.GLOBAL_CACHE.get_or_compute(
+        "worktrees",
+        ("snapshots", str(root)),
+        lambda: _list_snapshots_uncached(root),
+        ttl=8.0,
+        swr=20.0,
+    )
+
+
+def _list_snapshots_uncached(root: Path) -> list[dict[str, Any]]:
     code, out, _ = worktree_mgr._git_text(
         root,
         [
@@ -148,6 +159,9 @@ def prune_snapshots(repo_root: str | Path, keep: int) -> dict[str, Any]:
         c_del, _, _ = worktree_mgr._git_text(root, ["update-ref", "-d", ref], timeout=8, read_only=False)
         if c_del == 0:
             removed.append(ref)
+    if removed:
+        from . import gateway_turbo
+        gateway_turbo.GLOBAL_CACHE.invalidate_namespace("worktrees")
     return {"ok": True, "removed": removed, "kept": min(len(snaps), keep_n)}
 
 

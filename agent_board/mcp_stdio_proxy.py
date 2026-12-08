@@ -21,9 +21,15 @@ import ssl
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+try:
+    import zstandard as _zstd  # type: ignore
+except Exception:
+    _zstd = None
 
 DEFAULT_URL = "http://127.0.0.1:8790/_board/mcp"
+_ACCEPT_ENCODING = "zstd, gzip" if _zstd is not None else "gzip"
 HTTP_TIMEOUT = 120
 MAX_PROXY_BODY = 16 * 1024 * 1024
 
@@ -33,10 +39,21 @@ _SAFE_METHODS = frozenset({
 })
 
 
+def _append_preset_param(url: str, preset: str | None) -> str:
+    p = str(preset or "").strip()
+    if not p or not url:
+        return url
+    sp = urlsplit(url)
+    q = [(k, v) for k, v in parse_qsl(sp.query, keep_blank_values=True) if k != "preset"]
+    q.append(("preset", p))
+    return urlunsplit((sp.scheme, sp.netloc, sp.path, urlencode(q), sp.fragment))
+
+
 def _resolve_connection(args) -> tuple[str, dict[str, str]]:
     """Resolve (mcp_url, base_headers), auto-discovering standalone port from --workspace."""
     headers: dict[str, str] = {}
     url = (getattr(args, "url", None) or "").strip()
+    preset = (getattr(args, "preset", None) or "").strip()
     if getattr(args, "agent", None):
         headers["X-Agent-Name"] = str(args.agent).strip()
 
@@ -45,7 +62,7 @@ def _resolve_connection(args) -> tuple[str, dict[str, str]]:
         if not token:
             raise ValueError("Token file is empty")
         headers["Authorization"] = f"Bearer {token}"
-        return url or DEFAULT_URL, headers
+        return _append_preset_param(url or DEFAULT_URL, preset), headers
 
     if getattr(args, "workspace", None):
         tools_dir = str(Path(__file__).resolve().parents[1])
@@ -60,17 +77,17 @@ def _resolve_connection(args) -> tuple[str, dict[str, str]]:
             url = str(runtime["gateway"]).rstrip("/") + "/_board/mcp"
         if runtime.get("token"):
             headers["Authorization"] = f"Bearer {runtime['token']}"
-            return url or DEFAULT_URL, headers
+            return _append_preset_param(url or DEFAULT_URL, preset), headers
         if runtime.get("project") and runtime.get("projectToken"):
             headers["X-AllHarness-Project"] = str(runtime["project"])
             headers["X-AllHarness-Project-Token"] = str(runtime["projectToken"])
-            return url or DEFAULT_URL, headers
+            return _append_preset_param(url or DEFAULT_URL, preset), headers
         raise ValueError("Workspace runtime descriptor lacks valid credentials")
 
     env_token = (os.environ.get("ALLHARNESS_MCP_TOKEN") or "").strip()
     if env_token:
         headers["Authorization"] = f"Bearer {env_token}"
-        return url or DEFAULT_URL, headers
+        return _append_preset_param(url or DEFAULT_URL, preset), headers
 
     raise ValueError("Provide ALLHARNESS_MCP_TOKEN, --token-file, or --workspace")
 
@@ -156,9 +173,15 @@ class _HttpPool:
                 raw = resp.read(MAX_PROXY_BODY + 1)
                 conn_hdr = resp_headers.get("connection", "").lower()
                 reusable = (timeout is None) and ("close" not in conn_hdr) and (len(raw) <= MAX_PROXY_BODY)
-                if resp_headers.get("content-encoding", "").lower() == "gzip" and raw:
+                cenc = resp_headers.get("content-encoding", "").lower()
+                if cenc == "gzip" and raw:
                     try:
                         raw = gzip.decompress(raw)
+                    except Exception:
+                        pass
+                elif cenc == "zstd" and raw and _zstd is not None:
+                    try:
+                        raw = _zstd.ZstdDecompressor().decompress(raw, max_output_size=MAX_PROXY_BODY)
                     except Exception:
                         pass
                 return status, resp_headers, raw
@@ -222,7 +245,7 @@ class StdioProxyClient:
         hdrs = {
             **self.base_headers,
             "Accept": accept,
-            "Accept-Encoding": "gzip",
+            "Accept-Encoding": _ACCEPT_ENCODING,
             "Connection": "keep-alive",
         }
         if sid:
@@ -334,7 +357,7 @@ class StdioProxyClient:
             hdrs = {
                 **self.base_headers,
                 "Accept": "application/json, text/event-stream",
-                "Accept-Encoding": "gzip",
+                "Accept-Encoding": _ACCEPT_ENCODING,
                 "Content-Type": "application/json",
                 "Connection": "keep-alive",
             }
@@ -383,8 +406,12 @@ class StdioProxyClient:
         for attempt in range(3):
             hdrs = self._headers(accept="application/json, text/event-stream")
             hdrs["Content-Type"] = "application/json"
+            send_body = line_bytes
+            if len(line_bytes) > 2048:
+                send_body = gzip.compress(line_bytes, compresslevel=1)
+                hdrs["Content-Encoding"] = "gzip"
             try:
-                status, resp_hdrs, body = self._pool.request("POST", hdrs, body=line_bytes)
+                status, resp_hdrs, body = self._pool.request("POST", hdrs, body=send_body)
             except Exception as exc:
                 if attempt < 2 and retryable:
                     time.sleep(0.2 * (2 ** attempt))
@@ -538,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token-file", help="Path to a file containing an MCP bearer token")
     parser.add_argument("--workspace", help="Workspace directory to auto-pair with AllHarness")
     parser.add_argument("--agent", help="Optional X-Agent-Name override")
+    parser.add_argument("--preset", choices=("claude", "computer", "lite", "dev", "all"), help="Optional toolset preset query param (e.g. computer)")
     parser.add_argument("--concurrency", type=int, default=8, help="Concurrent in-flight requests after initialize (default 8)")
     parser.add_argument("--sequential", action="store_true", help="Disable concurrency and forward strictly sequentially")
     args = parser.parse_args(argv)

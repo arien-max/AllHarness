@@ -690,12 +690,14 @@ function mhCreateToken(){
   var roleEl = document.getElementById('mh-tok-role');
   var projEl = document.getElementById('mh-tok-proj');
   var remEl = document.getElementById('mh-tok-remote');
+  var hostEl = document.getElementById('mh-tok-host');
   var expEl = document.getElementById('mh-tok-exp');
   var payload = {
     label: lblEl ? lblEl.value.trim() : '',
     role: roleEl ? roleEl.value : 'viewer',
     projects: (projEl && projEl.value) ? [projEl.value] : [],
     allowRemote: remEl ? !!remEl.checked : false,
+    allowHostControl: hostEl ? !!hostEl.checked : false,
     expiresDays: expEl ? parseInt(expEl.value || '0', 10) : 0
   };
   fetchJson('/_board/mcp/admin/tokens', {
@@ -719,13 +721,15 @@ function mhUpdateToken(id){
   var roleEl = document.getElementById('mh-tk-role-' + id);
   var projEl = document.getElementById('mh-tk-proj-' + id);
   var remEl = document.getElementById('mh-tk-rem-' + id);
+  var hostEl = document.getElementById('mh-tk-host-' + id);
   mhState.editingTokenId = '';
   mhPostAdmin('/_board/mcp/admin/tokens/update', {
     id: id,
     label: lblEl ? lblEl.value.trim() : '',
     role: roleEl ? roleEl.value : 'viewer',
     projects: (projEl && projEl.value) ? [projEl.value] : [],
-    allowRemote: remEl ? !!remEl.checked : false
+    allowRemote: remEl ? !!remEl.checked : false,
+    allowHostControl: hostEl ? !!hostEl.checked : false
   }, mhT('密钥权限已保存', 'Token updated'), mhT('保存密钥失败', 'Update failed'));
 }
 
@@ -1175,6 +1179,7 @@ function mhRenderSecurity(d){
     { key: 'enabled', val: !!s.enabled, warn: false, title: mhT('MCP 服务总开关', 'MCP Master Switch'), desc: mhT('关闭后所有外部 MCP 请求返回 503', 'Disable all /_board/mcp calls immediately') },
     { key: 'allowRemote', val: !!s.allowRemote, warn: false, title: mhT('允许远程访问 (frpc / VPS)', 'Allow Remote Access'), desc: mhT('允许经反向代理的公网请求接入', 'Allow non-loopback requests with remote token') },
     { key: 'allowRemoteWrite', val: !!s.allowRemoteWrite, warn: true, title: mhT('允许远程修改本地文件', 'Allow Remote File Write'), desc: mhT('需配合远程 operator 密钥与项目可写开关', 'Requires remote operator token + writable project') },
+    { key: 'allowHostControl', val: !!s.allowHostControl, warn: true, title: mhT('允许通用远程控机 (host_*)', 'Allow Full Host Control (host_*)'), desc: mhT('开放任意 Shell / 全盘读写 / 键鼠 / 进程 / 注册表控制（需 operator 密钥另行勾选全机控制）', 'Unrestricted shell, filesystem, GUI & system control; requires per-token allowHostControl') },
     { key: 'allowQueryToken', val: !!s.allowQueryToken, warn: true, title: mhT('允许 URL 参数传密钥 (?token=)', 'Allow Query Token (?token=)'), desc: mhT('仅用于不支持自定义 Header 的网页端', 'Fallback for web clients without header support') }
   ];
   var protectedTip = mhT('永久受保护路径：.keys、secrets.local.env、.git、dist、backups。这些路径即使开启远程写入也无法通过 MCP 修改。', 'Permanently protected paths: .keys, secrets.local.env, .git, dist, backups. They remain unavailable even when remote write is enabled.');
@@ -1266,6 +1271,7 @@ function mhRenderSecurity(d){
   if(!gp) projsForSel.forEach(function(p){ html += '<option value="' + esc(p.key) + '">' + esc(p.key) + '</option>'; });
   html += '</select><select id="mh-tok-exp"><option value="0">' + esc(mhT('永不过期', 'Never expires')) + '</option><option value="7">7d</option><option value="30">30d</option><option value="90">90d</option></select>' +
     '<label class="mh-chk"><input id="mh-tok-remote" type="checkbox" checked> ' + esc(mhT('允许远程', 'Remote')) + '</label>' +
+    '<label class="mh-chk" style="color:#f59e0b;font-weight:600" title="' + esc(mhT('高危权限：开启后该密钥可执行任意 Shell、读写全盘、控制键鼠与开关机', 'High-risk: grants full host shell, filesystem, GUI & power control')) + '"><input id="mh-tok-host" type="checkbox"> ' + esc(mhT('全机控制', 'Host Ctrl')) + '</label>' +
     '<button class="btn sm primary" type="button" data-mh-act="create-token">' + esc(mhT('生成密钥', 'Generate Token')) + '</button></div>';
 
   if(mhState.newToken){
@@ -1286,7 +1292,7 @@ function mhRenderSecurity(d){
       html += '<tr><td><code>' + esc(tk.prefix) + '…</code></td><td><strong>' + esc(tk.label) + '</strong></td>' +
         '<td><span class="mh-badge ' + (tk.role === 'operator' ? 'warn' : 'ok') + '">' + esc(tk.role) + '</span></td>' +
         '<td><code>' + esc(curProj || mhT('全部', 'All')) + '</code></td>' +
-        '<td><span class="mh-badge ' + (tk.allowRemote ? 'ok' : '') + '">' + (tk.allowRemote ? 'YES' : 'LOCAL') + '</span></td>' +
+        '<td><span class="mh-badge ' + (tk.allowRemote ? 'ok' : '') + '">' + (tk.allowRemote ? 'YES' : 'LOCAL') + '</span>' + (tk.allowHostControl ? ' <span class="mh-badge warn">HOST</span>' : '') + '</td>' +
         '<td>' + esc(tk.expiresAt || mhT('永久', 'Never')) + '</td><td class="mh-num">' + (tk.uses || 0) + '</td>' +
         '<td class="mh-act"><span class="mh-row-actions">' +
         '<button class="btn sm" type="button" data-mh-act="' + (isEditing ? 'edit-token-cancel' : 'edit-token') + '" data-mh-id="' + esc(tk.id) + '">' + esc(isEditing ? mhT('收起', 'Close') : mhT('编辑', 'Edit')) + '</button>' +
@@ -1302,6 +1308,7 @@ function mhRenderSecurity(d){
           '<select id="mh-tk-role-' + esc(tk.id) + '"><option value="viewer"' + (tk.role === 'viewer' ? ' selected' : '') + '>viewer</option><option value="operator"' + (tk.role === 'operator' ? ' selected' : '') + '>operator</option></select>' +
           '<select id="mh-tk-proj-' + esc(tk.id) + '"' + tokProjLockAttr + '>' + (gp ? ('<option value="' + esc(gp) + '" selected>' + esc(gp) + '</option>') : projOpts) + '</select>' +
           '<label class="mh-chk"><input id="mh-tk-rem-' + esc(tk.id) + '" type="checkbox"' + (tk.allowRemote ? ' checked' : '') + '> ' + esc(mhT('允许远程', 'Allow Remote')) + '</label>' +
+          '<label class="mh-chk" style="color:#f59e0b;font-weight:600" title="' + esc(mhT('高危权限：开启后可执行任意 Shell、读写全盘、控制键鼠与开关机', 'High-risk: full host control')) + '"><input id="mh-tk-host-' + esc(tk.id) + '" type="checkbox"' + (tk.allowHostControl ? ' checked' : '') + '> ' + esc(mhT('全机控制', 'Host Ctrl')) + '</label>' +
           '<button class="btn sm primary" type="button" data-mh-act="save-token" data-mh-id="' + esc(tk.id) + '">' + esc(mhT('保存更改', 'Save')) + '</button>' +
           '</div></td></tr>';
       }
@@ -1551,6 +1558,11 @@ function mhRenderMonitor(d){
     if(!mhState.logsLoaded && !mhState.logsLoading){
       setTimeout(function(){ mhLoadLogs(false); }, 0);
     }
+    setTimeout(function(){
+      var host = document.getElementById('mh-telemetry-host');
+      if(host && window.MhTelemetry) window.MhTelemetry.mount(host);
+    }, 0);
+    html += '<div id="mh-telemetry-host"></div>';
     html += '<div class="card" id="mh-logs-card">' + mhRenderLogsSectionHtml(d) + '</div>';
   }
   html += '</div>';

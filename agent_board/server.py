@@ -86,8 +86,13 @@ def make_handler(board: Board, managed=None, *, boot_id: str = "", started_at: f
 
         def _send(self, status: int, headers: dict, payload: bytes) -> None:
             self.send_response(status)
+            if not self.close_connection and not any(k.lower() == "connection" for k in headers):
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Keep-Alive", "timeout=60, max=1000")
             for k, v in headers.items():
                 self.send_header(k, v)
+            if not any(k.lower() == "content-length" for k in headers):
+                self.send_header("Content-Length", str(len(payload or b"")))
             self.end_headers()
             if self.command != "HEAD" and payload:
                 self.wfile.write(payload)
@@ -173,7 +178,9 @@ def make_handler(board: Board, managed=None, *, boot_id: str = "", started_at: f
                     self._send_json(500, {"ok": False, "error": f"deploy error: {type(exc).__name__}"})
                     return
                 if self.command != "HEAD":
-                    payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
+                    status, hdrs, payload = http_fast.finalize_http_response(
+                        self.command, status, hdrs, payload, self.headers,
+                    )
                 self._send(status, hdrs, payload)
                 return
 
@@ -262,6 +269,16 @@ def make_handler(board: Board, managed=None, *, boot_id: str = "", started_at: f
                     board_api.stream_compress(self.wfile, board, body)
                 return
 
+            if self.command in ("GET", "HEAD") and route.startswith("/_board/assets/") and hasattr(board_page, "serve_asset"):
+                served = board_page.serve_asset(
+                    route,
+                    accept_encoding=self.headers.get("Accept-Encoding") or "",
+                    if_none_match=self.headers.get("If-None-Match") or "",
+                )
+                if served is not None:
+                    self._send(*served)
+                    return
+
             if self.command in ("GET", "HEAD") and route in ("/_board", "/_board/index.html"):
                 direct = security.direct_local_authority(self.client_address[0], self.headers)
                 ticket, _role = board_api.browser_ticket(self.headers, direct)
@@ -310,8 +327,9 @@ def make_handler(board: Board, managed=None, *, boot_id: str = "", started_at: f
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": f"board error: {type(exc).__name__}"})
                 return
-            if self.command != "HEAD":
-                payload, hdrs = _maybe_gzip(payload, hdrs, self.headers.get("Accept-Encoding") or "")
+            status, hdrs, payload = http_fast.finalize_http_response(
+                self.command, status, hdrs, payload, self.headers,
+            )
             self._send(status, hdrs, payload)
 
         def do_GET(self): self._handle()
@@ -887,6 +905,14 @@ def main(argv: list[str] | None = None) -> int:
                 signal.signal(_sig, _on_signal)
             except (ValueError, OSError):
                 pass
+    try:
+        if __package__:
+            from . import gateway_turbo as _gw_turbo
+        else:
+            from agent_board import gateway_turbo as _gw_turbo  # type: ignore
+        _gw_turbo.start_background_prewarm(runtime.board, board_page)
+    except Exception:
+        pass
     try:
         runtime.serve_forever()
     except KeyboardInterrupt:

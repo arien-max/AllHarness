@@ -265,6 +265,33 @@ def main() -> int:
     for fname, txt in (("mcp-external.js", mhe_js_txt), ("mcp-hub.js", mh_js_txt)):
         flines = len(txt.splitlines())
         check(flines <= 2200, f"{fname} 行数 {flines} ≤ 2200")
+    gws_js_txt = (PKG_DIR / "cockpit" / "gateway-settings.js").read_text(encoding="utf-8")
+    gws_css_txt = (PKG_DIR / "cockpit" / "gateway-settings.css").read_text(encoding="utf-8")
+    gws_lines = len(gws_js_txt.splitlines())
+    check(gws_lines <= 2200, f"gateway-settings.js 行数 {gws_lines} ≤ 2200")
+    check("window.confirm(" not in gws_js_txt and "window.prompt(" not in gws_js_txt, "gateway-settings.js 不使用阻塞式 window.confirm/prompt")
+    check("abc123" not in gws_js_txt, "gateway-settings.js 不在前端文案明文暴露初始口令")
+    for marker in (
+        "gws-deck",
+        "gws-kpi-band",
+        "gws-models-split",
+        "gws-bento-2",
+        "gws-search",
+        "gwSanitizeSettings",
+        "gwsConfirmDeleteProvider",
+        "data-gws-perf",
+        "gws-pwd-bars",
+        "settings-deck",
+    ):
+        check(marker in rendered, f"网关设置控制面升级标记包含 {marker}")
+    check(
+        "#fff" not in gws_css_txt.lower()
+        and "#000" not in gws_css_txt.lower()
+        and "border-left:3px" not in gws_css_txt.lower()
+        and 'data-perf="eco"' in gws_css_txt
+        and "prefers-reduced-motion" in gws_css_txt,
+        "gateway-settings.css 使用主题变量且支持 eco 与 reduced-motion",
+    )
     start = rendered.index("<script>") + len("<script>")
     end = rendered.index("</script>", start)
     script = rendered[start:end]

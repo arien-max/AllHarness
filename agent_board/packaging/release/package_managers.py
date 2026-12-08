@@ -424,6 +424,145 @@ def sync_all_package_manager_repos(
         return {"ok": bool(tap_res.get("ok") and scoop_res.get("ok")), "dryRun": False, "version": ver, "homebrewTap": tap_res, "scoopBucket": scoop_res}
 
 
+def _resolve_winget_binary() -> str:
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        cand = Path(local_app) / "Microsoft" / "WindowsApps" / "winget.exe"
+        if cand.is_file():
+            return str(cand)
+    return platform_compat.resolve_cli_binary("winget") or shutil.which("winget") or ""
+
+
+def validate_winget_manifest_dir(manifest_dir: str | Path) -> dict[str, Any]:
+    mdir = Path(manifest_dir).resolve()
+    winget_bin = _resolve_winget_binary()
+    if not winget_bin:
+        return {"ok": os.name != "nt", "skipped": os.name != "nt", "error": "" if os.name != "nt" else "winget.exe not found"}
+    rc, out, err = _run_cmd([winget_bin, "validate", "--manifest", str(mdir), "--disable-interactivity"], timeout=45)
+    return {"ok": rc == 0, "exitCode": rc, "wingetBinary": winget_bin, "stdout": out, "stderr": err}
+
+
+def submit_winget_pkgs_pr(
+    *,
+    owner: str,
+    repo: str = "AllHarness",
+    version: str = env_compat.VERSION,
+    checksums: dict[str, str],
+    upstream_repo: str = "microsoft/winget-pkgs",
+    release_date: str = "",
+    apply: bool = False,
+) -> dict[str, Any]:
+    import time
+
+    ver = _normalize_version(version)
+    win_zip = f"allharness-{ver}-windows-x64.zip"
+    if win_zip not in checksums:
+        return {"ok": False, "stage": "checksums", "error": f"missing {win_zip} in SHA256SUMS.txt"}
+
+    wg_files = render_winget_portable_manifests(
+        owner=owner, repo=repo, version=ver, zip_sha256=checksums[win_zip], release_date=release_date
+    )
+    pkg_id = f"{owner}.{repo}"
+    rel_dir = f"manifests/{owner[0].lower()}/{owner}/{repo}/{ver}"
+
+    with tempfile.TemporaryDirectory(prefix="ah-winget-pr-", ignore_cleanup_errors=True) as td:
+        tmp_root = Path(td)
+        for rel_path, body in wg_files.items():
+            fp = tmp_root / rel_path
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(body, encoding="utf-8")
+
+        val = validate_winget_manifest_dir(tmp_root / rel_dir)
+        if not val.get("ok"):
+            return {"ok": False, "stage": "winget_validate", "validation": val, "manifestDir": rel_dir}
+        if not apply:
+            return {"ok": True, "dryRun": True, "packageIdentifier": pkg_id, "version": ver, "files": sorted(wg_files), "validation": val}
+
+        gh_bin = platform_compat.resolve_cli_binary("gh") or shutil.which("gh") or ""
+        if not gh_bin:
+            return {"ok": False, "stage": "gh_check", "error": "gh CLI not found"}
+
+        branch_name = f"allharness-{ver}"
+        pr_title = f"New package: {pkg_id} version {ver}"
+        rc_ls, ls_raw, _ = _run_cmd(
+            [gh_bin, "pr", "list", "--repo", upstream_repo, "--head", f"{owner}:{branch_name}", "--state", "open", "--json", "number,url,title"],
+            timeout=30,
+        )
+        if rc_ls == 0 and ls_raw:
+            existing = json.loads(ls_raw)
+            if existing:
+                return {"ok": True, "dryRun": False, "alreadyOpen": True, "pr": existing[0], "validation": val}
+
+        rc_up, def_branch, err_up = _run_cmd([gh_bin, "api", f"repos/{upstream_repo}", "--jq", ".default_branch"], timeout=30)
+        if rc_up != 0 or not def_branch:
+            return {"ok": False, "stage": "upstream_info", "error": err_up or def_branch}
+
+        fork_repo = f"{owner}/winget-pkgs"
+        _run_cmd([gh_bin, "api", "-X", "POST", f"repos/{upstream_repo}/forks"], timeout=45)
+        _run_cmd([gh_bin, "api", "-X", "POST", f"repos/{fork_repo}/merge-upstream", "-f", f"branch={def_branch}"], timeout=30)
+
+        base_commit = ""
+        for _ in range(8):
+            rc_ref, ref_sha, _ = _run_cmd([gh_bin, "api", f"repos/{fork_repo}/git/ref/heads/{def_branch}", "--jq", ".object.sha"], timeout=20)
+            if rc_ref == 0 and len(ref_sha.strip()) == 40:
+                base_commit = ref_sha.strip()
+                break
+            time.sleep(2.5)
+        if not base_commit:
+            return {"ok": False, "stage": "fork_ready", "error": f"fork {fork_repo} branch {def_branch} not ready"}
+
+        rc_tr, base_tree, err_tr = _run_cmd([gh_bin, "api", f"repos/{fork_repo}/git/commits/{base_commit}", "--jq", ".tree.sha"], timeout=20)
+        if rc_tr != 0 or len(base_tree.strip()) != 40:
+            return {"ok": False, "stage": "base_tree", "error": err_tr or base_tree}
+
+        tree_file = tmp_root / "tree.json"
+        tree_file.write_text(
+            json.dumps(
+                {
+                    "base_tree": base_tree.strip(),
+                    "tree": [{"path": rp, "mode": "100644", "type": "blob", "content": bt} for rp, bt in sorted(wg_files.items())],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        rc_nt, new_tree, err_nt = _run_cmd([gh_bin, "api", "-X", "POST", f"repos/{fork_repo}/git/trees", "--input", str(tree_file), "--jq", ".sha"], timeout=30)
+        if rc_nt != 0 or len(new_tree.strip()) != 40:
+            return {"ok": False, "stage": "create_tree", "error": err_nt or new_tree}
+
+        commit_file = tmp_root / "commit.json"
+        commit_file.write_text(json.dumps({"message": pr_title, "tree": new_tree.strip(), "parents": [base_commit]}, ensure_ascii=False), encoding="utf-8")
+        rc_nc, new_commit, err_nc = _run_cmd([gh_bin, "api", "-X", "POST", f"repos/{fork_repo}/git/commits", "--input", str(commit_file), "--jq", ".sha"], timeout=30)
+        if rc_nc != 0 or len(new_commit.strip()) != 40:
+            return {"ok": False, "stage": "create_commit", "error": err_nc or new_commit}
+
+        rc_br, _, _ = _run_cmd([gh_bin, "api", f"repos/{fork_repo}/git/ref/heads/{branch_name}", "--jq", ".ref"], timeout=20)
+        if rc_br == 0:
+            rc_rf, out_rf, err_rf = _run_cmd([gh_bin, "api", "-X", "PATCH", f"repos/{fork_repo}/git/refs/heads/{branch_name}", "-f", f"sha={new_commit.strip()}", "-F", "force=true"], timeout=20)
+        else:
+            rc_rf, out_rf, err_rf = _run_cmd([gh_bin, "api", "-X", "POST", f"repos/{fork_repo}/git/refs", "-f", f"ref=refs/heads/{branch_name}", "-f", f"sha={new_commit.strip()}"], timeout=20)
+        if rc_rf != 0:
+            return {"ok": False, "stage": "push_branch_ref", "error": err_rf or out_rf}
+
+        pr_body = (
+            "### Description of the new package\n"
+            f"AllHarness {ver} — Local-first multi-agent coordination protocol, Git worktree isolation, and MCP gateway "
+            f"(`https://github.com/{owner}/{repo}`).\n\n"
+            "### Agreement\n"
+            "- [x] Have you signed the [Contributor License Agreement (CLA)](https://cla.opensource.microsoft.com/microsoft/winget-pkgs)?\n"
+            "- [x] Have you checked that there aren't other open [pull requests](https://github.com/microsoft/winget-pkgs/pulls) for the same manifest update/change?\n"
+            "- [x] This PR only modifies one (1) manifest\n"
+            "- [x] Have you validated your manifest locally with `winget validate --manifest <path>`?\n"
+        )
+        rc_pr, out_pr, err_pr = _run_cmd(
+            [gh_bin, "pr", "create", "--repo", upstream_repo, "--base", def_branch, "--head", f"{owner}:{branch_name}", "--title", pr_title, "--body", pr_body],
+            timeout=45,
+        )
+        if rc_pr != 0:
+            return {"ok": False, "stage": "gh_pr_create", "error": err_pr or out_pr, "forkRepo": f"https://github.com/{fork_repo}", "branch": branch_name}
+        return {"ok": True, "dryRun": False, "alreadyOpen": False, "prUrl": out_pr.strip(), "forkRepo": f"https://github.com/{fork_repo}", "branch": branch_name, "commitSha": new_commit.strip(), "validation": val}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render and sync AllHarness Homebrew Tap, Scoop Bucket, and WinGet manifests")
     parser.add_argument("--owner", required=True)

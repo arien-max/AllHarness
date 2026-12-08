@@ -324,6 +324,42 @@ class ThoughtBudgetMonitor:
             )
 
 
+def should_run_microcompact(
+    messages: list[dict[str, Any]],
+    *,
+    char_threshold: int = 32000,
+    min_tool_rounds: int = 4,
+    room_token_budget: int = 524288,
+    context_tokens: int = 0,
+    estimated_tokens: int = 0,
+) -> bool:
+    """当工具轮次/体积达到阈值，或单次估算接近模型上下文窗口（>=72%）时触发 Microcompact，打破 1-3 轮爆窗死角。"""
+    if not isinstance(messages, list) or len(messages) <= 2:
+        return False
+    if estimated_tokens > 0 and context_tokens > 0 and estimated_tokens >= int(context_tokens * 0.72):
+        return True
+    if len(messages) <= 4:
+        return False
+    tool_round_cnt = sum(
+        1 for idx, m in enumerate(messages)
+        if idx >= 2 and isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    tool_chars = sum(
+        len(str(m.get("content") or ""))
+        for idx, m in enumerate(messages)
+        if idx >= 2 and isinstance(m, dict) and (
+            m.get("role") == "tool" or (m.get("role") == "user" and str(m.get("content") or "").startswith("[工具返回 "))
+        )
+    )
+    if tool_round_cnt >= 2 and tool_chars >= max(char_threshold, 48000):
+        return True
+    if tool_round_cnt < min_tool_rounds:
+        return False
+    if room_token_budget <= 32768:
+        return True
+    return tool_chars >= char_threshold
+
+
 def microcompact_tool_messages(
     messages: list[dict[str, Any]],
     *,
@@ -331,29 +367,50 @@ def microcompact_tool_messages(
     max_old_chars: int = 420,
     min_compress_chars: int = 700,
     archive_fn: Callable[[str, str], str] | None = None,
+    aggressive: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """DSH 工具输出 Microcompact：绝不修改 messages[0..1] 保护 Prefix Cache，压缩前可选调用 archive_fn 落盘归档。"""
-    if not isinstance(messages, list) or len(messages) <= 4:
+    if not isinstance(messages, list) or len(messages) <= 2:
         return list(messages or ()), 0
+    if aggressive:
+        keep_recent_rounds = max(1, min(keep_recent_rounds, 1))
+        max_old_chars = min(max_old_chars, 240)
+        min_compress_chars = min(min_compress_chars, 300)
 
     asst_tool_indices = [
         idx for idx, m in enumerate(messages)
         if idx >= 2 and isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
     ]
-    if len(asst_tool_indices) <= keep_recent_rounds:
+    if len(asst_tool_indices) <= keep_recent_rounds and not aggressive:
         return list(messages), 0
 
-    cutoff_idx = asst_tool_indices[-keep_recent_rounds]
+    cutoff_idx = asst_tool_indices[-keep_recent_rounds] if len(asst_tool_indices) > keep_recent_rounds else len(messages)
     saved_chars = 0
     out: list[dict[str, Any]] = []
     for idx, m in enumerate(messages):
-        if idx < 2 or idx >= cutoff_idx or not isinstance(m, dict):
+        if idx < 2 or not isinstance(m, dict):
             out.append(m)
             continue
         role = str(m.get("role") or "")
         content = str(m.get("content") or "")
-        is_old_tool = (role == "tool") or (role == "user" and content.startswith("[工具返回 "))
-        if not is_old_tool or len(content) <= min_compress_chars:
+        is_tool_msg = (role == "tool") or (role == "user" and content.startswith("[工具返回 "))
+        if idx >= cutoff_idx:
+            if aggressive and is_tool_msg and len(content) > 3000:
+                arch_id = ""
+                if callable(archive_fn):
+                    try:
+                        arch_id = str(archive_fn(str(m.get("name") or role or "tool"), content) or "").strip()
+                    except Exception:
+                        arch_id = ""
+                clipped = content[:1600].rstrip() + f"\n…[超窗急救裁剪: 原长 {len(content)} 字" + (f", docId={arch_id}" if arch_id else "") + "]…\n" + content[-800:].lstrip()
+                saved_chars += max(0, len(content) - len(clipped))
+                cloned = dict(m)
+                cloned["content"] = clipped
+                out.append(cloned)
+            else:
+                out.append(m)
+            continue
+        if not is_tool_msg or len(content) <= min_compress_chars:
             out.append(m)
             continue
 
@@ -580,8 +637,9 @@ def run_task_verify_command(
     stop: threading.Event | None = None,
     *,
     timeout_sec: int = 45,
+    cwd_override: str = "",
 ) -> dict[str, Any] | None:
-    """在绑定项目工作区以 shell=False 真实执行子任务的 verifyCommand，返回结构化实测结果。"""
+    """在绑定项目工作区（或隔离 Worktree）以 shell=False 真实执行子任务的 verifyCommand，返回结构化实测结果。"""
     cmd = str((task_item or {}).get("verifyCommand") or "").strip()
     if not cmd:
         return None
@@ -597,7 +655,11 @@ def run_task_verify_command(
             "durationSec": 0.0,
         }
     bound = run.get("project") if isinstance(run.get("project"), dict) else None
-    cwd = str(bound.get("rootPath") or "") if bound else str(getattr(board, "repo_root", "") or ".")
+    ov = str(cwd_override or "").strip()
+    if ov and Path(ov).is_dir():
+        cwd = str(Path(ov).resolve())
+    else:
+        cwd = str(bound.get("rootPath") or "") if bound else str(getattr(board, "repo_root", "") or ".")
     if not cwd or not Path(cwd).is_dir():
         return {
             "ok": False,
@@ -620,6 +682,7 @@ def run_task_verify_command(
 
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     run_kwargs: dict[str, Any] = {}
     if os.name == "nt":
         si = subprocess.STARTUPINFO()

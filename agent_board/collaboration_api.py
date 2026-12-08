@@ -251,6 +251,12 @@ def dispatch(method, route, query, body, auth, is_local, board):
                 offset = max(0, int(query.get("offset", [0])[0]))
                 limit = max(1, min(100, int(query.get("limit", [20])[0])))
                 return cached_reply(dict(ok=True, **service.list_runs(room_id, offset=offset, limit=limit, include_archived=include_archived)))
+            if route == "/_board/api/collaboration/telemetry":
+                from . import collaboration_eval
+                room_id = str(query.get("roomId", [""])[0] or "")
+                lim = max(1, min(200, int(query.get("limit", [50])[0] or 50)))
+                runs_list = service.store.runs(room_id=room_id, limit=lim, include_archived=include_archived)
+                return reply(200, {"ok": True, "telemetry": collaboration_eval.summarize_runs_telemetry(runs_list)})
             if route == "/_board/api/collaboration/runs/batch":
                 bid = str(query.get("batchId", [""])[0] or "")
                 rid = str(query.get("roomId", [""])[0] or "")
@@ -353,6 +359,9 @@ def dispatch(method, route, query, body, auth, is_local, board):
                 rm = _research_mgr(board)
                 sid = str(query.get("sessionId", [""])[0] or query.get("id", [""])[0] or "")
                 return reply(200, {"ok": True, "report": rm.export_markdown_report(sid)})
+            if route.startswith("/_board/api/collaboration/supernova/"):
+                from . import collaboration_supernova
+                return reply(200, {"ok": True, **collaboration_supernova.dispatch_supernova_api(method, route, q_map, {}, service)})
             if route == "/_board/api/collaboration/waits":
                 rid = str(query.get("roomId", [""])[0] or "")
                 inc = str(query.get("includeFinished", [""])[0]).lower() in ("1", "true", "yes")
@@ -514,6 +523,11 @@ def dispatch(method, route, query, body, auth, is_local, board):
             result = fn(payload)
             _clear_api_cache(id(board))
             return reply(200, {"ok": True, key: result})
+        if route.startswith("/_board/api/collaboration/supernova/"):
+            from . import collaboration_supernova
+            result = collaboration_supernova.dispatch_supernova_api(method, route, query, payload, service)
+            _clear_api_cache(id(board))
+            return reply(200, {"ok": True, **result})
         return reply(404, {"ok": False, "error": "unknown collaboration endpoint"})
     except Conflict as exc:
         return reply(409, {"ok": False, "error": str(exc)})

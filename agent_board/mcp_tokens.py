@@ -67,6 +67,7 @@ def _public_record(rec: dict) -> dict:
         "prefix": str(rec.get("prefix") or ""),
         "projects": _norm_projects(rec.get("projects")),
         "allowRemote": bool(rec.get("allowRemote", False)),
+        "allowHostControl": bool(rec.get("allowHostControl", False)),
         "expiresAt": str(rec.get("expiresAt") or ""),
         "createdAt": str(rec.get("createdAt") or ""),
         "lastUsedAt": str(rec.get("lastUsedAt") or ""),
@@ -123,6 +124,7 @@ class TokenStore:
         *,
         projects=None,
         allow_remote: bool | None = None,
+        allow_host_control: bool | None = None,
         expires_days: int = 0,
     ) -> tuple[dict, str]:
         role_norm = str(role or "").strip().lower()
@@ -131,6 +133,7 @@ class TokenStore:
         clean_label = str(label or "").strip()[:MAX_LABEL_LEN] or f"mcp-{role_norm}"
         proj_list = _norm_projects(projects)
         remote_flag = (role_norm == "viewer") if allow_remote is None else bool(allow_remote)
+        host_flag = bool(allow_host_control) if (allow_host_control is not None and role_norm == "operator") else False
         days = max(0, min(int(expires_days or 0), 3650))
         expires_at = (
             time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + days * 86400))
@@ -153,6 +156,7 @@ class TokenStore:
                 "role": role_norm,
                 "projects": proj_list,
                 "allowRemote": remote_flag,
+                "allowHostControl": host_flag,
                 "expiresAt": expires_at,
                 "hash": digest,
                 "prefix": plaintext[:12],
@@ -186,6 +190,7 @@ class TokenStore:
         role: str | None = None,
         projects=None,
         allow_remote: bool | None = None,
+        allow_host_control: bool | None = None,
     ) -> dict | None:
         tid = str(token_id or "").strip()
         if not tid:
@@ -212,6 +217,10 @@ class TokenStore:
                 target["projects"] = _norm_projects(projects)
             if allow_remote is not None:
                 target["allowRemote"] = bool(allow_remote)
+            if allow_host_control is not None:
+                target["allowHostControl"] = bool(allow_host_control) if target.get("role") == "operator" else False
+            elif target.get("role") != "operator":
+                target["allowHostControl"] = False
             self._save_locked()
             return _public_record(target)
 

@@ -122,7 +122,19 @@ _LIST_COLS = (
     "id, op_id, ts_epoch, ts, category, toolset, tool, action, project, path, "
     "workspace_mode, actor, client_name, session_id, token_label, token_prefix, "
     "role, is_local, client_ip, client_origin, client_host, ok, duration_ms, "
-    "step_count, args_summary, detail"
+    "step_count, args_summary, detail, "
+    "COALESCE(req_bytes, 0) AS req_bytes, COALESCE(resp_bytes, 0) AS resp_bytes, "
+    "COALESCE(wire_bytes, 0) AS wire_bytes, COALESCE(image_bytes, 0) AS image_bytes, "
+    "COALESCE(error_code, '') AS error_code, COALESCE(client_family, '') AS client_family"
+)
+
+_TELEMETRY_MIGRATIONS = (
+    ("req_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ("resp_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ("wire_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ("image_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    ("error_code", "TEXT NOT NULL DEFAULT ''"),
+    ("client_family", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -331,6 +343,19 @@ class McpAuditStore:
         with self._db_lock:
             with self.conn:
                 self.conn.executescript(_SCHEMA_SQL)
+                existing_cols = {
+                    str(r[1])
+                    for r in self.conn.execute("PRAGMA table_info(mcp_op_logs)").fetchall()
+                }
+                for col_name, col_def in _TELEMETRY_MIGRATIONS:
+                    if col_name not in existing_cols:
+                        self.conn.execute(
+                            f"ALTER TABLE mcp_op_logs ADD COLUMN {col_name} {col_def}"
+                        )
+                self.conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_mcp_op_logs_client_ts "
+                    "ON mcp_op_logs(client_family, ts_epoch DESC)"
+                )
 
     def _refresh_total_locked(self) -> int:
         row = self.conn.execute("SELECT COUNT(*) FROM mcp_op_logs").fetchone()
@@ -401,6 +426,12 @@ class McpAuditStore:
                     "",
                     redact_text(item.get("detail") or "", 260),
                     "{}",
+                    0,
+                    0,
+                    0,
+                    0,
+                    "" if item.get("ok") else "INTERNAL_ERROR",
+                    "",
                 ))
             with self.conn:
                 if rows_to_insert:
@@ -410,8 +441,9 @@ class McpAuditStore:
                             op_id, ts_epoch, ts, category, toolset, tool, action, project, path,
                             workspace_mode, actor, client_name, session_id, token_label, token_prefix,
                             role, is_local, client_ip, client_origin, client_host, ok, duration_ms,
-                            step_count, args_summary, detail, meta_json
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            step_count, args_summary, detail, meta_json,
+                            req_bytes, resp_bytes, wire_bytes, image_bytes, error_code, client_family
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         rows_to_insert,
                     )
@@ -432,8 +464,9 @@ class McpAuditStore:
                             op_id, ts_epoch, ts, category, toolset, tool, action, project, path,
                             workspace_mode, actor, client_name, session_id, token_label, token_prefix,
                             role, is_local, client_ip, client_origin, client_host, ok, duration_ms,
-                            step_count, args_summary, detail, meta_json
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            step_count, args_summary, detail, meta_json,
+                            req_bytes, resp_bytes, wire_bytes, image_bytes, error_code, client_family
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         params,
                     )
@@ -623,6 +656,12 @@ class McpAuditStore:
             redact_text(op.get("argsSummary") or "", 260),
             redact_text(op.get("detail") or "", 260),
             meta_str,
+            max(0, int(op.get("reqBytes") or 0)),
+            max(0, int(op.get("respBytes") or 0)),
+            max(0, int(op.get("wireBytes") or 0)),
+            max(0, int(op.get("imageBytes") or 0)),
+            redact_text(op.get("errorCode") or "", 40),
+            redact_text(op.get("clientFamily") or "", 32),
         )
 
         if self._closed:
@@ -689,6 +728,12 @@ class McpAuditStore:
             "stepCount": int(r["step_count"] or 0),
             "argsSummary": r["args_summary"],
             "detail": r["detail"],
+            "reqBytes": int(r["req_bytes"] or 0),
+            "respBytes": int(r["resp_bytes"] or 0),
+            "wireBytes": int(r["wire_bytes"] or 0),
+            "imageBytes": int(r["image_bytes"] or 0),
+            "errorCode": str(r["error_code"] or ""),
+            "clientFamily": str(r["client_family"] or ""),
         }
         if include_meta:
             try:
@@ -941,6 +986,88 @@ class McpAuditStore:
                 "ok": bool(r["ok"]),
                 "duration_ms": float(r["duration_ms"] or 0.0),
                 "detail": str(r["detail"] or ""),
+            }
+            for r in rows[:cap]
+        ]
+        return out, truncated
+
+    def query_telemetry_rows(
+        self,
+        *,
+        cutoff_epoch: float,
+        project: str = "",
+        tool: str = "",
+        client_family: str = "",
+        scope: str = "all",
+        include_http: bool = False,
+        limit: int = 25000,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return bounded rich operation rows for telemetry profiling."""
+        self.flush(timeout=2.0)
+        cap = max(1, min(int(limit or 25000), 50000))
+        clauses = ["ts_epoch >= ?"]
+        params: list[Any] = [float(cutoff_epoch)]
+        if not include_http:
+            clauses.append("tool != 'mcp_http'")
+        proj_f = str(project or "").strip()
+        if proj_f and proj_f.lower() != "all":
+            clauses.append("project = ?")
+            params.append(proj_f)
+        tool_f = str(tool or "").strip()
+        if tool_f and tool_f.lower() != "all":
+            clauses.append("tool = ?")
+            params.append(tool_f)
+        cf_f = str(client_family or "").strip().lower()
+        if cf_f and cf_f != "all":
+            clauses.append("LOWER(COALESCE(client_family, '')) = ?")
+            params.append(cf_f)
+        sc_f = str(scope or "all").strip().lower()
+        if sc_f == "remote":
+            clauses.append("is_local = 0")
+        elif sc_f == "local":
+            clauses.append("is_local = 1")
+        where_sql = " AND ".join(clauses)
+        with self._db_lock:
+            rows = self.conn.execute(
+                f"""
+                SELECT ts_epoch, ts, tool, toolset, category, project, path,
+                       client_name, COALESCE(client_family, '') AS client_family,
+                       session_id, is_local, ok, duration_ms,
+                       COALESCE(req_bytes, 0) AS req_bytes,
+                       COALESCE(resp_bytes, 0) AS resp_bytes,
+                       COALESCE(wire_bytes, 0) AS wire_bytes,
+                       COALESCE(image_bytes, 0) AS image_bytes,
+                       COALESCE(error_code, '') AS error_code,
+                       detail, args_summary
+                FROM mcp_op_logs
+                WHERE {where_sql}
+                ORDER BY id DESC LIMIT ?
+                """,
+                [*params, cap + 1],
+            ).fetchall()
+        truncated = len(rows) > cap
+        out = [
+            {
+                "ts_epoch": float(r["ts_epoch"] or 0.0),
+                "ts": str(r["ts"] or ""),
+                "tool": str(r["tool"] or ""),
+                "toolset": str(r["toolset"] or ""),
+                "category": str(r["category"] or ""),
+                "project": str(r["project"] or ""),
+                "path": str(r["path"] or ""),
+                "client_name": str(r["client_name"] or ""),
+                "client_family": str(r["client_family"] or ""),
+                "session_id": str(r["session_id"] or ""),
+                "is_local": bool(r["is_local"]),
+                "ok": bool(r["ok"]),
+                "duration_ms": float(r["duration_ms"] or 0.0),
+                "req_bytes": int(r["req_bytes"] or 0),
+                "resp_bytes": int(r["resp_bytes"] or 0),
+                "wire_bytes": int(r["wire_bytes"] or 0),
+                "image_bytes": int(r["image_bytes"] or 0),
+                "error_code": str(r["error_code"] or ""),
+                "detail": str(r["detail"] or ""),
+                "args_summary": str(r["args_summary"] or ""),
             }
             for r in rows[:cap]
         ]

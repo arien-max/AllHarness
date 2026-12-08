@@ -6,14 +6,18 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import threading
+import time
 
 from . import extensions, http_fast
 
 TEMPLATE = Path(__file__).with_name("cockpit.html")
 THEME_CSS = TEMPLATE.parent / "cockpit" / "commercial-theme.css"
 GLOBAL_PROJECT_JS = TEMPLATE.parent / "cockpit" / "global-project.js"
+GATEWAY_TURBO_JS = TEMPLATE.parent / "cockpit" / "gateway-turbo.js"
 BRAND_CSS = TEMPLATE.parent / "cockpit" / "brand-theme.css"
 # 科技感覆盖层排在基础主题之后：只覆盖令牌与效果，缺失时页面退回基础主题。
 TECH_CSS = TEMPLATE.parent / "cockpit" / "tech-theme.css"
@@ -46,6 +50,7 @@ SKILLS_HUB_CSS = TEMPLATE.parent / "cockpit" / "skills-hub.css"
 SKILLS_HUB_JS = TEMPLATE.parent / "cockpit" / "skills-hub.js"
 MCP_HUB_CSS = TEMPLATE.parent / "cockpit" / "mcp-hub.css"
 MCP_HUB_JS = TEMPLATE.parent / "cockpit" / "mcp-hub.js"
+MCP_TELEMETRY_JS = TEMPLATE.parent / "cockpit" / "mcp-telemetry.js"
 MCP_EXTERNAL_CSS = TEMPLATE.parent / "cockpit" / "mcp-external.css"
 MCP_EXTERNAL_JS = TEMPLATE.parent / "cockpit" / "mcp-external.js"
 CHAT_MCP_PICKER_JS = TEMPLATE.parent / "cockpit" / "chat-mcp-picker.js"
@@ -70,6 +75,8 @@ COLLABORATION_TASK_BANNER_CSS = TEMPLATE.parent / "cockpit" / "collaboration-tas
 COLLABORATION_TASK_BANNER_JS = TEMPLATE.parent / "cockpit" / "collaboration-task-banner.js"
 COLLABORATION_RECOVERY_CSS = TEMPLATE.parent / "cockpit" / "collaboration-recovery.css"
 COLLABORATION_RECOVERY_JS = TEMPLATE.parent / "cockpit" / "collaboration-recovery.js"
+COLLABORATION_SUPERNOVA_CSS = TEMPLATE.parent / "cockpit" / "collaboration-supernova.css"
+COLLABORATION_SUPERNOVA_JS = TEMPLATE.parent / "cockpit" / "collaboration-supernova.js"
 RESEARCH_COCKPIT_CSS = TEMPLATE.parent / "cockpit" / "research-cockpit.css"
 RESEARCH_COCKPIT_JS = TEMPLATE.parent / "cockpit" / "research-cockpit.js"
 KB_HUB_CSS = TEMPLATE.parent / "cockpit" / "kb-hub.css"
@@ -135,8 +142,26 @@ def _stat_mtime(p: Path) -> int:
 
 
 _RENDER_CACHE: dict[str, object] = {"sig": None, "base_html": ""}
+_SHELL_CACHE: dict[str, object] = {"sig": None, "shell_html": "", "manifest": {}}
+_SIG_CACHE: dict[str, object] = {"at": 0.0, "sig": None}
+_SIG_CHECK_TTL = 2.0
+_CACHE_LOCK = threading.Lock()
 _HTTP_PAGE_CACHE = http_fast.PrecompressedPageCache(maxsize=8)
 _HTTP_LOCKED_CACHE = http_fast.PrecompressedPageCache(maxsize=2)
+_ASSET_STORE = http_fast.PrecompressedAssetStore(maxsize=64)
+
+
+def invalidate_cache() -> None:
+    """Force re-stat and rebuild of cockpit HTML & hashed asset bundles."""
+    with _CACHE_LOCK:
+        _SIG_CACHE["at"] = 0.0
+        _SIG_CACHE["sig"] = None
+        _RENDER_CACHE["sig"] = None
+        _RENDER_CACHE["base_html"] = ""
+        _SHELL_CACHE["sig"] = None
+        _SHELL_CACHE["shell_html"] = ""
+        _SHELL_CACHE["manifest"] = {}
+        _ASSET_STORE.clear()
 
 
 def _asset_enabled(path: Path) -> bool:
@@ -150,17 +175,111 @@ def _asset_enabled(path: Path) -> bool:
     return True
 
 
-def _build_base_html() -> str:
-    ext_sig = tuple(sorted(extensions.enabled_extensions()))
-    assets = (
-        TEMPLATE, THEME_CSS, TECH_CSS, BRAND_CSS, CLIENT_DOCK_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS, MCP_EXTERNAL_CSS, COLLABORATION_CSS, COLLABORATION_STREAM_JSON_CSS, COLLABORATION_ROOM_MENU_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS, RESEARCH_COCKPIT_CSS,
-        GLOBAL_PROJECT_JS, HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS, DIALOG_QNAV_JS, CHAT_MCP_PICKER_JS, CLIENT_DOCK_JS, CHAT_STREAM, CHAT_CHAIN_CSS, CHAT_CHAIN_JS, CHAT_CONTEXT, CHAT_PERF_JS, WORKTREE_PANEL, DIFF_REVIEW_JS, REMOTE_APPROVAL_JS, HANDOFF_VIZ, LIVENESS_RADAR_CSS, LIVENESS_RADAR_JS, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS, MCP_EXTERNAL_JS, COLLABORATION_AVATARS_JS, COLLABORATION_CONTEXT_JS, COLLABORATION_COMPACTION_JS, COLLABORATION_WEB_JS, COLLABORATION_CONCURRENT_JS, COLLABORATION_STREAM_JSON_JS, COLLABORATION_LIVE, COLLABORATION_JS, COLLABORATION_PERF_JS, COLLABORATION_ROOM_MENU_JS, COLLABORATION_WAIT_CSS, COLLABORATION_WAIT_JS, COLLABORATION_TASK_BANNER_CSS, COLLABORATION_TASK_BANNER_JS, COLLABORATION_RECOVERY_CSS, COLLABORATION_RECOVERY_JS, RESEARCH_COCKPIT_JS, KB_HUB_CSS, KB_HUB_JS, KB_NOTEBOOK_CSS, KB_NOTEBOOK_JS,
-        DENSITY_CSS, DENSITY_JS, SELECT_ENHANCE_CSS, SELECT_ENHANCE_JS, MANAGED_DEPLOY_CSS, MANAGED_DEPLOY_JS, OPS_JOURNAL_CSS, OPS_JOURNAL_JS, USAGE_TELEMETRY_CSS, USAGE_TELEMETRY_JS,
-        AGENT_TRACE_CSS, AGENT_TRACE_JS, NOTICES_CSS, NOTICES_JS, GATEWAY_RESTART_CSS, GATEWAY_RESTART_JS,
-        PERF_RUNTIME_CSS, PERF_RUNTIME_JS, MOBILE_SHELL_CSS, MOBILE_SHELL_JS, DIALOG_FULLSCREEN_CSS, DIALOG_FULLSCREEN_JS, DIALOG_QNAV_CSS, DIALOG_QNAV_JS, CONTEXT_PYRAMID_CSS, CONTEXT_PYRAMID_JS, LIQUID_SELECT_CSS,
-        I18N_TOGGLE_CSS, I18N_DICT_JS, I18N_RUNTIME_JS,
+def _all_assets() -> tuple[Path, ...]:
+    return (
+        TEMPLATE, THEME_CSS, TECH_CSS, BRAND_CSS, CLIENT_DOCK_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS,
+        SKILLS_HUB_CSS, MCP_HUB_CSS, MCP_EXTERNAL_CSS, COLLABORATION_CSS, COLLABORATION_STREAM_JSON_CSS,
+        COLLABORATION_ROOM_MENU_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS,
+        COLLABORATION_WAIT_CSS, COLLABORATION_TASK_BANNER_CSS, COLLABORATION_RECOVERY_CSS,
+        COLLABORATION_SUPERNOVA_CSS, RESEARCH_COCKPIT_CSS, KB_HUB_CSS, KB_NOTEBOOK_CSS,
+        DENSITY_CSS, SELECT_ENHANCE_CSS, MANAGED_DEPLOY_CSS, OPS_JOURNAL_CSS, USAGE_TELEMETRY_CSS,
+        AGENT_TRACE_CSS, NOTICES_CSS, GATEWAY_RESTART_CSS, PERF_RUNTIME_CSS, LIVENESS_RADAR_CSS,
+        CONTEXT_PYRAMID_CSS, MOBILE_SHELL_CSS, DIALOG_FULLSCREEN_CSS, DIALOG_QNAV_CSS,
+        LIQUID_SELECT_CSS, I18N_TOGGLE_CSS, CHAT_CHAIN_CSS,
+        GATEWAY_TURBO_JS, PERF_RUNTIME_JS, I18N_DICT_JS, I18N_RUNTIME_JS, GLOBAL_PROJECT_JS,
+        HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS, DIALOG_QNAV_JS,
+        CHAT_MCP_PICKER_JS, CLIENT_DOCK_JS, CHAT_STREAM, CHAT_CHAIN_JS, CHAT_CONTEXT, CHAT_PERF_JS,
+        WORKTREE_PANEL, DIFF_REVIEW_JS, REMOTE_APPROVAL_JS, HANDOFF_VIZ, LIVENESS_RADAR_JS,
+        CONTEXT_PYRAMID_JS, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS,
+        SKILLS_HUB_JS, MCP_HUB_JS, MCP_TELEMETRY_JS, MCP_EXTERNAL_JS, COLLABORATION_AVATARS_JS,
+        COLLABORATION_CONTEXT_JS, COLLABORATION_COMPACTION_JS, COLLABORATION_WEB_JS,
+        COLLABORATION_CONCURRENT_JS, COLLABORATION_RECOVERY_JS, COLLABORATION_STREAM_JSON_JS,
+        COLLABORATION_LIVE, COLLABORATION_JS, COLLABORATION_PERF_JS, COLLABORATION_ROOM_MENU_JS,
+        COLLABORATION_WAIT_JS, COLLABORATION_TASK_BANNER_JS, COLLABORATION_SUPERNOVA_JS,
+        RESEARCH_COCKPIT_JS, KB_HUB_JS, KB_NOTEBOOK_JS, DENSITY_JS, SELECT_ENHANCE_JS,
+        MANAGED_DEPLOY_JS, OPS_JOURNAL_JS, USAGE_TELEMETRY_JS, AGENT_TRACE_JS, NOTICES_JS,
+        GATEWAY_RESTART_JS, MOBILE_SHELL_JS, DIALOG_FULLSCREEN_JS,
     )
-    sig = (ext_sig, tuple(_stat_mtime(p) if _asset_enabled(p) else -1 for p in assets))
+
+
+def _current_sig() -> tuple:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _SIG_CACHE["sig"] is not None and (now - float(_SIG_CACHE["at"] or 0.0)) < _SIG_CHECK_TTL:
+            return _SIG_CACHE["sig"]  # type: ignore[return-value]
+    ext_sig = tuple(sorted(extensions.enabled_extensions()))
+    sig = (ext_sig, tuple(_stat_mtime(p) if _asset_enabled(p) else -1 for p in _all_assets()))
+    with _CACHE_LOCK:
+        _SIG_CACHE["at"] = now
+        _SIG_CACHE["sig"] = sig
+    return sig
+
+
+def _read_joined(paths: tuple[Path, ...]) -> bytes:
+    parts: list[str] = []
+    for asset in paths:
+        if not _asset_enabled(asset):
+            continue
+        try:
+            parts.append(asset.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+    return "\n".join(parts).encode("utf-8")
+
+
+def _core_css_assets() -> tuple[Path, ...]:
+    return (
+        THEME_CSS, TECH_CSS, CLIENT_DOCK_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS,
+        SKILLS_HUB_CSS, DENSITY_CSS, SELECT_ENHANCE_CSS, NOTICES_CSS, GATEWAY_RESTART_CSS,
+        PERF_RUNTIME_CSS, LIVENESS_RADAR_CSS, CONTEXT_PYRAMID_CSS, MOBILE_SHELL_CSS,
+        DIALOG_FULLSCREEN_CSS, DIALOG_QNAV_CSS, LIQUID_SELECT_CSS, I18N_TOGGLE_CSS,
+    )
+
+
+def _ext_css_assets() -> tuple[Path, ...]:
+    return (
+        CHAT_CHAIN_CSS, MANAGED_DEPLOY_CSS, OPS_JOURNAL_CSS, USAGE_TELEMETRY_CSS,
+        MCP_HUB_CSS, MCP_EXTERNAL_CSS, COLLABORATION_CSS, COLLABORATION_STREAM_JSON_CSS,
+        COLLABORATION_ROOM_MENU_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS,
+        COLLABORATION_WAIT_CSS, COLLABORATION_TASK_BANNER_CSS, COLLABORATION_RECOVERY_CSS,
+        COLLABORATION_SUPERNOVA_CSS, RESEARCH_COCKPIT_CSS, KB_HUB_CSS, KB_NOTEBOOK_CSS,
+        AGENT_TRACE_CSS,
+    )
+
+
+def _all_js_assets() -> tuple[Path, ...]:
+    return (
+        GATEWAY_TURBO_JS, PERF_RUNTIME_JS, I18N_DICT_JS, I18N_RUNTIME_JS, GLOBAL_PROJECT_JS,
+        HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS,
+        DIALOG_QNAV_JS, CHAT_MCP_PICKER_JS, CLIENT_DOCK_JS, CHAT_STREAM, CHAT_CHAIN_JS,
+        CHAT_CONTEXT, CHAT_PERF_JS, WORKTREE_PANEL, DIFF_REVIEW_JS, REMOTE_APPROVAL_JS,
+        HANDOFF_VIZ, LIVENESS_RADAR_JS, CONTEXT_PYRAMID_JS, CONTEXT_INDEX, TECH_FX,
+        ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS,
+        MCP_TELEMETRY_JS, MCP_EXTERNAL_JS, COLLABORATION_AVATARS_JS, COLLABORATION_CONTEXT_JS,
+        COLLABORATION_COMPACTION_JS, COLLABORATION_WEB_JS, COLLABORATION_CONCURRENT_JS,
+        COLLABORATION_RECOVERY_JS, COLLABORATION_STREAM_JSON_JS, COLLABORATION_LIVE,
+        COLLABORATION_JS, COLLABORATION_PERF_JS, COLLABORATION_ROOM_MENU_JS,
+        COLLABORATION_WAIT_JS, COLLABORATION_TASK_BANNER_JS, COLLABORATION_SUPERNOVA_JS,
+        RESEARCH_COCKPIT_JS, KB_HUB_JS, KB_NOTEBOOK_JS, SELECT_ENHANCE_JS, MANAGED_DEPLOY_JS,
+        OPS_JOURNAL_JS, USAGE_TELEMETRY_JS, AGENT_TRACE_JS, NOTICES_JS, GATEWAY_RESTART_JS,
+        MOBILE_SHELL_JS, DIALOG_FULLSCREEN_JS,
+    )
+
+
+def _read_joined_str(paths: tuple[Path, ...]) -> str:
+    parts: list[str] = []
+    for asset in paths:
+        if not _asset_enabled(asset):
+            continue
+        try:
+            parts.append(asset.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+    return "\n".join(parts)
+
+
+def _build_base_html() -> str:
+    sig = _current_sig()
     if _RENDER_CACHE["sig"] == sig and _RENDER_CACHE["base_html"]:
         return str(_RENDER_CACHE["base_html"])
     try:
@@ -168,28 +287,13 @@ def _build_base_html() -> str:
     except OSError:
         html = FALLBACK
     if "/*__THEME_CSS__*/" in html:
-        css = []
-        for asset in (THEME_CSS, TECH_CSS, CLIENT_DOCK_CSS, CHAT_CHAIN_CSS, COMPRESS_CSS, GATEWAY_SETTINGS_CSS, MANAGED_DEPLOY_CSS, OPS_JOURNAL_CSS, USAGE_TELEMETRY_CSS, SKILLS_HUB_CSS, MCP_HUB_CSS, MCP_EXTERNAL_CSS, COLLABORATION_CSS, COLLABORATION_STREAM_JSON_CSS, COLLABORATION_ROOM_MENU_CSS, COLLABORATION_AVATARS_CSS, COLLABORATION_CONTEXT_CSS, COLLABORATION_WAIT_CSS, COLLABORATION_TASK_BANNER_CSS, COLLABORATION_RECOVERY_CSS, RESEARCH_COCKPIT_CSS, KB_HUB_CSS, KB_NOTEBOOK_CSS, DENSITY_CSS, SELECT_ENHANCE_CSS, AGENT_TRACE_CSS, NOTICES_CSS, GATEWAY_RESTART_CSS, PERF_RUNTIME_CSS, LIVENESS_RADAR_CSS, CONTEXT_PYRAMID_CSS, MOBILE_SHELL_CSS, DIALOG_FULLSCREEN_CSS, DIALOG_QNAV_CSS, LIQUID_SELECT_CSS, I18N_TOGGLE_CSS):
-            if not _asset_enabled(asset):
-                continue
-            try:
-                css.append(asset.read_text(encoding="utf-8"))
-            except OSError:
-                pass
-        if css:
-            html = html.replace("/*__THEME_CSS__*/", "\n".join(css))
+        css_text = _read_joined_str(_core_css_assets() + _ext_css_assets())
+        if css_text:
+            html = html.replace("/*__THEME_CSS__*/", css_text)
     if "/*__CLI_SETUP_JS__*/" in html:
-        parts = []
-        for asset in (PERF_RUNTIME_JS, I18N_DICT_JS, I18N_RUNTIME_JS, GLOBAL_PROJECT_JS, HARNESS_CATALOG, CLI_SETUP, RUN_INSPECTOR, CHAT_CONSOLE, CHAT_CONSOLE_EVENTS, DIALOG_QNAV_JS, CHAT_MCP_PICKER_JS, CLIENT_DOCK_JS, CHAT_STREAM, CHAT_CHAIN_JS, CHAT_CONTEXT, CHAT_PERF_JS, WORKTREE_PANEL, DIFF_REVIEW_JS, REMOTE_APPROVAL_JS, HANDOFF_VIZ, LIVENESS_RADAR_JS, CONTEXT_PYRAMID_JS, CONTEXT_INDEX, TECH_FX, ONBOARDING_GUIDE, COMPRESS_JS, GATEWAY_SETTINGS_JS, SKILLS_HUB_JS, MCP_HUB_JS, MCP_EXTERNAL_JS, COLLABORATION_AVATARS_JS, COLLABORATION_CONTEXT_JS, COLLABORATION_COMPACTION_JS, COLLABORATION_WEB_JS, COLLABORATION_CONCURRENT_JS, COLLABORATION_RECOVERY_JS, COLLABORATION_STREAM_JSON_JS, COLLABORATION_LIVE, COLLABORATION_JS, COLLABORATION_PERF_JS, COLLABORATION_ROOM_MENU_JS, COLLABORATION_WAIT_JS, COLLABORATION_TASK_BANNER_JS, RESEARCH_COCKPIT_JS, KB_HUB_JS, KB_NOTEBOOK_JS, SELECT_ENHANCE_JS, MANAGED_DEPLOY_JS, OPS_JOURNAL_JS, USAGE_TELEMETRY_JS, AGENT_TRACE_JS, NOTICES_JS, GATEWAY_RESTART_JS, MOBILE_SHELL_JS, DIALOG_FULLSCREEN_JS):
-            if not _asset_enabled(asset):
-                continue
-            try:
-                parts.append(asset.read_text(encoding="utf-8"))
-            except OSError:
-                # The inline template stays usable if a deployment omits an optional asset.
-                pass
-        if parts:
-            html = html.replace("/*__CLI_SETUP_JS__*/", "\n".join(parts))
+        js_text = _read_joined_str(_all_js_assets())
+        if js_text:
+            html = html.replace("/*__CLI_SETUP_JS__*/", js_text)
     try:
         # 必须内联在 <head>：首帧前写好 --ui-scale，否则大屏会先按 1 倍绘制再跳变。
         density_js = DENSITY_JS.read_text(encoding="utf-8")
@@ -201,6 +305,121 @@ def _build_base_html() -> str:
     _RENDER_CACHE["sig"] = sig
     _RENDER_CACHE["base_html"] = base
     return base
+
+
+def _build_shell_html() -> tuple[tuple, str]:
+    sig = _current_sig()
+    with _CACHE_LOCK:
+        if _SHELL_CACHE["sig"] == sig and _SHELL_CACHE["shell_html"]:
+            return sig, str(_SHELL_CACHE["shell_html"])
+
+    core_css_bytes = _read_joined_str(_core_css_assets()).encode("utf-8")
+    ext_css_bytes = _read_joined_str(_ext_css_assets()).encode("utf-8")
+
+    core_css_url = ""
+    ext_css_url = ""
+    if core_css_bytes:
+        ch = hashlib.blake2b(core_css_bytes, digest_size=6).hexdigest()
+        core_css_url = f"/_board/assets/cockpit-core.{ch}.css"
+        _ASSET_STORE.put(core_css_url, "text/css; charset=utf-8", core_css_bytes)
+    if ext_css_bytes:
+        eh = hashlib.blake2b(ext_css_bytes, digest_size=6).hexdigest()
+        ext_css_url = f"/_board/assets/cockpit-ext.{eh}.css"
+        _ASSET_STORE.put(ext_css_url, "text/css; charset=utf-8", ext_css_bytes)
+
+    try:
+        html = TEMPLATE.read_text(encoding="utf-8")
+    except OSError:
+        html = FALLBACK
+
+    # Replace /*__THEME_CSS__*/ inside <style> without dropping inline rules that follow it
+    css_links = []
+    if core_css_url:
+        css_links.append(f'<link rel="stylesheet" href="{core_css_url}">')
+    if ext_css_url:
+        css_links.append(
+            f'<link rel="stylesheet" href="{ext_css_url}" media="print" onload="this.media=\'all\'">'
+            f'<noscript><link rel="stylesheet" href="{ext_css_url}"></noscript>'
+        )
+    css_prefix = "\n".join(css_links) + "\n<style>" if css_links else "<style>"
+    for marker in ("<style>\r\n/*__THEME_CSS__*/", "<style>\n/*__THEME_CSS__*/", "<style>/*__THEME_CSS__*/"):
+        if marker in html:
+            html = html.replace(marker, css_prefix, 1)
+            break
+
+    # Extract full closure IIFE (<script>\n(function(){ ... })();\n</script>) into immutable cached JS asset
+    app_js_url = ""
+    start_idx = -1
+    start_offset = 0
+    for start_marker in ("<script>\r\n(function(){", "<script>\n(function(){"):
+        pos = html.find(start_marker)
+        if pos >= 0:
+            start_idx = pos
+            start_offset = len("<script>\r\n") if "\r\n" in start_marker else len("<script>\n")
+            break
+    end_idx = html.rfind("</script>") if start_idx >= 0 else -1
+
+    if start_idx >= 0 and end_idx > start_idx:
+        iife_js = html[start_idx + start_offset : end_idx]
+        iife_js = iife_js.replace("var KEY = __KEY_JS__;", 'var KEY = window.__ALLHARNESS_KEY__ || "";', 1)
+        all_js = _read_joined_str(_all_js_assets())
+        if "/*__CLI_SETUP_JS__*/" in iife_js:
+            iife_js = iife_js.replace("/*__CLI_SETUP_JS__*/", all_js, 1)
+        app_bytes = iife_js.encode("utf-8")
+        jh = hashlib.blake2b(app_bytes, digest_size=6).hexdigest()
+        app_js_url = f"/_board/assets/cockpit-app.{jh}.js"
+        _ASSET_STORE.put(app_js_url, "application/javascript; charset=utf-8", app_bytes)
+        replacement = (
+            '<script>window.__ALLHARNESS_KEY__=__KEY_JS__;</script>\n'
+            f'<script src="{app_js_url}"></script>'
+        )
+        html = html[:start_idx] + replacement + html[end_idx + len("</script>") :]
+
+    preload_tags = []
+    if core_css_url:
+        preload_tags.append(f'<link rel="preload" as="style" href="{core_css_url}">')
+    if ext_css_url:
+        preload_tags.append(f'<link rel="preload" as="style" href="{ext_css_url}">')
+    if app_js_url:
+        preload_tags.append(f'<link rel="preload" as="script" href="{app_js_url}">')
+    try:
+        density_js = DENSITY_JS.read_text(encoding="utf-8")
+    except OSError:
+        density_js = ""
+    ext_js = f"window.__ALLHARNESS_EXTENSIONS__={json.dumps(extensions.describe(), ensure_ascii=False)};"
+    head_inject = "\n".join(preload_tags) + f"\n<script>{ext_js}\n{density_js}</script>"
+    html = html.replace("</head>", head_inject + "\n</head>", 1)
+    shell = _with_brand(html)
+
+    with _CACHE_LOCK:
+        _SHELL_CACHE["sig"] = sig
+        _SHELL_CACHE["shell_html"] = shell
+        _SHELL_CACHE["manifest"] = {
+            "coreCss": core_css_url,
+            "extCss": ext_css_url,
+            "appJs": app_js_url,
+        }
+    return sig, shell
+
+
+def serve_asset(
+    route: str,
+    accept_encoding: str = "",
+    if_none_match: str = "",
+) -> tuple[int, dict[str, str], bytes] | None:
+    """Serve precompressed immutable hashed CSS/JS bundles with 304 support."""
+    _build_shell_html()
+    return _ASSET_STORE.serve(
+        route,
+        accept_encoding=accept_encoding,
+        if_none_match=if_none_match,
+    )
+
+
+def prewarm_bundles() -> None:
+    """Pre-build and pre-compress cockpit shell, asset bundles, and locked page."""
+    _build_shell_html()
+    render_locked_http(accept_encoding="zstd, gzip")
 
 
 def render(key: str) -> bytes:
@@ -216,13 +435,12 @@ def render_http(
     *,
     extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
-    """Return pre-compressed cached cockpit HTML with ETag 304 support."""
-    _build_base_html()
-    sig = _RENDER_CACHE.get("sig")
+    """Return pre-compressed cached lightweight cockpit shell HTML with ETag 304 support."""
+    sig, shell = _build_shell_html()
     ticket_key = str(key or "")
     return _HTTP_PAGE_CACHE.get_or_build(
-        ("cockpit", sig, ticket_key),
-        lambda: render(ticket_key),
+        ("cockpit-shell", sig, ticket_key),
+        lambda: shell.replace("__KEY_JS__", json.dumps(ticket_key, ensure_ascii=False)).encode("utf-8"),
         accept_encoding=accept_encoding,
         if_none_match=if_none_match,
         extra_headers=extra_headers,

@@ -131,6 +131,7 @@ def compile_node_prompt(
     mission: dict[str, Any],
     node: dict[str, Any],
     all_nodes: list[dict[str, Any]],
+    board: Any = None,
 ) -> str:
     """Compile a compact, secret-redacted prompt with upstream outputs and Blackboard context."""
     by_key = {n["key"]: n for n in all_nodes}
@@ -164,6 +165,16 @@ def compile_node_prompt(
 
     if node.get("error"):
         parts.append(f"Previous Failure / Rework Context:\n{autonomy_store.redact_secrets(str(node['error']))[:1000]}")
+
+    if board is not None:
+        try:
+            from . import extensions, kb_curator
+            if extensions.is_enabled("kb"):
+                kb_blk = kb_curator.render_prompt_kb_block(board, str(mission.get("project") or "_global"), objective=f"{mission.get('title') or ''} {node.get('spec') or ''}", max_tokens=200)
+                if kb_blk:
+                    parts.append("Project Knowledge Base (L0):\n" + kb_blk)
+        except Exception:
+            pass
 
     if node["role"] == "review":
         parts.append(
@@ -404,6 +415,13 @@ class AutonomyEngine:
             autonomy_store.append_event(
                 self.storage, mission_id=mid, event_type=f"mission_{final_st}", detail={"summary": summary}
             )
+            if final_st == "completed":
+                try:
+                    from . import extensions, kb_curator
+                    if extensions.is_enabled("kb"):
+                        kb_curator.ingest_autonomy_mission(self.board, mission, nodes, autonomy_store.query_blackboard(self.storage, mid, limit=30))
+                except Exception:
+                    pass
             self._publish("autonomy.mission_done", mid, {"status": final_st, "summary": summary})
             return
 
@@ -787,7 +805,7 @@ class AutonomyEngine:
         did = ""
         mesh = None
         try:
-            prompt = compile_node_prompt(self.storage, mission, claimed_node, all_nodes)
+            prompt = compile_node_prompt(self.storage, mission, claimed_node, all_nodes, board=self.board)
             mesh = agent_mesh.mesh_manager(self.board)
             with self._mission_dispatch_lock(mid):
                 cur_m_now = autonomy_store.get_mission(self.storage, mid)
@@ -1732,7 +1750,7 @@ class AutonomyEngine:
                 pass
             raise
 
-        prompt_ctx = compile_node_prompt(self.storage, mission, claimed, all_nodes)
+        prompt_ctx = compile_node_prompt(self.storage, mission, claimed, all_nodes, board=self.board)
         bb = autonomy_store.query_blackboard(self.storage, claimed["missionId"], limit=15)
         autonomy_store.append_event(
             self.storage,

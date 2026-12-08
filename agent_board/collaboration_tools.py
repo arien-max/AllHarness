@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from . import collaboration_guard, env_compat
+from . import collaboration_guard, collaboration_tool_catalog, env_compat
 from . import collaboration_mcp
 from . import mcp_catalog
 from . import mcp_tool_ergonomics
@@ -35,64 +35,18 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt
 
 MAX_TOOL_RESULT_CHARS = 12000
 MAX_SKILL_READ_CHARS = 24000
-MAX_DIRECT_OPENAI_TOOLS = 68
+MAX_DIRECT_OPENAI_TOOLS = collaboration_tool_catalog.MAX_DIRECT_OPENAI_TOOLS
+DEFAULT_DIRECT_OPENAI_TOOLS = collaboration_tool_catalog.DEFAULT_DIRECT_OPENAI_TOOLS
 DEFAULT_MAX_TOOL_ROUNDS = 16
 MAX_ALLOWED_TOOL_ROUNDS = 32
 DEFAULT_TOOL_TIMEOUT_SEC = 90
 
-TOOLSET_PROFILES: dict[str, tuple[str, ...]] = {
-    "all": mcp_catalog.ALL_TOOLSETS,
-    "dev": mcp_catalog.DEV_TOOLSETS,
-    "readonly": ("core", "board", "workflow", "context", "quant", "fs"),
-}
-
-# 直接作为一级 OpenAI function-calling 暴露的高频网关 MCP 工具（其余全部通过 mcp_search_tools + mcp_call_tool 可达）
-_DIRECT_READ_GATEWAY_TOOLS = (
-    "fs_list",
-    "fs_find",
-    "fs_stat",
-    "fs_read",
-    "fs_read_batch",
-    "fs_search",
-    "git_status",
-    "git_diff",
-    "git_log",
-    "code_symbols",
-    "board_summary",
-    "task_list",
-    "context_pack",
-    "local_http_probe",
-    "mesh_status",
-    "mesh_wait",
-    "wait_agent",
-    "mcp_batch",  # each sub-call independently enforces role/readonly permissions
-    "mcp_tool_health",
-    "quant_audit_code",
-    "quant_audit_metrics",
-    "quant_evidence_card",
-)
-_DIRECT_WRITE_GATEWAY_TOOLS = (
-    "fs_edit",
-    "fs_multi_edit",
-    "fs_write",
-    "fs_patch",
-    "fs_tx_apply",
-    "fs_mkdir",
-    "fs_move",
-    "fs_delete",
-    "code_rename_symbol",
-    "git_commit",
-    "git_branch",
-    "project_check",
-    "task_claim",
-    "task_close",
-    "mesh_dispatch",
-    "mesh_send",
-    "chain_quick",
-)
-_DIRECT_BYPASS_GATEWAY_TOOLS = (
-    "gateway_api_call",
-)
+TOOLSET_PROFILES = collaboration_tool_catalog.TOOLSET_PROFILES
+_DIRECT_READ_GATEWAY_TOOLS = collaboration_tool_catalog._DIRECT_READ_GATEWAY_TOOLS
+_DIRECT_WRITE_GATEWAY_TOOLS = collaboration_tool_catalog._DIRECT_WRITE_GATEWAY_TOOLS
+_DIRECT_BYPASS_GATEWAY_TOOLS = collaboration_tool_catalog._DIRECT_BYPASS_GATEWAY_TOOLS
+_to_openai_tool = collaboration_tool_catalog._to_openai_tool
+_external_tool_alias = collaboration_tool_catalog._external_tool_alias
 
 # 极端毁灭性命令安全红线（即使在最大权限下也拦截明显误操作自毁系统）
 _DANGEROUS_SHELL_PATTERNS = (
@@ -533,8 +487,8 @@ def run_skill_script(
     return {"skillName": skill["name"], "script": rel, **res}
 
 
-def build_skills_prompt_index(board, objective: str, policy: dict[str, Any], *, include_paths: bool = False) -> str:
-    """构建低 Token 的网关全量 Skills 索引提示段（按任务关键词排序，优先展示最相关和置顶 Skills）。"""
+def build_skills_prompt_index(board, objective: str, policy: dict[str, Any], *, include_paths: bool = False, hot_usage_map: dict[str, int] | None = None) -> str:
+    """构建低 Token 的网关全量 Skills 分层索引（置顶 + 常用 + FTS5 最相关 <=8 个，其余按需检索）。"""
     if not policy.get("skillsEnabled", True):
         return ""
     shared_only = policy.get("skillsScope") == "shared"
@@ -553,50 +507,26 @@ def build_skills_prompt_index(board, objective: str, policy: dict[str, Any], *, 
         if not all_items:
             return ""
 
-    obj_tokens = [tok for tok in re.findall(r"[\w\u4e00-\u9fff-]{2,}", str(objective or "").lower()) if len(tok) >= 2][:24]
+    if hot_usage_map is None:
+        try:
+            from . import collaboration_supernova_memory
+            brain = collaboration_supernova_memory.get_supernova_brain(board)
+            hot_usage_map = {x["name"]: x["useCount"] for x in brain.get_top_capabilities("skill", 8)}
+        except Exception:
+            hot_usage_map = {}
 
-    def _score(item: dict[str, Any]) -> tuple[int, int, str]:
-        sid = str(item.get("id") or "").lower()
-        sname = str(item.get("name") or "").lower()
-        is_pin = 1 if (sid in pinned_keys or sname in pinned_keys) else 0
-        hay = f"{sname} {str(item.get('description') or '').lower()}"
-        hits = sum(2 if tok in sname else (1 if tok in hay else 0) for tok in obj_tokens)
-        return (is_pin, hits, sname)
-
-    ranked = sorted(all_items, key=_score, reverse=True)
-    # 按名字去重优先保留高分项（同一 skill 常在多个客户端目录重复安装）
-    deduped: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for item in ranked:
-        nk = str(item.get("name") or item.get("id") or "").strip().lower()
-        if not nk or nk in seen_names:
-            continue
-        seen_names.add(nk)
-        deduped.append(item)
-
-    lines = [
-        f"网关已注册 Skills 全量目录（共注册 {total} 项，去重 {len(deduped)} 个；可调用 `gateway_skills_list` 搜索全部，调用 `gateway_skill_read` 读取完整 SKILL.md 并严格遵循执行"
-        + ("，支持 `gateway_skill_run_script` 执行 Skill 自带脚本" if policy.get("allowSkillScripts") else "")
-        + "）："
-    ]
-    for s in deduped[:28]:
-        desc = re.sub(r"\s+", " ", str(s.get("description") or "")).strip()[:96]
-        src_hint = f" · path={s.get('sourcePath')}" if (include_paths and s.get("sourcePath")) else ""
-        pin_mark = "[置顶] " if (str(s.get("id") or "").lower() in pinned_keys or str(s.get("name") or "").lower() in pinned_keys) else ""
-        lines.append(f"- {pin_mark}`{s.get('name')}` (id={s.get('id')}, {s.get('clientLabel') or s.get('harness') or 'local'}): {desc}{src_hint}")
-    if len(deduped) > 28:
-        lines.append(f"…其余 {len(deduped) - 28} 个已注册 Skill 可通过 `gateway_skills_list(q=...)` 随时按需检索调用。")
-
-    # 展开置顶 Skills 的核心指令摘要
-    if pinned_keys:
-        pinned_blocks: list[str] = []
-        for raw_pin in (policy.get("pinnedSkills") or [])[:4]:
-            det = get_gateway_skill(board, raw_pin)
-            if det and det.get("content"):
-                pinned_blocks.append(f"### 置顶 Skill：{det['name']}\n{det['content'][:2200]}")
-        if pinned_blocks:
-            lines.append("\n".join(pinned_blocks))
-    return "\n".join(lines)
+    from . import collaboration_capability_index
+    return collaboration_capability_index.build_compact_skills_prompt_index(
+        board,
+        all_items,
+        total,
+        objective,
+        policy,
+        hot_usage_map=hot_usage_map,
+        include_paths=include_paths,
+        max_items=8,
+        get_skill_fn=get_gateway_skill,
+    )
 
 
 # ── 安全受控子进程执行（Shell / Python / Skill 脚本共用） ─────────────────────────
@@ -798,7 +728,7 @@ def _read_local_file_safe(raw_path: str, *, start_line: int = 1, end_line: int =
 class _CollabExecContext:
     """进程内直连 AllHarness MCP Catalog 的高权限本机上下文（零 HTTP 往返开销）。"""
 
-    def __init__(self, board, *, project_key: str, agent: str, toolsets: set[str], readonly: bool, collab_full_access: bool):
+    def __init__(self, board, *, project_key: str, agent: str, toolsets: set[str], readonly: bool, collab_full_access: bool, workspace_root_override: str = ""):
         from . import api as board_api
         from . import mcp_http
 
@@ -822,6 +752,7 @@ class _CollabExecContext:
         self.step_recorder = None
         # 显式标记：本机多Agent协作高权限成员允许直接编辑已启用项目的本地工作区
         self.collab_full_access = bool(collab_full_access)
+        self.workspace_root_override = str(workspace_root_override or "").strip()
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         return None
@@ -834,32 +765,10 @@ class _CollabExecContext:
         return nullcontext({})
 
 
-def _to_openai_tool(name: str, description: str, schema: dict[str, Any]) -> dict[str, Any]:
-    clean_schema = dict(schema) if isinstance(schema, dict) else {"type": "object", "properties": {}}
-    if "type" not in clean_schema:
-        clean_schema["type"] = "object"
-    if "properties" not in clean_schema and clean_schema.get("type") == "object":
-        clean_schema["properties"] = {}
-    return {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": str(description or name)[:500],
-            "parameters": clean_schema,
-        },
-    }
-
-
-def _external_tool_alias(server_id: str, tool_name: str) -> str:
-    s = re.sub(r"[^a-zA-Z0-9_-]", "_", server_id)[:20]
-    t = re.sub(r"[^a-zA-Z0-9_-]", "_", tool_name)[:36]
-    return f"ext__{s}__{t}"[:64]
-
-
 class CollabToolRuntime:
     """单次专家调用绑定的统一工具运行时（聚合网关 MCP + 外部 MCP + 全部 Skills + 本地增强工具）。"""
 
-    def __init__(self, service, run: dict[str, Any], expert: dict[str, Any], policy: dict[str, Any]):
+    def __init__(self, service, run: dict[str, Any], expert: dict[str, Any], policy: dict[str, Any], *, workspace_root: str = ""):
         self.service = service
         self.board = service.board
         self.run = run
@@ -868,7 +777,13 @@ class CollabToolRuntime:
         self.registry = collaboration_mcp.get_mcp_registry(self.board)
         bound = run.get("project") if isinstance(run.get("project"), dict) else None
         self.project_key = str((bound or {}).get("key") or "")
-        self.cwd = str((bound or {}).get("rootPath") or getattr(self.board, "repo_root", None) or Path.cwd())
+        ws_override = str(workspace_root or "").strip()
+        if ws_override and Path(ws_override).is_dir():
+            self.cwd = str(Path(ws_override).resolve())
+            self.workspace_root_override = self.cwd
+        else:
+            self.cwd = str((bound or {}).get("rootPath") or getattr(self.board, "repo_root", None) or Path.cwd())
+            self.workspace_root_override = ""
         self.agent_name = re.sub(r"[^A-Za-z0-9_.-]", "-", f"collab-{expert.get('name') or expert.get('id') or 'agent'}")[:40]
         self.mcp_ctx = _CollabExecContext(
             self.board,
@@ -877,6 +792,7 @@ class CollabToolRuntime:
             toolsets=set(policy.get("toolsets") or mcp_catalog.ALL_TOOLSETS),
             readonly=bool(policy.get("readonly")),
             collab_full_access=bool(policy.get("canWrite") and policy.get("allowProjectWrite")),
+            workspace_root_override=self.workspace_root_override,
         )
         self.active_external_servers = self._resolve_external_servers()
         self.external_alias_map: dict[str, tuple[str, str]] = {}
@@ -903,333 +819,18 @@ class CollabToolRuntime:
         return out
 
     def _build_tool_catalog(self) -> None:
-        tools: list[dict[str, Any]] = []
-        policy = self.policy
-
-        # 1) 网关全部 Skills 工具（默认启用）
-        if policy.get("skillsEnabled", True):
-            tools.append(_to_openai_tool(
-                "gateway_skills_list",
-                "搜索/列出网关中已注册的全部 Skills（不限共享，覆盖全部客户端与自定义导入目录）。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "q": {"type": "string", "description": "关键词过滤（名称/描述/路径）"},
-                        "harness": {"type": "string", "description": "按客户端过滤，如 antigravity/claude-code/codex"},
-                        "refresh": {"type": "boolean", "description": "是否强制重新扫描磁盘 Skills"},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
-                    },
-                },
-            ))
-            tools.append(_to_openai_tool(
-                "gateway_skill_read",
-                "读取任意已注册 Skill 的完整 SKILL.md 指导全文与附属脚本/文档清单（支持传 id 或 name）。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "skill": {"type": "string", "description": "Skill 的 ID 或名称（支持模糊匹配）"},
-                    },
-                    "required": ["skill"],
-                },
-            ))
-            tools.append(_to_openai_tool(
-                "gateway_skill_read_asset",
-                "读取指定 Skill 目录内的附属文档或脚本源码（如 references/*.md、scripts/*.py）。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "skill": {"type": "string", "description": "Skill ID 或名称"},
-                        "path": {"type": "string", "description": "相对 Skill 根目录的文件路径"},
-                    },
-                    "required": ["skill", "path"],
-                },
-            ))
-            if policy.get("allowSkillScripts"):
-                tools.append(_to_openai_tool(
-                    "gateway_skill_run_script",
-                    "在绑定项目工作区运行指定 Skill 自带的脚本（.py/.ps1/.sh/.js/.mjs），获取真实执行输出。",
-                    {
-                        "type": "object",
-                        "properties": {
-                            "skill": {"type": "string", "description": "Skill ID 或名称"},
-                            "path": {"type": "string", "description": "Skill 内脚本相对路径"},
-                            "args": {"type": "array", "items": {"type": "string"}, "description": "命令行参数"},
-                        },
-                        "required": ["skill", "path"],
-                    },
-                ))
-
-        # 2) 通用 MCP 元工具（发现与调用网关全部 119 工具 + 所有外部 MCP 服务器工具）
-        if policy.get("mcpEnabled", True):
-            tools.append(_to_openai_tool(
-                "mcp_list_servers",
-                "列出当前已挂载的全部 MCP 服务器（含 AllHarness 网关内置 119 工具与外部 MCP 服务）及其状态。",
-                {"type": "object", "properties": {}},
-            ))
-            tools.append(_to_openai_tool(
-                "mcp_search_tools",
-                "按关键词、服务器或 toolset 检索所有已挂载 MCP 服务器的工具名称、描述与入参 Schema。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "q": {"type": "string", "description": "搜索关键词（留空列出摘要）"},
-                        "server": {"type": "string", "description": "限定服务器 ID（allharness-gateway 或外部 ID）"},
-                        "toolset": {"type": "string", "description": "网关内置 toolset（core/board/workflow/runs/chat/mesh/quant/context/worktrees/deploy/fs）"},
-                        "refresh": {"type": "boolean", "description": "是否实时探测外部 MCP 工具列表"},
-                    },
-                },
-            ))
-            tools.append(_to_openai_tool(
-                "mcp_call_tool",
-                "通用 MCP 调用入口：调用网关内置（allharness-gateway）或任意外部已挂载 MCP 服务器的指定工具。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "server": {"type": "string", "description": "目标 MCP 服务器 ID，默认 allharness-gateway"},
-                        "tool": {"type": "string", "description": "目标工具名称"},
-                        "arguments": {"type": "object", "description": "工具入参 JSON 对象"},
-                    },
-                    "required": ["tool"],
-                },
-            ))
-
-        # 3) 群聊上下文 / 知识库 / 联网工具
-        tools.append(_to_openai_tool(
-            "collab_room_context",
-            "读取本群未截断的完整消息记录、长期记忆与其它专家/任务的原始产出（弥补提示词摘要截断）。",
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["messages", "results", "memory"], "description": "查询类型"},
-                    "taskId": {"type": "string", "description": "kind=results 时可选指定任务 ID"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 40},
-                },
-            },
-        ))
-        tools.append(_to_openai_tool(
-            "collab_recall_archive",
-            "跨会话检索历史压缩无损归档、已结清结论与沉淀的过程技能（SQLite FTS5 BM25）。",
-            {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "检索关键词"},
-                    "scope": {"type": "string", "enum": ["room", "all"], "description": "room=本群，all=跨群全局"},
-                    "kind": {"type": "string", "enum": ["compaction_archive", "run_conclusion", "procedural_skill", ""], "description": "可选过滤类型"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 12},
-                },
-                "required": ["query"],
-            },
-        ))
-        tools.append(_to_openai_tool(
-            "collab_kb_search",
-            "检索网关知识库（项目文档、历史协作结论、排障经验、压缩归档原文）。",
-            {
-                "type": "object",
-                "properties": {
-                    "q": {"type": "string", "description": "搜索关键词"},
-                    "project": {"type": "string", "description": "项目 key（留空自动查当前绑定项目与全局）"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
-                },
-                "required": ["q"],
-            },
-        ))
-        if policy.get("allowKbWrite"):
-            tools.append(_to_openai_tool(
-                "collab_kb_save",
-                "把已验证的高价值发现、架构结论或排障方案沉淀写入网关知识库。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "description": "知识卡标题"},
-                        "content": {"type": "string", "description": "知识正文（Markdown）"},
-                        "tags": {"type": "array", "items": {"type": "string"}},
-                    },
-                    "required": ["title", "content"],
-                },
-            ))
-        if policy.get("allowWeb"):
-            tools.append(_to_openai_tool(
-                "collab_web_search",
-                "通过网关联邦搜索引擎实时联网检索资料与文档。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "搜索词"},
-                        "maxResults": {"type": "integer", "minimum": 1, "maximum": 12},
-                    },
-                    "required": ["query"],
-                },
-            ))
-            tools.append(_to_openai_tool(
-                "collab_web_fetch",
-                "抓取指定网页正文用于实时核查文档或外部数据。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "url": {"type": "string", "description": "http:// 或 https:// URL"},
-                    },
-                    "required": ["url"],
-                },
-            ))
-
-        # 4) 高权限本地执行工具（Shell / Python / 项目外只读文件）
-        if policy.get("allowShell"):
-            tools.append(_to_openai_tool(
-                "collab_shell_exec",
-                "在绑定项目工作区直接执行 Shell 命令（测试、构建、git、脚本等；代码检索与文件读写请优先用 fs_search/fs_find/fs_read_batch/code_symbols/fs_edit，比 PowerShell 快 10–100 倍且零转义报错），返回真实 stdout/stderr/exitCode。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "command": {"type": "string", "description": "要执行的命令"},
-                        "cwd": {"type": "string", "description": "可选子目录或工作目录（默认绑定项目根目录）"},
-                        "timeoutSec": {"type": "integer", "minimum": 5, "maximum": 240},
-                    },
-                    "required": ["command"],
-                },
-            ))
-        if policy.get("allowPython"):
-            tools.append(_to_openai_tool(
-                "collab_python_exec",
-                "在绑定项目工作区直接运行 Python 代码（数据分析、量化回测复算、脚本验证），返回 stdout/stderr/exitCode。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "code": {"type": "string", "description": "完整 Python 代码"},
-                        "timeoutSec": {"type": "integer", "minimum": 5, "maximum": 240},
-                    },
-                    "required": ["code"],
-                },
-            ))
-        if policy.get("allowLocalRead"):
-            tools.append(_to_openai_tool(
-                "collab_read_local_file",
-                "读取本机任意非敏感文本文件（含项目外文档、Skill 文件、日志等，自动拦截密钥目录）。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "文件绝对路径"},
-                        "startLine": {"type": "integer", "minimum": 1},
-                        "endLine": {"type": "integer", "minimum": 1},
-                    },
-                    "required": ["path"],
-                },
-            ))
-
-        # 5) 网关内置 MCP 精选直出工具（其余仍可通过 mcp_call_tool 调全量 119 个）
-        if policy.get("useGatewayMcp"):
-            vis = mcp_catalog.visible_tools("operator", self.mcp_ctx.toolsets, readonly=self.mcp_ctx.readonly)
-            self.gateway_visible_by_name = {t.name: t for t in vis}
-            direct_names: list[str] = list(_DIRECT_READ_GATEWAY_TOOLS)
-            if policy.get("canWrite"):
-                direct_names.extend(_DIRECT_WRITE_GATEWAY_TOOLS)
-            if policy.get("isBypass"):
-                direct_names.extend(_DIRECT_BYPASS_GATEWAY_TOOLS)
-            for tname in direct_names:
-                t_obj = self.gateway_visible_by_name.get(tname)
-                if t_obj is not None and len(tools) < MAX_DIRECT_OPENAI_TOOLS:
-                    tools.append(_to_openai_tool(t_obj.name, f"[Gateway MCP] {t_obj.description}", t_obj.schema))
-
-        # 6) 外部已连接 MCP 工具直接展平暴露（在配额内直接作为一级工具，超出配额通过 mcp_search_tools/mcp_call_tool 调用）
-        for srv in self.active_external_servers:
-            sid = str(srv["id"])
-            cached_tools = srv.get("tools") or []
-            if not cached_tools and srv.get("probeStatus") == "idle":
-                try:
-                    probed = self.registry.probe_server(sid, force=False)
-                    cached_tools = probed.get("tools") or []
-                except Exception:
-                    cached_tools = []
-            for t in cached_tools:
-                if len(tools) >= MAX_DIRECT_OPENAI_TOOLS:
-                    break
-                tname = str(t.get("name") or "")
-                if not tname:
-                    continue
-                alias = _external_tool_alias(sid, tname)
-                if alias in self.external_alias_map:
-                    continue
-                self.external_alias_map[alias] = (sid, tname)
-                tools.append(_to_openai_tool(
-                    alias,
-                    f"[External MCP:{srv.get('name') or sid}] {t.get('description') or tname}",
-                    t.get("inputSchema") or {"type": "object", "properties": {}},
-                ))
-
-        if bool(policy.get("allowWeb")) and bool((self.run or {}).get("webResearch")):
-            tools.append(_to_openai_tool(
-                "web_search",
-                "按需联网检索公开网页、论文、技术文档与最新动态。仅当本地项目/知识库缺乏外部事实时调用；严禁对纯本地代码或本地数据库问题盲目联网。",
-                {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "精准检索词"},
-                        "max_results": {"type": "integer", "minimum": 1, "maximum": 8},
-                    },
-                    "required": ["query"],
-                },
-            ))
-
-        self.openai_tools = sorted(tools, key=lambda t: str((t.get("function") or {}).get("name") or ""))
+        collaboration_tool_catalog.build_tool_catalog(self)
 
     def has_tools(self) -> bool:
         return bool(self.openai_tools)
 
     def build_prompt_capability_block(self, objective: str, *, include_skill_paths: bool = False) -> str:
-        room_budget = int(((self.run.get("room") or {}).get("tokenBudget")) or 524288)
-        # 紧预算房间（如 ≤24K）只注入超精简 1 行能力声明，具体工具/Skills 通过工具按需检索，避免挤占任务上下文
-        if room_budget <= 24000:
-            if not self.policy.get("mcpEnabled") and not self.policy.get("skillsEnabled"):
-                return ""
-            return "已启用 MCP 与网关全量 Skills（可用 mcp_search_tools / gateway_skills_list 按需检索调用）。"
-        parts: list[str] = []
-        perm = self.policy["permissionMode"]
-        if self.policy["isBypass"]:
-            parts.append(
-                "【已授予最高协作权限（Bypass · 全权执行）】可调用所有已挂载 MCP 工具、读取并执行网关注册的全部 Skills、"
-                "读写绑定项目工作区、运行 Shell/Python 取证、读写知识库及联网核验；优先用真实工具取证，严禁编造。"
-            )
-        elif self.policy["canWrite"]:
-            parts.append(
-                "【已授予工作区读写权限（Read-Write）】可调用已挂载 MCP 工具、网关全部 Skills、读写绑定项目代码并运行测试取证。"
-            )
-        elif perm == "read-only":
-            parts.append(
-                "【只读研究权限（Read-Only）】可调用只读 MCP 工具与读取网关全部 Skills 取证；禁止写入或执行写操作。"
-            )
-        else:
-            parts.append(
-                "【默认协作权限】可调用已挂载 MCP 工具与网关全部 Skills 深度取证。"
-            )
-
-        if self.policy.get("mcpEnabled"):
-            srv_lines = []
-            if self.policy.get("useGatewayMcp"):
-                srv_lines.append(
-                    f"- `allharness-gateway`（内置进程内直连，可用 {len(self.gateway_visible_by_name)} 工具；"
-                    "随时可用 `mcp_search_tools` + `mcp_call_tool` 调用全部工具）"
-                )
-            for s in self.active_external_servers:
-                srv_lines.append(
-                    f"- `{s['id']}` ({s.get('name')}, {s.get('transport')}, 工具数={s.get('toolCount') or 0})"
-                )
-            if srv_lines:
-                parts.append("已挂载 MCP 服务器：\n" + "\n".join(srv_lines))
-
-        skills_block = build_skills_prompt_index(self.board, objective, self.policy, include_paths=include_skill_paths)
-        if skills_block:
-            parts.append(skills_block)
-        return "\n\n".join(parts)
+        return collaboration_tool_catalog.build_prompt_capability_block(
+            self, objective, include_skill_paths=include_skill_paths
+        )
 
     def build_text_fallback_protocol_hint(self) -> str:
-        """当上游 OpenAI 代理不支持原生 `tools` 字段时，自动降级为结构化 `<mcp_call>` 协议。"""
-        names = [t["function"]["name"] for t in self.openai_tools[:40]]
-        return (
-            "\n\n【工具调用文本协议（当前模型接口不支持原生 function calling，已自动启用兼容模式）】\n"
-            "如需调用工具，请在回复中输出一个或多个如下标签（不要包裹在 markdown 代码块中）：\n"
-            '<mcp_call>{"tool":"工具名","arguments":{...}}</mcp_call>\n'
-            "系统执行后会把真实工具返回注入下一轮对话，直到你不再输出 `<mcp_call>` 并给出最终结果。\n"
-            "当前可用工具：" + ", ".join(names)
-        )
+        return collaboration_tool_catalog.build_text_fallback_protocol_hint(self)
 
     def execute_tool_call(self, tool_name: str, arguments: dict[str, Any] | None, *, cancel_event: threading.Event | None = None) -> tuple[str, bool, str]:
         """执行任意工具并返回 `(result_text, is_error, display_source)`。"""
@@ -1264,21 +865,42 @@ class CollabToolRuntime:
                 from . import collaboration_hermes
                 return collaboration_hermes.execute_recall_archive_tool(self.board, self.run, args)
 
+            if name in ("supernova_god_search", "supernova_room_digest", "supernova_memory_manage"):
+                from . import collaboration_supernova
+                return collaboration_supernova.execute_supernova_tool(
+                    self.board,
+                    getattr(self.service, "store", None),
+                    getattr(self.service, "supernova_brain", None),
+                    self.run,
+                    name,
+                    args,
+                )
+
             # ── Skills 工具 ──
             if name == "gateway_skills_list":
                 if not self.policy.get("skillsEnabled", True):
                     return "当前成员未开启 Skills 调用权限", True, "Skills"
+                q_kw = str(args.get("q") or "").strip()
                 res = list_all_gateway_skills(
                     self.board,
-                    q=str(args.get("q") or ""),
+                    q="" if q_kw else q_kw,
                     harness=str(args.get("harness") or ""),
                     shared_only=(self.policy.get("skillsScope") == "shared"),
                     refresh=bool(args.get("refresh")),
-                    limit=int(args.get("limit") or 60),
+                    limit=500 if q_kw else int(args.get("limit") or 60),
                 )
+                items_out = res["items"]
+                if q_kw:
+                    from . import collaboration_capability_index
+                    sn_brain = getattr(self.service, "supernova_brain", None)
+                    hot_sk = {x["name"]: x["useCount"] for x in sn_brain.get_top_capabilities("skill", 12)} if sn_brain is not None else {}
+                    pins = {x.lower() for x in (self.policy.get("pinnedSkills") or [])}
+                    items_out = collaboration_capability_index.search_gateway_skills(
+                        items_out, q_kw, pinned_keys=pins, hot_usage_map=hot_sk, limit=int(args.get("limit") or 30)
+                    )
                 compact = {
                     "totalRegistered": res["totalRegistered"],
-                    "matched": res["matched"],
+                    "matched": len(items_out) if q_kw else res["matched"],
                     "byClient": res["byClient"],
                     "items": [
                         {
@@ -1289,7 +911,7 @@ class CollabToolRuntime:
                             "shared": bool(x.get("shared")),
                             "description": str(x.get("description") or "")[:180],
                         }
-                        for x in res["items"]
+                        for x in items_out
                     ],
                 }
                 return _json_clip(compact), False, "Gateway Skills"
@@ -1301,6 +923,9 @@ class CollabToolRuntime:
                 det = get_gateway_skill(self.board, target)
                 if not det:
                     return f"未找到已注册 Skill: {target}（请先用 gateway_skills_list 检索准确名称）", True, "Gateway Skills"
+                sn_brain = getattr(self.service, "supernova_brain", None)
+                if sn_brain is not None and det.get("name"):
+                    sn_brain.record_capability_usage("skill", str(det["name"]))
                 return _json_clip(det, limit=MAX_SKILL_READ_CHARS), False, f"Skill:{det['name']}"
 
             if name == "gateway_skill_read_asset":
@@ -1321,6 +946,10 @@ class CollabToolRuntime:
                     timeout_sec=timeout,
                     cancel_event=cancel_event,
                 )
+                if res.get("ok") and res.get("skillName"):
+                    sn_brain = getattr(self.service, "supernova_brain", None)
+                    if sn_brain is not None:
+                        sn_brain.record_capability_usage("skill", str(res["skillName"]))
                 return _json_clip(res), not bool(res.get("ok")), f"SkillScript:{res.get('skillName')}"
 
             # ── MCP 通用元工具 ──
@@ -1343,8 +972,14 @@ class CollabToolRuntime:
                 if not target_tool:
                     return "mcp_call_tool 缺少 tool 参数", True, "MCP"
                 if srv == collaboration_mcp.BUILTIN_SERVER_ID:
-                    return self._exec_gateway_mcp_tool(target_tool, t_args)
-                return self._exec_external_mcp_tool(srv, target_tool, t_args, cancel_event=cancel_event)
+                    out_t, is_e, src_l = self._exec_gateway_mcp_tool(target_tool, t_args)
+                else:
+                    out_t, is_e, src_l = self._exec_external_mcp_tool(srv, target_tool, t_args, cancel_event=cancel_event)
+                if not is_e:
+                    sn_brain = getattr(self.service, "supernova_brain", None)
+                    if sn_brain is not None:
+                        sn_brain.record_capability_usage("mcp", target_tool)
+                return out_t, is_e, src_l
 
             # ── 群聊 / 知识库 / 联网 ──
             if name == "collab_room_context":
@@ -1417,11 +1052,21 @@ class CollabToolRuntime:
             # ── 外部 MCP 展平别名 ──
             if name in self.external_alias_map:
                 srv_id, orig_tool = self.external_alias_map[name]
-                return self._exec_external_mcp_tool(srv_id, orig_tool, args, cancel_event=cancel_event)
+                out_t, is_e, src_l = self._exec_external_mcp_tool(srv_id, orig_tool, args, cancel_event=cancel_event)
+                if not is_e:
+                    sn_brain = getattr(self.service, "supernova_brain", None)
+                    if sn_brain is not None:
+                        sn_brain.record_capability_usage("mcp", orig_tool)
+                return out_t, is_e, src_l
 
             # ── 网关内置 MCP 工具 ──
             if name in self.gateway_visible_by_name:
-                return self._exec_gateway_mcp_tool(name, args)
+                out_t, is_e, src_l = self._exec_gateway_mcp_tool(name, args)
+                if not is_e:
+                    sn_brain = getattr(self.service, "supernova_brain", None)
+                    if sn_brain is not None:
+                        sn_brain.record_capability_usage("mcp", name)
+                return out_t, is_e, src_l
 
             return f"未知或无权调用的工具: {name}（可用 mcp_search_tools 或 gateway_skills_list 查询）", True, "Unknown"
         except Exception as exc:
@@ -1469,55 +1114,27 @@ class CollabToolRuntime:
         return text_out, is_err, f"MCP:{server_id}/{tool_name}"
 
     def _exec_mcp_search_tools(self, args: dict[str, Any]) -> str:
-        ql = str(args.get("q") or "").strip().lower()
+        from . import collaboration_capability_index
+
+        ql = str(args.get("q") or "").strip()
         srv_filter = str(args.get("server") or "").strip()
         ts_filter = str(args.get("toolset") or "").strip().lower()
         refresh = bool(args.get("refresh"))
-        hits: list[dict[str, Any]] = []
-
-        if self.policy.get("useGatewayMcp") and (not srv_filter or srv_filter == collaboration_mcp.BUILTIN_SERVER_ID):
-            for t in self.gateway_visible_by_name.values():
-                if ts_filter and t.toolset.lower() != ts_filter:
-                    continue
-                if ql:
-                    hay = f"{t.name} {t.title} {t.toolset} {t.description}".lower()
-                    if not all(tok in hay for tok in ql.split()):
-                        continue
-                hits.append({
-                    "server": collaboration_mcp.BUILTIN_SERVER_ID,
-                    "tool": t.name,
-                    "toolset": t.toolset,
-                    "readOnly": bool(t.annotations.get("readOnlyHint")),
-                    "description": t.description[:220],
-                    "required": (t.schema or {}).get("required") or [],
-                    "properties": list(((t.schema or {}).get("properties") or {}).keys())[:15],
-                })
-
-        for srv in self.active_external_servers:
-            sid = srv["id"]
-            if srv_filter and srv_filter != sid:
-                continue
-            try:
-                probed = self.registry.probe_server(sid, force=refresh)
-                ext_tools = probed.get("tools") or []
-            except Exception:
-                ext_tools = srv.get("tools") or []
-            for t in ext_tools:
-                tname = str(t.get("name") or "")
-                tdesc = str(t.get("description") or "")
-                if ql:
-                    hay = f"{sid} {srv.get('name')} {tname} {tdesc}".lower()
-                    if not all(tok in hay for tok in ql.split()):
-                        continue
-                sch = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}
-                hits.append({
-                    "server": sid,
-                    "tool": tname,
-                    "description": tdesc[:220],
-                    "required": sch.get("required") or [],
-                    "properties": list((sch.get("properties") or {}).keys())[:15],
-                })
-        return _json_clip({"total": len(hits), "items": hits[:40]})
+        sn_brain = getattr(self.service, "supernova_brain", None)
+        hot_mcp = {x["name"]: x["useCount"] for x in sn_brain.get_top_capabilities("mcp", 12)} if sn_brain is not None else {}
+        hits = collaboration_capability_index.search_mcp_tools(
+            self.gateway_visible_by_name if self.policy.get("useGatewayMcp") else {},
+            self.active_external_servers,
+            ql,
+            server_filter=srv_filter,
+            toolset_filter=ts_filter,
+            hot_usage_map=hot_mcp,
+            registry=self.registry,
+            refresh=refresh,
+            limit=30,
+        )
+        promoted = collaboration_tool_catalog.promote_discovered_tools(self, hits, max_add=6)
+        return _json_clip({"total": len(hits), "items": hits[:40], "activatedTools": promoted})
 
     def _exec_room_context(self, args: dict[str, Any]) -> str:
         kind = str(args.get("kind") or "results").strip().lower()
@@ -1572,9 +1189,10 @@ class CollabToolRuntime:
             {"title": title, "summary": summary, "body": content, "tags": tags, "category": cat},
             actor=self.agent_name,
             harness="collaboration",
-            is_operator=True,
+            is_operator=False,
+            allow_global_candidate=True,
         )
-        return _json_clip({"ok": True, "item": res.get("entry") or res})
+        return _json_clip({"ok": True, "action": res.get("action"), "item": res.get("item") or res})
 
 
 def _json_clip(obj: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
@@ -1692,8 +1310,12 @@ def run_api_tool_loop(
     api_guard = collaboration_guard.ApiLoopGuard(max_tools=max(24, max_rounds * 6))
     force_converge_reason = ""
     pending_pivot_detail: dict[str, Any] | None = None
-    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
     seen_call_counts: dict[str, int] = {}
+    sn_fail_state: dict[str, Any] = {}
+    from . import collaboration_supernova_correction as _sn_corr
+    _sn_brain = getattr(service, "supernova_brain", None)
+    _sn_sched = getattr(service, "supernova_scheduler", None)
     room_id = str(run.get("roomId") or "")
     run_id = str(run.get("id") or "")
     last_response: dict[str, Any] = {}
@@ -1707,6 +1329,13 @@ def run_api_tool_loop(
                     total_usage[k] += int(u[k])
                 except (TypeError, ValueError):
                     pass
+        try:
+            from . import openai_api
+            c_tok = openai_api.extract_cached_tokens(u)
+            if c_tok > 0:
+                total_usage["cached_tokens"] += c_tok
+        except Exception:
+            pass
 
     def _call_model(allow_tools: bool, override_max_tokens: int | None = None) -> dict[str, Any]:
         nonlocal use_native_tools, text_fallback_mode
@@ -1723,18 +1352,35 @@ def run_api_tool_loop(
             call_kwargs["tools"] = tool_runtime.openai_tools
             call_kwargs["tool_choice"] = "auto"
 
-        from . import collaboration_hermes, collaboration_horizon
-        compacted_msgs, saved_c = collaboration_horizon.microcompact_tool_messages(
-            messages,
-            archive_fn=lambda tn, body: collaboration_hermes.archive_microcompacted_tool(
-                service.board, room_id, run_id, step_key, tn, body
-            ),
+        from . import collaboration_hermes, collaboration_horizon, openai_api
+        room_bgt_mc = int((run.get("room") or {}).get("tokenBudget") or 524288)
+        prov_ctx = int(provider.get("contextTokens") or 128000)
+        est_tok = openai_api._estimate_messages_tokens(messages, tools=call_kwargs.get("tools"))
+        should_mc = (
+            collaboration_horizon.should_run_microcompact(
+                messages, room_token_budget=room_bgt_mc, context_tokens=prov_ctx, estimated_tokens=est_tok
+            )
+            if hasattr(collaboration_horizon, "should_run_microcompact")
+            else True
         )
-        if len(compacted_msgs) == len(messages):
-            messages[:] = compacted_msgs
-        if saved_c > 0:
-            with service.lock:
-                run["microcompactSavedChars"] = int(run.get("microcompactSavedChars") or 0) + saved_c
+        if should_mc:
+            compacted_msgs, saved_c = collaboration_horizon.microcompact_tool_messages(
+                messages,
+                archive_fn=lambda tn, body: collaboration_hermes.archive_microcompacted_tool(
+                    service.board, room_id, run_id, step_key, tn, body
+                ),
+                aggressive=(est_tok >= int(prov_ctx * 0.85)),
+            )
+            if len(compacted_msgs) == len(messages):
+                messages[:] = compacted_msgs
+            if saved_c > 0:
+                with service.lock:
+                    run["microcompactSavedChars"] = int(run.get("microcompactSavedChars") or 0) + saved_c
+            est_tok = openai_api._estimate_messages_tokens(messages, tools=call_kwargs.get("tools"))
+        if est_tok >= int(prov_ctx * 0.90) and len(messages) > 4:
+            # 接近模型硬窗口时裁剪中间历史轮次，保留 system/user 与最近一轮，防爆窗崩溃
+            messages[:] = [messages[0], messages[1], *messages[-2:]]
+        overflow_retried = False
         for net_try in range(3):
             try:
                 if callable(on_round_reset):
@@ -1760,7 +1406,30 @@ def run_api_tool_loop(
                     call_kwargs.pop("tool_choice", None)
                     messages[0] = {"role": "system", "content": system_prompt + tool_runtime.build_text_fallback_protocol_hint()}
                     return stream_fn(provider, messages, **call_kwargs)
-                if isinstance(user_content, list) and any(tok in msg_low for tok in ("image_url", "image", "vision", "multimodal", "content must be", "expected a string", "invalid_type", "unsupported", "上下文窗口")):
+                is_ctx_overflow = any(tok in msg_low for tok in ("上下文窗口", "context length", "maximum context", "too large", "413", "token limit"))
+                if is_ctx_overflow and not overflow_retried:
+                    overflow_retried = True
+                    compacted_msgs, saved_c = collaboration_horizon.microcompact_tool_messages(
+                        messages,
+                        archive_fn=lambda tn, body: collaboration_hermes.archive_microcompacted_tool(
+                            service.board, room_id, run_id, step_key, tn, body
+                        ),
+                        aggressive=True,
+                    )
+                    if len(compacted_msgs) == len(messages):
+                        messages[:] = compacted_msgs
+                    if saved_c > 0:
+                        with service.lock:
+                            run["microcompactSavedChars"] = int(run.get("microcompactSavedChars") or 0) + saved_c
+                    if len(messages) > 4:
+                        messages[:] = [messages[0], messages[1], *messages[-2:]]
+                    call_kwargs.pop("tools", None)
+                    call_kwargs.pop("tool_choice", None)
+                    messages.append({"role": "user", "content": "上下文已接近模型窗口上限，已自动压缩历史工具输出；请停止调用工具并立即基于已有证据输出最终结论。"})
+                    if callable(on_round_reset):
+                        on_round_reset()
+                    return stream_fn(provider, messages, **call_kwargs)
+                if isinstance(user_content, list) and any(tok in msg_low for tok in ("image_url", "image", "vision", "multimodal", "content must be", "expected a string", "invalid_type", "unsupported")):
                     text_only = next((b.get("text") for b in user_content if isinstance(b, dict) and b.get("type") == "text"), "")
                     messages[1] = {
                         "role": "user",
@@ -1792,6 +1461,10 @@ def run_api_tool_loop(
                 with service.lock:
                     run.setdefault("handoffEvents", []).append({"step": step_key, "expertId": expert_id, "handoffNo": api_handoffs, "at": time.time()})
                 messages = [{"role": "system", "content": effective_system}, {"role": "user", "content": ho_prompt}]
+                collaboration_tool_catalog.reset_promoted_tools(tool_runtime)
+                api_guard = collaboration_guard.ApiLoopGuard(max_tools=max(24, max_rounds * 6))
+                sn_fail_state.clear()
+                seen_call_counts.clear()
                 round_idx = 0
                 effective_max_rounds = min(effective_max_rounds, 6)
                 continue
@@ -1880,11 +1553,13 @@ def run_api_tool_loop(
 
         prefetched_ro: dict[int, tuple[str, bool, str, float]] = {}
         if len(tool_calls) >= 2 and not force_converge_reason and pending_pivot_detail is None:
-            ro_builtin = {"collab_kb_search", "collab_room_context", "collab_recall_archive", "collab_read_local_file", "mcp_list_servers", "mcp_search_tools", "gateway_skills_list", "gateway_skill_read", "gateway_skill_read_asset", "web_search", "collab_web_search", "collab_web_fetch"}
+            ro_builtin = {"collab_kb_search", "collab_room_context", "collab_recall_archive", "collab_read_local_file", "mcp_list_servers", "mcp_search_tools", "gateway_skills_list", "gateway_skill_read", "gateway_skill_read_asset", "web_search", "collab_web_search", "collab_web_fetch", "supernova_god_search", "supernova_room_digest"}
             ro_jobs: list[tuple[int, str, dict[str, Any]]] = []
             for idx_p, tc_p in enumerate(tool_calls[:10], 1):
                 fn_p = tc_p.get("function") if isinstance(tc_p.get("function"), dict) else {}
                 tn_p = str(fn_p.get("name") or "").strip()
+                if _sn_brain is not None and _sn_corr.handle_tool_loop_precheck(_sn_brain, tn_p, sn_fail_state):
+                    continue
                 gw_t = tool_runtime.gateway_visible_by_name.get(tn_p)
                 if tn_p in ro_builtin or (gw_t is not None and bool(gw_t.annotations.get("readOnlyHint"))):
                     try:
@@ -1953,11 +1628,33 @@ def run_api_tool_loop(
                 aborted_here = True
                 source_lbl = "Loop Guard"
             else:
-                if call_idx in prefetched_ro:
-                    result_text, is_err, source_lbl, dur_pre = prefetched_ro[call_idx]
-                    t0 = time.perf_counter() - dur_pre
+                _stuck = _sn_corr.handle_tool_loop_precheck(_sn_brain, tname, sn_fail_state) if _sn_brain is not None else None
+                if _stuck:
+                    result_text, is_err, source_lbl = _stuck["message"], True, "Error Lesson"
                 else:
-                    result_text, is_err, source_lbl = tool_runtime.execute_tool_call(tname, parsed_args, cancel_event=stop)
+                    if call_idx in prefetched_ro:
+                        result_text, is_err, source_lbl, dur_pre = prefetched_ro[call_idx]
+                        t0 = time.perf_counter() - dur_pre
+                    else:
+                        hb_done = threading.Event()
+                        tr_hb = service.trackers.get(run_id)
+                        def _tool_heartbeat() -> None:
+                            while not hb_done.wait(20.0) and not stop.is_set():
+                                if tr_hb:
+                                    tr_hb.note_activity(1)
+                        hb_thread = threading.Thread(target=_tool_heartbeat, daemon=True) if tr_hb else None
+                        if hb_thread is not None:
+                            hb_thread.start()
+                        try:
+                            result_text, is_err, source_lbl = tool_runtime.execute_tool_call(tname, parsed_args, cancel_event=stop)
+                        finally:
+                            hb_done.set()
+                            if hb_thread is not None:
+                                hb_thread.join(timeout=0.2)
+                    result_text = _sn_corr.handle_tool_loop_outcome(
+                        service.board, _sn_brain, tname, parsed_args, result_text, is_err,
+                        run_failure_state=sn_fail_state, scheduler=_sn_sched,
+                    )
                 if seen_call_counts[sig] >= 3:
                     result_text = (
                         f"{result_text}\n\n[系统提示] 工具 {tname} 相同参数已重复调用 {seen_call_counts[sig]} 次，"
@@ -2025,7 +1722,11 @@ def run_api_tool_loop(
                 live_st.record_tool_call(room_id, run_id, tc_entry)
             with service.lock:
                 tc_list = run.setdefault("toolCalls", [])
-                if len(tc_list) < 200:
+                if live_st is not None:
+                    # 完整调用明细已由 live_state 批量落盘至 save_run_tools；run["toolCalls"] 仅保留精简摘要防膨胀
+                    if len(tc_list) < 60:
+                        tc_list.append({**tc_entry, "resultPreview": str(tc_entry.get("resultPreview") or "")[:240]})
+                elif len(tc_list) < 200:
                     tc_list.append(tc_entry)
                 tr = service.trackers.get(run_id)
                 if tr:

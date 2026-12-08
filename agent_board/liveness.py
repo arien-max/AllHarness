@@ -1447,10 +1447,14 @@ def attach_to_task_views(board: Any, views: Any, *, detailed: bool = False) -> N
 
 
 def dispatch(method: str, route: str, query: dict, body: bytes, auth: dict, is_local: bool, board: Any):
+    def _liveness_json(st: int, obj: dict) -> tuple[int, dict[str, str], bytes]:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        return (st, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(raw))}, raw)
+
     if route != "/_board/api/liveness":
         return None
     if method not in ("GET", "HEAD"):
-        return (405, {"Content-Type": "application/json; charset=utf-8"}, b'{"ok":false,"error":"Method not allowed"}')
+        return _liveness_json(405, {"ok": False, "error": "Method not allowed"})
 
     force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true")
     tid_raw = str((query.get("taskId") or [""])[0]).strip()
@@ -1463,19 +1467,18 @@ def dispatch(method: str, route: str, query: dict, body: bytes, auth: dict, is_l
         try:
             tid = int(tid_raw)
         except (TypeError, ValueError):
-            return (400, {"Content-Type": "application/json; charset=utf-8"}, b'{"ok":false,"error":"Invalid taskId"}')
+            return _liveness_json(400, {"ok": False, "error": "Invalid taskId"})
         if auth.get("role") == "project" and not project_access.project_task_owned(board, tid, proj_filter):
-            return (403, {"Content-Type": "application/json; charset=utf-8"}, b'{"ok":false,"error":"Forbidden"}')
+            return _liveness_json(403, {"ok": False, "error": "Forbidden"})
         lv = snap.get(tid)
         if lv is None:
             with board.lock:
                 t = board._find(tid)
                 tcopy = dict(t) if t else None
             if not tcopy:
-                return (404, {"Content-Type": "application/json; charset=utf-8"}, b'{"ok":false,"error":"Task not found"}')
+                return _liveness_json(404, {"ok": False, "error": "Task not found"})
             lv = tracker.evaluate_task(tcopy, probe_ctx={})
-        payload = {"ok": True, "taskId": tid, "liveness": lv}
-        return (200, {"Content-Type": "application/json; charset=utf-8"}, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        return _liveness_json(200, {"ok": True, "taskId": tid, "liveness": lv})
 
     with board.lock:
         active_tasks = [
@@ -1489,5 +1492,4 @@ def dispatch(method: str, route: str, query: dict, body: bytes, auth: dict, is_l
         lv = snap.get(tid) or tracker.evaluate_task(t, probe_ctx={})
         items.append({"taskId": tid, "agent": t.get("agent"), "title": t.get("title"), "liveness": lv})
 
-    payload = {"ok": True, "count": len(items), "items": items}
-    return (200, {"Content-Type": "application/json; charset=utf-8"}, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    return _liveness_json(200, {"ok": True, "count": len(items), "items": items})

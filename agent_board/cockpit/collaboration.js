@@ -827,6 +827,7 @@ function expertForm(e){
     +'<div class="mas-wide mas-form-footer"><label class="mas-check mas-enable-switch"><input type="checkbox" id="mas-enabled" '+(e.enabled!==false?'checked':'')+'><span>'+tr('启用此专家','Enable this expert')+'</span></label><div class="mas-actions">'+(e.id?button('archive-expert',e.archived?tr('恢复专家','Unarchive expert'):tr('归档专家','Archive expert'),'data-id="'+h(e.id)+'" data-archived="'+(e.archived?'0':'1')+'"'):'')+'<button type="button" class="btn primary" data-mas="save-expert"><span>'+h(tr('保存专家','Save expert'))+'</span></button></div></div></form>';
   renderAttrEditor(attrRowsFromObject(e.attributes||{}));
   renderBindings();
+  if(window.MasSupernova) MasSupernova.enhanceExpertForm(e);
 }
 function generateExpertPrompt(){
   var req=el('mas-gen-req')?el('mas-gen-req').value.trim():'';
@@ -939,7 +940,7 @@ function roomForm(room){
   var reviewerOptions=enabled.filter(function(e){return e.role==='reviewer';}).map(function(e){return [e.id,e.name];});
   if(!leadOptions.length) leadOptions=[['',tr('暂无已启用的主理人 — 请先到「专家与机器人」创建','No enabled lead — create one in Experts & bots first')]];
   if(!reviewerOptions.length) reviewerOptions=[['',tr('暂无已启用的审计者 — 请先到「专家与机器人」创建','No enabled reviewer — create one in Experts & bots first')]];
-  var leadId=room.leadId||(leadOptions[0]||[])[0]||'';
+  var leadId=room.leadId||(window.MasSupernova?MasSupernova.defaultLeadId(enabled,(leadOptions[0]||[])[0]):((leadOptions[0]||[])[0]))||'';
   var reviewerId=room.reviewerId||(reviewerOptions[0]||[])[0]||'';
   var checkedSet={};
   if(room.id){
@@ -1470,6 +1471,7 @@ function conversation(){
   if(window.MasCompaction&&MasCompaction.syncTopMeterForRoom) MasCompaction.syncTopMeterForRoom(roomId);
   if(window.masCtxOnConversationRendered) masCtxOnConversationRendered(roomId);if(window.MasWebResearch) MasWebResearch.mount(roomId);
   if(window.MasCapabilities&&MasCapabilities.ensureRoomMcpPicker) MasCapabilities.ensureRoomMcpPicker(room);
+  if(window.MasSupernova) MasSupernova.enhanceConversationHeader(room);
 }
 function messageOptions(m){
   if(!Array.isArray(m.options)||!m.options.length) return '';

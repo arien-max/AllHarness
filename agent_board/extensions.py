@@ -33,6 +33,11 @@ EXTENSION_REGISTRY: dict[str, dict[str, Any]] = {
             "collaboration_lease.py",
             "collaboration_memory.py",
             "collaboration_store.py",
+            "collaboration_supernova.py",
+            "collaboration_supernova_memory.py",
+            "collaboration_supernova_correction.py",
+            "collaboration_supernova_scheduler.py",
+            "collaboration_capability_index.py",
         ],
         "cockpitAssets": [
             "collaboration.css",
@@ -44,6 +49,8 @@ EXTENSION_REGISTRY: dict[str, dict[str, Any]] = {
             "collaboration-compaction.js",
             "collaboration-web.js",
             "collaboration-live.js",
+            "collaboration-supernova.css",
+            "collaboration-supernova.js",
         ],
         "routes": ["/_board/api/collaboration", "/_board/api/collaboration/*"],
     },
@@ -224,13 +231,16 @@ def dispatch_kill_route(method: str, route: str, query: dict, body: bytes, auth:
     import json as _json
     if route == "/_board/api/extensions/kill" and method == "POST":
         if not (is_local and auth.get("role") == "operator"):
-            return 403, {"Content-Type": "application/json; charset=utf-8"}, _json.dumps({"ok": False, "error": "local operator required"}).encode("utf-8")
+            err = _json.dumps({"ok": False, "error": "local operator required"}).encode("utf-8")
+            return 403, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err
         try:
             data = _json.loads(body or b"{}") if body else {}
         except Exception:
-            return 400, {"Content-Type": "application/json; charset=utf-8"}, _json.dumps({"ok": False, "error": "invalid JSON"}).encode("utf-8")
+            err = _json.dumps({"ok": False, "error": "invalid JSON"}).encode("utf-8")
+            return 400, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(err))}, err
         set_kill_list(data.get("killList") if isinstance(data, dict) else None)
-        return 200, {"Content-Type": "application/json; charset=utf-8"}, _json.dumps(describe(), ensure_ascii=False).encode("utf-8")
+        out = _json.dumps(describe(), ensure_ascii=False).encode("utf-8")
+        return 200, {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(out))}, out
     return None
 
 

@@ -92,6 +92,10 @@ def load_kb_config(state_dir: Path) -> dict[str, Any]:
         "maxTokensPerRun": 16000,
         "maxActiveEntries": 120,
         "mirrorToProjectRepo": False,
+        "autonomyMode": "semi_auto",
+        "autoEvolveEnabled": True,
+        "autoEvolveCooldownSec": 300,
+        "autoPromoteMinCorroborations": 2,
     }
     p = _config_path(state_dir)
     if p.exists():
@@ -114,6 +118,14 @@ def load_kb_config(state_dir: Path) -> dict[str, Any]:
                     cfg["maxActiveEntries"] = raw["maxActiveEntries"]
                 if "mirrorToProjectRepo" in raw:
                     cfg["mirrorToProjectRepo"] = bool(raw["mirrorToProjectRepo"])
+                if raw.get("autonomyMode") in ("supervised", "semi_auto", "full_auto"):
+                    cfg["autonomyMode"] = str(raw["autonomyMode"])
+                if "autoEvolveEnabled" in raw:
+                    cfg["autoEvolveEnabled"] = bool(raw["autoEvolveEnabled"])
+                if isinstance(raw.get("autoEvolveCooldownSec"), int) and 30 <= raw["autoEvolveCooldownSec"] <= 86400:
+                    cfg["autoEvolveCooldownSec"] = raw["autoEvolveCooldownSec"]
+                if isinstance(raw.get("autoPromoteMinCorroborations"), int) and 1 <= raw["autoPromoteMinCorroborations"] <= 5:
+                    cfg["autoPromoteMinCorroborations"] = raw["autoPromoteMinCorroborations"]
         except Exception:
             pass
     env_root = str(os.environ.get("ALLHARNESS_KB_ROOT") or "").strip()
@@ -172,6 +184,20 @@ def save_kb_config(state_dir: Path, patch: dict[str, Any], *, migrate_existing: 
             pass
     if "mirrorToProjectRepo" in patch:
         next_cfg["mirrorToProjectRepo"] = bool(patch["mirrorToProjectRepo"])
+    if patch.get("autonomyMode") in ("supervised", "semi_auto", "full_auto"):
+        next_cfg["autonomyMode"] = str(patch["autonomyMode"])
+    if "autoEvolveEnabled" in patch:
+        next_cfg["autoEvolveEnabled"] = bool(patch["autoEvolveEnabled"])
+    if "autoEvolveCooldownSec" in patch:
+        try:
+            next_cfg["autoEvolveCooldownSec"] = max(30, min(86400, int(patch["autoEvolveCooldownSec"])))
+        except (TypeError, ValueError):
+            pass
+    if "autoPromoteMinCorroborations" in patch:
+        try:
+            next_cfg["autoPromoteMinCorroborations"] = max(1, min(5, int(patch["autoPromoteMinCorroborations"])))
+        except (TypeError, ValueError):
+            pass
 
     persisted = {
         k: next_cfg[k]
@@ -184,6 +210,10 @@ def save_kb_config(state_dir: Path, patch: dict[str, Any], *, migrate_existing: 
             "maxTokensPerRun",
             "maxActiveEntries",
             "mirrorToProjectRepo",
+            "autonomyMode",
+            "autoEvolveEnabled",
+            "autoEvolveCooldownSec",
+            "autoPromoteMinCorroborations",
         )
     }
     Path(state_dir).mkdir(parents=True, exist_ok=True)
@@ -558,7 +588,7 @@ class KbStore:
     def _refresh_index_md(self, project_key: str) -> None:
         pdir = self.project_dir(project_key)
         pdir.mkdir(parents=True, exist_ok=True)
-        rows = self.list_entries(project_key=project_key, limit=300)
+        rows = self.list_entries(project_key=project_key, exclude_statuses=("archived",), limit=500)
         lines = [
             f"# Knowledge Index · {project_key}",
             "",
@@ -589,6 +619,114 @@ class KbStore:
         with self._lock:
             row = self._conn.execute("SELECT * FROM kb_entries WHERE id = ?", (str(entry_id or ""),)).fetchone()
             return self._row_to_entry(row) if row else None
+
+    def get_entries_by_ids(self, entry_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch-fetch entries by ID to avoid N+1 SQLite queries."""
+        clean = [str(x).strip() for x in (entry_ids or []) if str(x or "").strip()]
+        if not clean:
+            return {}
+        uniq = list(dict.fromkeys(clean))
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for i in range(0, len(uniq), 200):
+                chunk = uniq[i : i + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT * FROM kb_entries WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    ent = self._row_to_entry(r)
+                    out[ent["id"]] = ent
+        return out
+
+    def count_entries_by_status(self, project_key: str) -> dict[str, int]:
+        """Accurate SQL count of active/curatedActive/candidate/stale/archived/episode."""
+        proj = norm_project_key(project_key) or GLOBAL_PROJECT
+        counts = {"active": 0, "curatedActive": 0, "candidate": 0, "stale": 0, "archived": 0, "episode": 0}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT category, status, source_harness, COUNT(*) AS cnt "
+                "FROM kb_entries WHERE project_key = ? GROUP BY category, status, source_harness",
+                (proj,),
+            ).fetchall()
+            for r in rows:
+                cnt = int(r["cnt"] or 0)
+                st = str(r["status"] or "active")
+                cat = str(r["category"] or "")
+                sh = str(r["source_harness"] or "")
+                if cat == "episode":
+                    if st != "archived":
+                        counts["episode"] += cnt
+                    else:
+                        counts["archived"] += cnt
+                else:
+                    counts[st] = counts.get(st, 0) + cnt
+                    if st == "active" and sh != "wiki":
+                        counts["curatedActive"] += cnt
+        return counts
+
+    def list_project_keys(self) -> list[str]:
+        """List all project keys present in DB or filesystem (excluding _global)."""
+        keys: set[str] = set()
+        with self._lock:
+            for r in self._conn.execute("SELECT DISTINCT project_key FROM kb_entries").fetchall():
+                pk = str(r["project_key"] or "").strip()
+                if pk and pk != GLOBAL_PROJECT:
+                    keys.add(pk)
+        proj_root = self.root / "projects"
+        if proj_root.exists():
+            for d in proj_root.iterdir():
+                if d.is_dir() and d.name != GLOBAL_PROJECT:
+                    keys.add(d.name)
+        return sorted(keys)
+
+    def prune_ghost_projects(
+        self,
+        keep_projects: set[str],
+        *,
+        dry_run: bool = False,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Identify and optionally remove empty/archived/test-leak ghost project directories & rows."""
+        keep = {norm_project_key(k) or k for k in (keep_projects or set()) if k}
+        keep.add(GLOBAL_PROJECT)
+        leak_re = re.compile(r"^(?:demo[-_]?proj(?:ect)?|demo[-_]?repo|repo|workspace|acme-cloud-api|Alpha-App|tmp[a-z0-9_]+|other[-_]?proj)$", re.IGNORECASE)
+        candidates: list[dict[str, Any]] = []
+        pruned: list[str] = []
+        with self._lock:
+            for pk in self.list_project_keys():
+                if pk in keep:
+                    continue
+                rows = self._conn.execute(
+                    "SELECT id, status, pinned FROM kb_entries WHERE project_key = ?",
+                    (pk,),
+                ).fetchall()
+                has_pinned = any(bool(r["pinned"]) for r in rows)
+                if has_pinned:
+                    continue
+                non_archived = sum(1 for r in rows if str(r["status"] or "") != "archived")
+                is_leak_name = bool(leak_re.match(pk))
+                if len(rows) == 0 or non_archived == 0 or is_leak_name:
+                    reason = "测试泄漏幽灵项目" if is_leak_name else ("空项目目录" if len(rows) == 0 else "全量已归档项目")
+                    candidates.append({"projectKey": pk, "totalEntries": len(rows), "activeEntries": non_archived, "reason": reason})
+                    if not dry_run:
+                        self._conn.execute("DELETE FROM kb_fts_code WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_fts_cjk WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_entries WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_links WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_queries WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_gap_resolutions WHERE project_key = ?", (pk,))
+                        self._conn.execute("DELETE FROM kb_events WHERE project_key = ?", (pk,))
+                        pdir = self.project_dir(pk)
+                        if pdir.exists():
+                            shutil.rmtree(pdir, ignore_errors=True)
+                        pruned.append(pk)
+            if not dry_run and pruned:
+                self._conn.commit()
+        if not dry_run and pruned:
+            self.log_event(GLOBAL_PROJECT, "prune_ghost_projects", actor=actor, harness="govern", detail={"pruned": pruned})
+        return {"ok": True, "dryRun": dry_run, "candidates": candidates, "pruned": pruned, "count": len(candidates if dry_run else pruned)}
 
     def list_graph_snapshot(
         self,
@@ -662,6 +800,7 @@ class KbStore:
         status: str = "",
         include_global: bool = False,
         exclude_categories: tuple[str, ...] | list[str] = (),
+        exclude_statuses: tuple[str, ...] | list[str] = (),
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         with self._lock:
@@ -685,9 +824,14 @@ class KbStore:
             if status:
                 clauses.append("status = ?")
                 params.append(status)
+            excl_st = [str(s).strip() for s in (exclude_statuses or ()) if str(s).strip()]
+            if excl_st:
+                placeholders_st = ",".join("?" for _ in excl_st)
+                clauses.append(f"status NOT IN ({placeholders_st})")
+                params.extend(excl_st)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             sql = f"SELECT * FROM kb_entries {where} ORDER BY pinned DESC, updated_at DESC LIMIT ?"
-            params.append(max(1, min(1000, int(limit))))
+            params.append(max(1, min(5000, int(limit))))
             rows = self._conn.execute(sql, params).fetchall()
             return [self._row_to_entry(r) for r in rows]
 
@@ -852,6 +996,7 @@ class KbStore:
             self._conn.execute("DELETE FROM kb_entries WHERE id = ?", (entry_id,))
             self._conn.execute("DELETE FROM kb_fts_code WHERE entry_id = ?", (entry_id,))
             self._conn.execute("DELETE FROM kb_fts_cjk WHERE entry_id = ?", (entry_id,))
+            self._conn.execute("DELETE FROM kb_links WHERE src_id = ? OR dst_id = ?", (entry_id, entry_id))
             self._conn.commit()
             if existing.get("mdPath"):
                 try:
@@ -890,7 +1035,7 @@ class KbStore:
                 if not base.exists():
                     continue
                 for md in base.rglob("*.md"):
-                    if md.name.upper() in ("INDEX.MD", "LOG.MD") or "snapshots" in md.parts:
+                    if md.name.upper() in ("INDEX.MD", "LOG.MD") or "snapshots" in md.parts or "wiki" in md.parts:
                         continue
                     try:
                         parsed = _parse_markdown(md.read_text(encoding="utf-8"), md)
@@ -898,18 +1043,45 @@ class KbStore:
                         continue
                     if not parsed:
                         continue
-                    self.upsert_entry(
-                        parsed,
-                        actor="rebuild",
-                        harness="gateway",
-                        reason="rebuild",
-                        allow_pinned_override=True,
-                        refresh_index=False,
+                    content_hash = hashlib.sha256(
+                        json.dumps(
+                            [parsed["title"], parsed["summary"], parsed["body"], parsed["status"], parsed["tags"], parsed["fileRefs"]],
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                    ).hexdigest()[:16]
+                    parsed["contentHash"] = content_hash
+                    self._conn.execute(
+                        """
+                        INSERT OR REPLACE INTO kb_entries (
+                            id, scope, project_key, category, title, summary, body,
+                            tags_json, file_refs_json, evidence_json, status, pinned,
+                            confidence, hit_count, useful_count, stale_count,
+                            source_harness, source_actor, git_head, valid_from, valid_to,
+                            superseded_by, freshness, stale_reason, verified_at,
+                            content_hash, md_path, created_at, updated_at, last_hit_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            parsed["id"], parsed["scope"], parsed["projectKey"], parsed["category"],
+                            parsed["title"], parsed["summary"], parsed["body"],
+                            json.dumps(parsed["tags"], ensure_ascii=False),
+                            json.dumps(parsed["fileRefs"], ensure_ascii=False),
+                            json.dumps(parsed["evidence"], ensure_ascii=False),
+                            parsed["status"], 1 if parsed["pinned"] else 0,
+                            parsed["confidence"], parsed["hitCount"], parsed["usefulCount"], parsed["staleCount"],
+                            parsed["sourceHarness"], parsed["sourceActor"], parsed["gitHead"],
+                            parsed["validFrom"], parsed["validTo"], parsed["supersededBy"],
+                            parsed["freshness"], parsed["staleReason"], parsed["verifiedAt"],
+                            parsed["contentHash"], str(md), parsed["createdAt"], parsed["updatedAt"], str(parsed.get("lastHitAt") or ""),
+                        ),
                     )
+                    self._sync_fts(parsed)
                     projects_seen.add(parsed["projectKey"])
                     loaded += 1
+            self._conn.commit()
             for pk in projects_seen:
                 self._refresh_index_md(pk)
+            self.log_event(GLOBAL_PROJECT, "rebuild", actor="rebuild", harness="gateway", detail={"entries": loaded, "projects": sorted(projects_seen)})
             return {"ok": True, "entries": loaded, "projects": sorted(projects_seen), "root": str(self.root)}
 
     def create_snapshot(self, project_key: str, run_id: str) -> str:
@@ -917,7 +1089,7 @@ class KbStore:
             snap_dir = self.project_dir(project_key) / "snapshots"
             snap_dir.mkdir(parents=True, exist_ok=True)
             snap_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{run_id[:8]}"
-            entries = self.list_entries(project_key=project_key, limit=1000)
+            entries = self.list_entries(project_key=project_key, limit=5000)
             payload = {
                 "snapshotId": snap_id,
                 "projectKey": project_key,
@@ -954,7 +1126,7 @@ class KbStore:
                 raise ValueError(f"快照不存在: {snapshot_id}")
             data = json.loads(snap_file.read_text(encoding="utf-8"))
             target_entries = data.get("entries") or []
-            current_entries = self.list_entries(project_key=project_key, limit=1000)
+            current_entries = self.list_entries(project_key=project_key, limit=5000)
             for cur in current_entries:
                 self.delete_entry(cur["id"], actor=actor, harness="rollback")
             restored = 0
@@ -1026,26 +1198,44 @@ class KbStore:
         proj = norm_project_key(project_key) or GLOBAL_PROJECT
         cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - max(1, int(days)) * 86400))
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT agg.q AS q, agg.zero_cnt AS zero_cnt, agg.last_zero_at AS last_zero_at "
-                "FROM ("
-                "  SELECT LOWER(TRIM(q)) AS q_norm, MIN(q) AS q, "
-                "    SUM(CASE WHEN hit_count = 0 THEN 1 ELSE 0 END) AS zero_cnt, "
-                "    MAX(CASE WHEN hit_count = 0 THEN created_at ELSE '' END) AS last_zero_at, "
-                "    MAX(CASE WHEN hit_count > 0 THEN created_at ELSE '' END) AS last_hit_at "
-                "  FROM kb_queries "
-                "  WHERE project_key = ? AND created_at >= ? "
-                "  GROUP BY LOWER(TRIM(q))"
-                ") agg "
-                "LEFT JOIN kb_gap_resolutions r "
-                "  ON r.project_key = ? AND r.q_norm = agg.q_norm "
-                "WHERE agg.zero_cnt > 0 "
-                "  AND (agg.last_hit_at = '' OR agg.last_zero_at > agg.last_hit_at) "
-                "  AND (r.status IS NULL OR (r.status != 'dismissed' AND agg.last_zero_at > r.resolved_at)) "
-                "ORDER BY agg.zero_cnt DESC, agg.last_zero_at DESC LIMIT ?",
-                (proj, cutoff, proj, max(1, min(50, int(limit)))),
+            q_rows = self._conn.execute(
+                "SELECT q, hit_count, created_at FROM kb_queries WHERE project_key = ? AND created_at >= ?",
+                (proj, cutoff),
             ).fetchall()
-            return [{"query": r["q"], "count": int(r["zero_cnt"]), "lastAt": r["last_zero_at"]} for r in rows]
+            res_rows = self._conn.execute(
+                "SELECT q_norm, status, resolved_at FROM kb_gap_resolutions WHERE project_key = ?",
+                (proj,),
+            ).fetchall()
+        res_map = {str(r["q_norm"]): {"status": str(r["status"]), "resolved_at": str(r["resolved_at"] or "")} for r in res_rows}
+        agg: dict[str, dict[str, Any]] = {}
+        for r in q_rows:
+            raw_q = str(r["q"] or "").strip()
+            qn = kb_quality.normalize_gap_query(raw_q)
+            if not qn:
+                continue
+            rec = agg.setdefault(qn, {"query": raw_q, "zero_cnt": 0, "last_zero_at": "", "last_hit_at": ""})
+            if len(raw_q) < len(rec["query"]):
+                rec["query"] = raw_q
+            ts = str(r["created_at"] or "")
+            if int(r["hit_count"] or 0) == 0:
+                rec["zero_cnt"] += 1
+                if ts > rec["last_zero_at"]:
+                    rec["last_zero_at"] = ts
+            else:
+                if ts > rec["last_hit_at"]:
+                    rec["last_hit_at"] = ts
+        out: list[dict[str, Any]] = []
+        for qn, rec in agg.items():
+            if rec["zero_cnt"] <= 0:
+                continue
+            if rec["last_hit_at"] and rec["last_zero_at"] <= rec["last_hit_at"]:
+                continue
+            res = res_map.get(qn)
+            if res and (res["status"] == "dismissed" or rec["last_zero_at"] <= res["resolved_at"]):
+                continue
+            out.append({"query": rec["query"], "count": int(rec["zero_cnt"]), "lastAt": rec["last_zero_at"]})
+        out.sort(key=lambda x: (x["count"], x["lastAt"]), reverse=True)
+        return out[: max(1, min(50, int(limit)))]
 
     def resolve_gap(
         self,
@@ -1172,11 +1362,31 @@ class KbStore:
     ) -> dict[str, Any]:
         proj = norm_project_key(project_key) or GLOBAL_PROJECT
         now = _now_iso()
+        w = float(weight)
         with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM kb_links WHERE project_key = ? AND src_id = ? AND dst_id = ? AND rel = ? AND (invalid_at = '' OR invalid_at IS NULL) LIMIT 1",
+                (proj, src_id, dst_id, rel),
+            ).fetchone()
+            if existing:
+                if w > float(existing["weight"] or 0.0):
+                    self._conn.execute("UPDATE kb_links SET weight = ? WHERE id = ?", (w, existing["id"]))
+                    self._conn.commit()
+                return {
+                    "id": existing["id"],
+                    "projectKey": existing["project_key"],
+                    "srcId": existing["src_id"],
+                    "dstId": existing["dst_id"],
+                    "rel": existing["rel"],
+                    "weight": max(w, float(existing["weight"] or 0.0)),
+                    "origin": existing["origin"],
+                    "createdAt": existing["created_at"],
+                    "invalidAt": "",
+                }
             cur = self._conn.execute(
                 "INSERT INTO kb_links(project_key, src_id, dst_id, rel, weight, origin, created_at, invalid_at) "
                 "VALUES (?,?,?,?,?,?,?,?)",
-                (proj, src_id, dst_id, rel, float(weight), origin, now, ""),
+                (proj, src_id, dst_id, rel, w, origin, now, ""),
             )
             self._conn.commit()
             return {
@@ -1185,7 +1395,7 @@ class KbStore:
                 "srcId": src_id,
                 "dstId": dst_id,
                 "rel": rel,
-                "weight": float(weight),
+                "weight": w,
                 "origin": origin,
                 "createdAt": now,
                 "invalidAt": "",
@@ -1320,14 +1530,24 @@ class KbStore:
         src_dir = self.project_dir(project_key)
         count = 0
         for cat in CATEGORIES:
-            cat_src = src_dir / cat
-            if not cat_src.exists():
+            if cat == "episode":
                 continue
+            cat_src = src_dir / cat
             cat_dst = mirror_dir / cat
+            if not cat_src.exists():
+                if cat_dst.exists():
+                    for stale_md in cat_dst.glob("*.md"):
+                        stale_md.unlink(missing_ok=True)
+                continue
             cat_dst.mkdir(parents=True, exist_ok=True)
+            src_names: set[str] = set()
             for md in cat_src.glob("*.md"):
+                src_names.add(md.name)
                 shutil.copy2(md, cat_dst / md.name)
                 count += 1
+            for existing_md in cat_dst.glob("*.md"):
+                if existing_md.name not in src_names:
+                    existing_md.unlink(missing_ok=True)
         idx = src_dir / "INDEX.md"
         if idx.exists():
             shutil.copy2(idx, mirror_dir / "INDEX.md")

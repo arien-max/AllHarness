@@ -123,23 +123,87 @@ def _prune_old_checkpoints(
         pass
 
 
+_CP_POOL_LOCK = threading.Lock()
+_CP_POOL: dict[str, dict[str, Any]] = {}
+
+
+def close_checkpoint_pool(db_path: Path | str | None = None) -> None:
+    """关闭共享 Checkpointer SQLite 连接池（网关停机与测试清理时释放文件句柄）。"""
+    with _CP_POOL_LOCK:
+        keys = [str(Path(str(db_path)).resolve())] if db_path else list(_CP_POOL.keys())
+        for k in keys:
+            entry = _CP_POOL.pop(k, None)
+            if not entry:
+                continue
+            lk = entry.get("lock")
+            conn = entry.get("conn")
+            try:
+                if lk is not None:
+                    with lk:
+                        if conn is not None:
+                            try:
+                                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                            except Exception:
+                                pass
+                            conn.close()
+                elif conn is not None:
+                    conn.close()
+            except Exception:
+                pass
+
+
 @contextmanager
 def _open_sqlite_saver(db_path: Path, protected_threads: set[str] | None = None):
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    import tempfile
+
+    resolved = Path(db_path).resolve()
+    key = str(resolved)
+    in_temp = False
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            yield SqliteSaver(conn), conn
-        _prune_old_checkpoints(conn, protected_threads=protected_threads)
+        tmp_root = Path(tempfile.gettempdir()).resolve()
+        in_temp = str(resolved).lower().startswith(str(tmp_root).lower())
+    except Exception:
+        in_temp = False
+    with _CP_POOL_LOCK:
+        entry = _CP_POOL.get(key)
+        if entry is None:
+            conn = sqlite3.connect(str(db_path), check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            entry = {
+                "conn": conn,
+                "lock": threading.RLock(),
+                "uses": 0,
+                "last_prune": 0.0,
+            }
+            if not in_temp:
+                _CP_POOL[key] = entry
+    try:
+        with entry["lock"]:
+            conn = entry["conn"]
+            entry["uses"] = int(entry.get("uses") or 0) + 1
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                yield SqliteSaver(conn), conn
+            now_t = time.monotonic()
+            if entry["uses"] % 20 == 0 or (now_t - float(entry.get("last_prune") or 0.0)) >= 300.0:
+                _prune_old_checkpoints(conn, protected_threads=protected_threads)
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                except Exception:
+                    pass
+                entry["last_prune"] = now_t
     finally:
-        try:
-            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except Exception:
-            pass
-        conn.close()
+        if in_temp:
+            try:
+                entry["conn"].execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except Exception:
+                pass
+            try:
+                entry["conn"].close()
+            except Exception:
+                pass
 
 
 def _emit_event(service: Any, room_id: str, run_id: str, kind: str, **kwargs: Any) -> None:
@@ -425,9 +489,6 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             "reviewer_mentioned": reviewer_mentioned,
             "repair_round": int(r.get("repairRound") or 0),
             "max_repairs": max(int(room.get("maxRepairRounds") or MAX_REPAIR_ROUNDS), int(r.get("maxRepairRoundsOverride") or 0)),
-            "base": base,
-            "ctx_full": rt["ctx_full"],
-            "ctx_digest": rt["ctx_digest"],
             "ctx_ver": rt["ctx_ver"],
             "team_roster_brief": rt["team_roster_brief"],
             "bound_project": bound_project,
@@ -613,7 +674,7 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             r.update(status="completed", phase="acceptance", final=final_reply, error="", resumeFromCheckpoint=False)
             service._save(r)
             service._schedule_memory_distill(r["roomId"], run=r)
-            return {"route_action": "end", "done": True, "terminal_status": "completed", "phase": "acceptance", "base": base_with_rounds}
+            return {"route_action": "end", "done": True, "terminal_status": "completed", "phase": "acceptance"}
 
         if decision["action"] == "ask":
             clarify_call = r["calls"].get(f"clarify:{len(rounds) + 1}:retry") or r["calls"].get(f"clarify:{len(rounds) + 1}") or {}
@@ -633,11 +694,16 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
                 kind="message", status="complete",
                 extra={"seq": int(saved_ask.get("seq") or 0), "sender": room["leadId"], "preview": _clean_preview_text(q_text), "unreadCandidate": True, "runStatus": "awaiting_user"},
             )
-            return {"route_action": "end", "done": True, "terminal_status": "awaiting_user", "phase": "clarify", "base": base_with_rounds}
+            return {"route_action": "end", "done": True, "terminal_status": "awaiting_user", "phase": "clarify"}
 
         if decision["action"] == "direct":
             r["fastTrack"] = bool(decision.get("fastTrack")) and (not is_review_mode) and (not reviewer_mentioned)
-            r["tasks"] = [dict(id="direct", expertId=decision["expertId"], dependsOn=[], instruction=decision["instruction"], acceptance=decision["acceptance"])]
+            direct_task = dict(id="direct", expertId=decision["expertId"], dependsOn=[], instruction=decision["instruction"], acceptance=decision["acceptance"])
+            if decision.get("verifyCommand"):
+                direct_task["verifyCommand"] = decision["verifyCommand"]
+            if decision.get("allowedPaths"):
+                direct_task["allowedPaths"] = list(decision["allowedPaths"])
+            r["tasks"] = [direct_task]
             target_name = r["team"][decision["expertId"]]["name"]
             d_txt = f"@{target_name} 请处理：{decision['instruction'][:240]}"
             saved_disp = service.store.message(r["roomId"], room["leadId"], d_txt, runId=r["id"], step="dispatch", mentionIds=[decision["expertId"]])
@@ -660,7 +726,7 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
                 extra={"seq": int(saved_plan.get("seq") or 0), "sender": room["leadId"], "preview": _clean_preview_text(p_txt), "unreadCandidate": True},
             )
         _enter_phase(r, "execute", label="专家执行", detail_text=f"协同执行 {len(r.get('tasks') or [])} 项任务")
-        return {"route_action": "execute", "phase": "execute", "base": base_with_rounds}
+        return {"route_action": "execute", "phase": "execute"}
 
     # ── Node 3: execute_tasks ────────────────────────────────────────────────
     def _execute_tasks(state: CollabGraphState) -> CollabGraphState:
@@ -783,6 +849,8 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             label=("增量复审" if round_no else "独立审计"),
             detail_text=(f"正在复审第 {round_no} 轮定向修复结果" if round_no else "独立审计专家正在交叉核验证据"),
         )
+        from .collaboration_worktree import build_review_evidence_pack
+        evidence_pack_text = build_review_evidence_pack(r, max_total_chars=24000)
         review_prompt = (
             rt["base"]
             + ("\n\n" + ctx_full if ctx_full else "")
@@ -792,7 +860,7 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             + quant_block
             + prev_findings_block
             + "\n任务验收标准：" + json.dumps(r["tasks"], ensure_ascii=False)
-            + "\n专家输出（已按预算摘要，完整输出见调用证据；未经验证）：" + json.dumps(brief_results(r["results"]), ensure_ascii=False)
+            + "\n专家输出与实测证据（含 Worktree Diff / Ralph 实测；未经验证需核验）：\n" + evidence_pack_text
             + ("\n用户本轮特别 @ 了你（独立审计），请重点核查并回应用户的审计关注点。" if reviewer_mentioned else "")
             + f'\n独立审计，不得采信自述（对抗证伪模式）：{audit_focus}只返回JSON：{{"verdict":"PASS或REJECT","findings":["[阻断]/[建议] 具体证据与缺口"],"limitations":["限制"],"affectedTaskIds":["可选:需定向返工的任务ID"],"consensus":["可选:专家共识要点"],"divergences":["可选:关键分歧"]}}。'
             + "仅对实质性证据缺口、逻辑/数学漏洞或硬性风险返回 REJECT（若仅有 [建议] 优化项而无 [阻断] 项，必须返回 PASS 以免引发无意义返工消耗）；findings 必须可执行、能指导精准返工。"
@@ -820,6 +888,41 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             ]
             report["verdict"] = "REJECT"
             report["findings"] = gate_findings + [f for f in (report.get("findings") or []) if f not in gate_findings]
+        # 确定性工程硬门禁：Ralph 实测失败 / allowedPaths 越界 / 高危反作弊删改测试，均不可被 LLM 审计放水
+        hard_blockers: list[str] = []
+        hard_affected: list[str] = []
+        for v_tid, v_res in (r.get("verifyResults") or {}).items():
+            if isinstance(v_res, dict) and not v_res.get("ok") and not v_res.get("blocked"):
+                hard_blockers.append(
+                    f"[阻断·实测验证失败] 任务 {v_tid} 命令 `{v_res.get('command') or ''}` 退出码 {v_res.get('exitCode')}"
+                )
+                if str(v_tid) not in hard_affected:
+                    hard_affected.append(str(v_tid))
+        for l_tid, l_info in (r.get("laneWorktrees") or {}).items():
+            if not isinstance(l_info, dict):
+                continue
+            viols = l_info.get("scopeViolations") or []
+            if viols:
+                hard_blockers.append(
+                    f"[阻断·路径越界] 任务 {l_tid} 修改了 allowedPaths 之外的文件: {', '.join(str(x) for x in viols[:6])}"
+                )
+                if str(l_tid) not in hard_affected:
+                    hard_affected.append(str(l_tid))
+            for ac in (l_info.get("antiCheatFlags") or []):
+                if isinstance(ac, dict) and ac.get("severity") == "high":
+                    hard_blockers.append(f"[阻断·反作弊拦截] 任务 {l_tid}: {ac.get('detail') or ac.get('code')}")
+                    if str(l_tid) not in hard_affected:
+                        hard_affected.append(str(l_tid))
+        if hard_blockers:
+            report["verdict"] = "REJECT"
+            report["findings"] = hard_blockers + [f for f in (report.get("findings") or []) if f not in hard_blockers]
+            valid_tids = {str(t.get("id") or "") for t in (r.get("tasks") or [])}
+            cur_aff = list(report.get("affectedTaskIds") or [])
+            for h_tid in hard_affected:
+                if h_tid in valid_tids and h_tid not in cur_aff:
+                    cur_aff.append(h_tid)
+            if cur_aff:
+                report["affectedTaskIds"] = cur_aff
         r["review"] = report
         r["phase"] = "review"
         service._save(r)
@@ -922,6 +1025,29 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
                     r["results"][task["id"]] = output
                     service._save(r)
 
+        for task in pending_repair_tasks:
+            tid_rep = str(task.get("id") or "")
+            if str(task.get("verifyCommand") or "").strip():
+                from . import collaboration_horizon
+                from .collaboration_worktree import resolve_task_workspace
+                lane_w = resolve_task_workspace(service, r, f"repair:{round_no}:{tid_rep}")
+                lane_cwd = str((lane_w or {}).get("worktreePath") or "")
+                vres = collaboration_horizon.run_task_verify_command(
+                    service.board, r, task, stop, cwd_override=lane_cwd
+                )
+                if vres:
+                    r.setdefault("verifyResults", {})[tid_rep] = vres
+                    service.store.message(
+                        r["roomId"], "system",
+                        f"Ralph 返工复测（{tid_rep}）：{'PASS' if vres.get('ok') else 'FAIL'} · `{vres.get('command')}` ({vres.get('durationSec')}s)",
+                        runId=r["id"], agentId=task.get("expertId"), step="verify",
+                    )
+            if hasattr(service, "_finalize_task_workspace"):
+                try:
+                    service._finalize_task_workspace(r, task)
+                except Exception:
+                    pass
+
         r["phase"] = "review"
         service._save(r)
         return {"phase": "review"}
@@ -970,6 +1096,11 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
             collaboration_hermes.index_completed_run(service.board, r)
         except Exception:
             pass
+        try:
+            from . import collaboration_supernova
+            collaboration_supernova.on_run_completed(service, r)
+        except Exception:
+            pass
         service._schedule_memory_distill(r["roomId"], run=r)
         service._publish_collab_delta(r["roomId"], r["id"], step="acceptance", kind="message", status="complete")
         return {"done": True, "terminal_status": "awaiting_acceptance", "phase": "acceptance"}
@@ -1002,7 +1133,7 @@ def run_collaboration_graph(service: Any, run_id: str, stop: Any) -> None:
         lambda st: (
             "synthesize" if st.get("review_verdict") == "PASS"
             else ("execute_tasks" if st.get("review_verdict") == "REPLAN"
-                  else ("repair_tasks" if st.get("review_verdict") == "REPLAN_NONE" or st.get("review_verdict") == "REPAIR" else "end"))
+                  else ("repair_tasks" if st.get("review_verdict") == "REPAIR" else "end"))
         ),
         {"synthesize": "synthesize", "execute_tasks": "execute_tasks", "repair_tasks": "repair_tasks", "end": END},
     )

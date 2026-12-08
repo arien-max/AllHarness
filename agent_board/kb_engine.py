@@ -136,6 +136,7 @@ class KbEngine:
         include_global: bool = True,
         include_candidates: bool = False,
         include_episodes: bool = False,
+        expand_graph: bool = True,
         limit: int = 6,
     ) -> dict[str, Any]:
         proj = norm_project_key(project_key) or GLOBAL_PROJECT
@@ -154,6 +155,7 @@ class KbEngine:
                 category=category if category in CATEGORIES else "",
                 include_global=include_global,
                 exclude_categories=excl_cats,
+                exclude_statuses=("archived",),
                 limit=max(limit * 3, 24),
             )
             filtered = [r for r in rows if r["status"] in allowed_statuses]
@@ -212,6 +214,7 @@ class KbEngine:
                     category=category if category in CATEGORIES else "",
                     include_global=include_global,
                     exclude_categories=excl_cats,
+                    exclude_statuses=("archived",),
                     limit=600,
                 )
                 low_tokens = [t.lower() for t in all_tokens]
@@ -240,9 +243,44 @@ class KbEngine:
                 for idx, (eid, _pts) in enumerate(scored_like[:30]):
                     rrf_scores[eid] = rrf_scores.get(eid, 0.0) + 0.85 / (k_rrf + idx + 1)
 
+        if expand_graph and rrf_scores:
+            top_seeds = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:5]
+            seed_ids = [sid for sid, _ in top_seeds]
+            seed_scores = dict(top_seeds)
+            allowed_rels = {"supersedes", "fixes", "depends_on", "shares_file", "related"}
+            for pk in allowed_projects:
+                for sid in seed_ids:
+                    for lk in self.store.list_links(pk, entry_id=sid, include_invalid=False, limit=30):
+                        if lk.get("rel") not in allowed_rels:
+                            continue
+                        nid = lk["dstId"] if lk["srcId"] == sid else lk["srcId"]
+                        if not nid or nid == sid:
+                            continue
+                        boost = 0.22 * seed_scores[sid] * min(1.5, float(lk.get("weight") or 1.0))
+                        if nid not in rrf_scores:
+                            rrf_scores[nid] = boost
+                        else:
+                            rrf_scores[nid] = max(rrf_scores[nid], rrf_scores[nid] + boost * 0.25)
+
+        entry_map = self.store.get_entries_by_ids(list(rrf_scores.keys()))
+        # Supersedes redirect: ensure replacement cards surface above deprecated originals
+        sup_ids = [
+            str(e.get("supersededBy") or "").strip()
+            for e in entry_map.values()
+            if str(e.get("supersededBy") or "").strip() and str(e.get("supersededBy") or "").strip() not in entry_map
+        ]
+        if sup_ids:
+            entry_map.update(self.store.get_entries_by_ids(sup_ids))
+        for eid, e in list(entry_map.items()):
+            sup_id = str(e.get("supersededBy") or "").strip()
+            if sup_id and sup_id in entry_map:
+                base_sc = rrf_scores.get(eid, 0.0)
+                if base_sc > 0:
+                    rrf_scores[sup_id] = max(rrf_scores.get(sup_id, 0.0), base_sc * 1.15)
+
         ranked: list[tuple[float, dict[str, Any]]] = []
         for eid, base_rrf in rrf_scores.items():
-            entry = self.store.get_entry(eid)
+            entry = entry_map.get(eid)
             if not entry:
                 continue
             if entry["projectKey"] not in allowed_projects:
@@ -255,12 +293,16 @@ class KbEngine:
                 continue
             pin_boost = 1.28 if entry["pinned"] else 1.0
             status_factor = {"active": 1.0, "candidate": 0.68, "stale": 0.42}.get(entry["status"], 0.3)
+            fresh_factor = 0.25 if entry.get("freshness") == "deprecated" else 1.0
             conf_factor = 0.6 + 0.4 * float(entry.get("confidence", 0.75))
-            useful_boost = 1.0 + min(0.35, 0.06 * int(entry.get("usefulCount", 0)))
+            useful_cnt = int(entry.get("usefulCount", 0))
+            stale_cnt = int(entry.get("staleCount", 0))
+            useful_boost = 1.0 + min(0.35, 0.06 * useful_cnt)
+            stale_penalty = 0.72 if stale_cnt > useful_cnt else 1.0
             decay = _recency_factor(entry.get("updatedAt") or "")
             proj_boost = 1.12 if entry["projectKey"] == proj else 1.0
             cat_factor = 0.55 if entry.get("category") == "episode" else 1.0
-            final_score = base_rrf * pin_boost * status_factor * conf_factor * useful_boost * decay * proj_boost * cat_factor
+            final_score = base_rrf * pin_boost * status_factor * fresh_factor * conf_factor * useful_boost * stale_penalty * decay * proj_boost * cat_factor
             ranked.append((final_score, entry))
 
         ranked.sort(key=lambda pair: pair[0], reverse=True)
@@ -302,6 +344,7 @@ class KbEngine:
             project_key=proj,
             include_global=True,
             exclude_categories=("episode",),
+            exclude_statuses=("archived",),
             limit=400,
         )
 
@@ -322,14 +365,12 @@ class KbEngine:
         hotspots = [] if proj == GLOBAL_PROJECT else pick(proj, ("hotspot",), 5)
         backtests = [] if proj == GLOBAL_PROJECT else pick(proj, ("backtest_workflow",), 3)
         rules = pick(proj, ("architecture_rule", "pitfall_fix"), 4)
+        if proj != GLOBAL_PROJECT and len(rules) < 2:
+            seen_rule_ids = {r["id"] for r in rules}
+            g_rules = [r for r in pick(GLOBAL_PROJECT, ("architecture_rule", "pitfall_fix"), 4) if r["id"] not in seen_rule_ids]
+            rules.extend(g_rules[: 2 - len(rules)])
 
-        counts = {"active": 0, "candidate": 0, "stale": 0, "archived": 0, "episode": 0}
-        for r in self.store.list_entries(project_key=proj, limit=500):
-            if r["projectKey"] == proj or proj == GLOBAL_PROJECT:
-                if r.get("category") == "episode" and r["status"] != "archived":
-                    counts["episode"] += 1
-                elif r.get("category") != "episode":
-                    counts[r["status"]] = counts.get(r["status"], 0) + 1
+        counts = self.store.count_entries_by_status(proj)
         runs = self.store.list_curate_runs(project_key="" if proj == GLOBAL_PROJECT else proj, limit=1)
         last_curated = runs[0].get("finishedAt") or runs[0].get("startedAt") if runs else ""
 
@@ -480,7 +521,7 @@ class KbEngine:
         if not root.exists():
             return {"checked": 0, "fresh": 0, "aging": 0, "stale": 0, "deprecated": 0, "markedStale": 0}
         has_git = (root / ".git").exists()
-        entries = self.store.list_entries(project_key=proj, limit=300)
+        entries = self.store.list_entries(project_key=proj, exclude_statuses=("archived",), limit=1000)
         summary = {"checked": 0, "fresh": 0, "aging": 0, "stale": 0, "deprecated": 0, "markedStale": 0}
         git_file_commits: dict[str, dict[str, list[str]]] = {}
         if has_git:

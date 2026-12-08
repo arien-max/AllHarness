@@ -469,21 +469,24 @@ def list_worktrees(
         def _probe_stats(row: dict[str, Any]) -> None:
             if not row["exists"] or row["prunable"] or row.get("unregistered"):
                 return
-            c_st, out_st, _ = _git_text(root, ["status", "--porcelain=v1"], cwd=row["path"], timeout=6)
+            c_st, out_st, _ = _git_text(root, ["--no-optional-locks", "status", "--porcelain=v1"], cwd=row["path"], timeout=6)
             if c_st == 0:
                 row["dirtyCount"] = len([ln for ln in out_st.splitlines() if ln.strip()])
             if not row["isMain"] and main_branch:
                 if row["branch"] and row["branch"] != main_branch:
-                    c_ah, out_ah, _ = _git_text(
-                        root, ["rev-list", "--count", f"{main_branch}..HEAD"], cwd=row["path"], timeout=6,
+                    c_lr, out_lr, _ = _git_text(
+                        root, ["--no-optional-locks", "rev-list", "--left-right", "--count", f"{main_branch}...HEAD"], cwd=row["path"], timeout=6,
                     )
-                    if c_ah == 0 and out_ah.strip().isdigit():
-                        row["aheadCount"] = int(out_ah.strip())
-                c_bh, out_bh, _ = _git_text(
-                    root, ["rev-list", "--count", f"HEAD..{main_branch}"], cwd=row["path"], timeout=6,
-                )
-                if c_bh == 0 and out_bh.strip().isdigit():
-                    row["behindCount"] = int(out_bh.strip())
+                    parts = out_lr.strip().split()
+                    if c_lr == 0 and len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                        row["behindCount"] = int(parts[0])
+                        row["aheadCount"] = int(parts[1])
+                else:
+                    c_bh, out_bh, _ = _git_text(
+                        root, ["--no-optional-locks", "rev-list", "--count", f"HEAD..{main_branch}"], cwd=row["path"], timeout=6,
+                    )
+                    if c_bh == 0 and out_bh.strip().isdigit():
+                        row["behindCount"] = int(out_bh.strip())
 
         if len(enriched) <= 1:
             for row in enriched:

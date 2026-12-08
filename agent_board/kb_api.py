@@ -12,6 +12,7 @@ _PROJECT_READ_KB_ROUTES = frozenset({
     "/_board/api/kb/search",
     "/_board/api/kb/entry",
     "/_board/api/kb/health",
+    "/_board/api/kb/autonomy",
     "/_board/api/kb/graph",
     "/_board/api/kb/wiki/tree",
     "/_board/api/kb/wiki/note",
@@ -19,6 +20,7 @@ _PROJECT_READ_KB_ROUTES = frozenset({
 _PROJECT_WRITE_KB_ROUTES = frozenset({
     "/_board/api/kb/propose",
     "/_board/api/kb/feedback",
+    "/_board/api/kb/govern",
     "/_board/api/kb/wiki/note/status",
 })
 
@@ -43,6 +45,21 @@ _ACTION_LABELS = {
     "gap_filled": "补全缺口",
     "gap_auto_resolved": "自动消除缺口",
     "gap_reopen": "重开缺口",
+    "auto_evolve": "实时自进化",
+    "auto_corroborate_promote": "多Agent共识晋升",
+    "agent_verify": "Agent核验",
+    "agent_promote": "Agent采纳",
+    "agent_archive": "Agent归档",
+    "agent_merge": "Agent合并",
+    "agent_link": "Agent建边",
+    "agent_unlink": "Agent断边",
+    "episode_distill": "流水提炼成卡",
+    "move_scope": "跨项目迁移",
+    "prune_ghost_projects": "清理幽灵项目",
+    "autonomy_mission_ingest": "自治任务沉淀",
+    "feedback:useful": "有效反馈",
+    "feedback:stale": "过时反馈",
+    "feedback:contradicted": "冲突反馈",
 }
 
 
@@ -111,6 +128,8 @@ def dispatch(method: str, route: str, query: dict[str, list[str]], body: bytes, 
                 cat = _q(query, "category", "")
                 inc_global = _q_bool(query, "includeGlobal", True)
                 inc_cand = _q_bool(query, "includeCandidates", False)
+                inc_ep = _q_bool(query, "includeEpisodes", False)
+                exp_graph = _q_bool(query, "expandGraph", True)
                 limit = _q_int(query, "limit", 6, 1, 30)
                 return _reply(
                     200,
@@ -120,6 +139,8 @@ def dispatch(method: str, route: str, query: dict[str, list[str]], body: bytes, 
                         category=cat,
                         include_global=inc_global,
                         include_candidates=inc_cand,
+                        include_episodes=inc_ep,
+                        expand_graph=exp_graph,
                         limit=limit,
                     ),
                 )
@@ -140,6 +161,30 @@ def dispatch(method: str, route: str, query: dict[str, list[str]], body: bytes, 
                 repo_root = svc._resolve_project_root(proj)
                 has_llm = svc._resolve_llm_provider(cfg) is not None
                 return _reply(200, kb_evolve.health(store, engine, proj, repo_root, cfg, svc.scheduler.status(cfg), has_llm=has_llm))
+
+            if route == "/_board/api/kb/autonomy":
+                from . import kb_evolve
+                store, engine, cfg = svc._ensure_engine()
+                repo_root = svc._resolve_project_root(proj)
+                hl = kb_evolve.health(store, engine, proj, repo_root, cfg, svc.scheduler.status(cfg), has_llm=svc._resolve_llm_provider(cfg) is not None)
+                gov_events = [
+                    ev for ev in store.list_events(proj, limit=30)
+                    if str(ev.get("action") or "").startswith(("agent_", "auto_", "episode_", "move_scope", "prune_"))
+                ][:12]
+                return _reply(200, {
+                    "ok": True,
+                    "projectKey": proj,
+                    "autonomyMode": cfg.get("autonomyMode", "semi_auto"),
+                    "autoEvolveEnabled": bool(cfg.get("autoEvolveEnabled", True)),
+                    "autoEvolveCooldownSec": int(cfg.get("autoEvolveCooldownSec") or 300),
+                    "autoPromoteMinCorroborations": int(cfg.get("autoPromoteMinCorroborations") or 2),
+                    "scheduler": svc.scheduler.status(cfg),
+                    "score": hl["score"],
+                    "grade": hl["grade"],
+                    "snr": hl["snr"],
+                    "inbox": hl["inbox"],
+                    "recentGovernanceEvents": gov_events,
+                })
 
             if route == "/_board/api/kb/graph":
                 store, _eng, _cfg = svc._ensure_engine()
@@ -282,6 +327,19 @@ def dispatch(method: str, route: str, query: dict[str, list[str]], body: bytes, 
             vote = str(payload.get("vote") or "").strip()
             note = str(payload.get("note") or "")
             return _reply(200, svc.feedback(proj, eid, vote, note=note, actor=actor, harness=harness))
+
+        if route == "/_board/api/kb/govern":
+            from . import kb_evolve
+            act = str(payload.get("action") or "inbox").strip()
+            return _reply(200, kb_evolve.govern_project(
+                svc,
+                proj,
+                act,
+                payload,
+                actor=actor,
+                harness=harness or ("cockpit" if is_operator else "agent"),
+                is_operator=is_operator,
+            ))
 
         if route == "/_board/api/kb/wiki/note/status":
             nid = str(payload.get("id") or "").strip()

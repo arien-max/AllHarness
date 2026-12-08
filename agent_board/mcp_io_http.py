@@ -88,6 +88,13 @@ def handle_route(
     peer_ip: str = "",
 ) -> bool:
     """Handle `/_board/mcp/io/read` and `/_board/mcp/io/write`. Returns True if handled."""
+    if route.startswith("/_board/mcp/io/t/"):
+        from . import mcp_transfer
+        if mcp_transfer.handle_transfer_ticket_route(
+            handler, method=method, route=route, body=body, board=board, cors_headers=cors_headers
+        ):
+            return True
+
     if route not in ("/_board/mcp/io/read", "/_board/mcp/io/write"):
         return False
 
@@ -149,17 +156,22 @@ def handle_route(
             mcp_http._send_tuple(handler, st, hdrs, pl)
             return True
 
+        range_hdr = mcp_http._header(handler.headers, "Range")
         if total_size <= mcp_fs_cache.MAX_CACHE_SINGLE_FILE_BYTES:
             file_sha = mcp_fs_cache.FILE_CACHE.get_or_load(target).sha256
+            etag = f'"{file_sha}"'
+        elif range_hdr:
+            file_sha = ""
+            etag = f'W/"{total_size}-{st_stat.st_mtime_ns}"'
         else:
             file_sha = mcp_fs_io._sha256_file(target)
-        etag = f'"{file_sha}"'
+            etag = f'"{file_sha}"'
         inm = mcp_http._header(handler.headers, "If-None-Match")
         if http_fast.etag_matches(inm, etag):
             hdrs_304 = {
                 **cors_headers,
                 "ETag": etag,
-                "X-File-Sha256": file_sha,
+                **({"X-File-Sha256": file_sha} if file_sha else {}),
                 "X-File-Size": str(total_size),
                 "Content-Length": "0",
             }
@@ -167,7 +179,6 @@ def handle_route(
             return True
 
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        range_hdr = mcp_http._header(handler.headers, "Range")
         byte_range = _parse_range(range_hdr, total_size) if range_hdr else None
         if range_hdr and byte_range is None:
             hdrs_416 = {**cors_headers, "Content-Range": f"bytes */{total_size}", "Content-Length": "0"}
@@ -201,29 +212,30 @@ def handle_route(
                 handler.wfile.flush()
             return True
 
-        # Full response (streamed in 64 KiB chunks, or fast-gzipped if small text)
+        # Full response (streamed in 64 KiB chunks, or fast-zstd/gzipped if small text)
         accept_enc = mcp_http._header(handler.headers, "Accept-Encoding")
         if (
             method != "HEAD"
             and 1024 < total_size <= 2 * 1024 * 1024
-            and "gzip" in accept_enc.lower()
+            and ("zstd" in accept_enc.lower() or "gzip" in accept_enc.lower())
             and (ctype.startswith("text/") or ctype in ("application/json", "application/javascript", "application/xml"))
         ):
             raw_bytes = target.read_bytes()
-            gz_bytes = gzip.compress(raw_bytes, compresslevel=1)
-            hdrs_200 = {
-                **cors_headers,
-                "Content-Type": ctype,
-                "Content-Encoding": "gzip",
-                "Vary": "Accept-Encoding",
-                "Accept-Ranges": "bytes",
-                "ETag": etag,
-                "X-File-Sha256": file_sha,
-                "X-File-Size": str(total_size),
-                "Content-Length": str(len(gz_bytes)),
-            }
-            mcp_http._send_tuple(handler, 200, hdrs_200, gz_bytes)
-            return True
+            comp_bytes, comp_enc = http_fast.compress_body_negotiated(raw_bytes, accept_enc, min_bytes=1024)
+            if comp_enc:
+                hdrs_200 = {
+                    **cors_headers,
+                    "Content-Type": ctype,
+                    "Content-Encoding": comp_enc,
+                    "Vary": "Accept-Encoding",
+                    "Accept-Ranges": "bytes",
+                    "ETag": etag,
+                    **({"X-File-Sha256": file_sha} if file_sha else {}),
+                    "X-File-Size": str(total_size),
+                    "Content-Length": str(len(comp_bytes)),
+                }
+                mcp_http._send_tuple(handler, 200, hdrs_200, comp_bytes)
+                return True
 
         handler.send_response(200)
         for k, v in cors_headers.items():
@@ -252,11 +264,11 @@ def handle_route(
         return True
 
     payload = body
-    if mcp_http._header(handler.headers, "Content-Encoding").strip().lower() == "gzip" and payload:
-        try:
-            payload = gzip.decompress(payload)
-        except Exception as exc:
-            st, hdrs, pl = mcp_http._json_response(400, {"ok": False, "error": f"gzip 解压失败: {exc}"}, extra_headers=cors_headers)
+    in_enc = mcp_http._header(handler.headers, "Content-Encoding").strip().lower()
+    if in_enc and in_enc != "identity" and payload:
+        payload, dec_err = http_fast.decompress_body_bounded(payload, in_enc, mcp_fs_io.MAX_STREAM_BYTES)
+        if dec_err:
+            st, hdrs, pl = mcp_http._json_response(413 if "LARGE" in dec_err else 400, {"ok": False, "error": f"解压失败: {dec_err}"}, extra_headers=cors_headers)
             mcp_http._send_tuple(handler, st, hdrs, pl)
             return True
 

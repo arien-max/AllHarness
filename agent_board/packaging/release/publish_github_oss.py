@@ -574,12 +574,34 @@ def trigger_release_workflow(
     return {"ok": rc == 0, "repo": full_name, "workflow": workflow, "ref": ref, "detail": out or err}
 
 
+def submit_winget_pr(
+    *,
+    owner: str,
+    repo: str = "AllHarness",
+    version: str = env_compat.VERSION,
+    apply: bool = False,
+) -> dict[str, Any]:
+    from agent_board.packaging.release import package_managers
+
+    rel = get_release_assets(owner, repo=repo, version=version)
+    if not rel.get("ok"):
+        return rel
+    return package_managers.submit_winget_pkgs_pr(
+        owner=owner,
+        repo=repo,
+        version=version,
+        checksums=rel["checksums"],
+        apply=apply,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Probe or publish AllHarness cleanroom flagship GitHub repository")
     parser.add_argument("--probe", action="store_true", help="Read-only probe of gh authenticated account and repos")
     parser.add_argument("--check-ci", action="store_true", help="Read-only JSON query of recent GitHub Actions runs")
     parser.add_argument("--sync", action="store_true", help="Export cleanroom bundle and push incremental sync commit")
     parser.add_argument("--sync-pkg-managers", action="store_true", help="Create/update homebrew-tap & scoop-bucket from live Release")
+    parser.add_argument("--submit-winget-pr", action="store_true", help="Validate & submit WinGet 1.9 PR to microsoft/winget-pkgs")
     parser.add_argument("--trigger-release-wf", action="store_true", help="Dispatch release-pypi.yml workflow on GitHub")
     parser.add_argument("--release-tag", default=f"v{env_compat.VERSION}", help="Target release tag for --trigger-release-wf")
     parser.add_argument("--commit-message", default="chore(oss): sync cleanroom bundle", help="Commit message for --sync")
@@ -615,6 +637,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.sync_pkg_managers:
         res = publish_package_manager_repos(owner=owner, repo=args.repo, apply=args.apply)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.submit_winget_pr:
+        res = submit_winget_pr(owner=owner, repo=args.repo, apply=args.apply)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
 

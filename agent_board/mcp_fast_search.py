@@ -104,13 +104,15 @@ def _match_any_glob(rel_l: str, name_l: str, patterns: list[str]) -> bool:
 
 
 class DirTreeCache:
-    """Short-TTL + mtime-validated directory & file list cache per repository root."""
+    """Short-TTL + write-epoch-guarded directory & file list cache per repository root."""
 
     def __init__(self, ttl_sec: float = 1.5, max_roots: int = 16) -> None:
         self._ttl = ttl_sec
         self._max_roots = max_roots
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, tuple[float, tuple[int, int, int, int], tuple[str, ...], tuple[str, ...]]] = OrderedDict()
+        self._scan_locks: dict[str, threading.Lock] = {}
+        self._write_epoch: dict[str, int] = {}
+        self._entries: OrderedDict[str, tuple[float, int, tuple[int, int, int, int], tuple[str, ...], tuple[str, ...]]] = OrderedDict()
 
     @staticmethod
     def _root_sig(root: Path) -> tuple[int, int, int, int]:
@@ -144,6 +146,8 @@ class DirTreeCache:
             cmd = [rg_bin, "--files", "--color", "never"]
             for d in fs._SCAN_SKIP_DIR_NAMES:
                 cmd.extend(["--glob", f"!{d}/**"])
+            for extra_d in (".agents", "var", "logs", "backups", "node_modules", "target", "dist", "__pycache__"):
+                cmd.extend(["--glob", f"!{extra_d}/**"])
             for p in fs.DENY_PATH_PREFIXES:
                 cmd.extend(["--glob", f"!{p}/**"])
             cmd.append(".")
@@ -209,26 +213,51 @@ class DirTreeCache:
                     files.append(rel)
         return tuple(sorted(files)), tuple(sorted(dirs_set))
 
-    def get_tree(self, root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    def notify_write(self, root: str | Path | None) -> None:
+        """Synchronously bump write epoch & invalidate cache so write-then-find is immediately consistent."""
+        if root is None:
+            return
+        try:
+            key = os.path.normcase(str(Path(root).resolve()))
+        except OSError:
+            key = os.path.normcase(str(root))
+        with self._lock:
+            self._write_epoch[key] = int(self._write_epoch.get(key, 0)) + 1
+            self._entries.pop(key, None)
+
+    def get_tree(self, root: Path, *, fresh: bool = False) -> tuple[tuple[str, ...], tuple[str, ...]]:
         resolved = root.resolve()
         key = os.path.normcase(str(resolved))
         sig = self._root_sig(resolved)
         now = time.monotonic()
         with self._lock:
-            cached = self._entries.get(key)
-            if cached is not None:
-                ts, old_sig, files, dirs = cached
-                if (now - ts) <= self._ttl and old_sig == sig:
-                    self._entries.move_to_end(key)
-                    return files, dirs
+            cur_epoch = int(self._write_epoch.get(key, 0))
+            if not fresh:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    ts, c_epoch, old_sig, files, dirs = cached
+                    if c_epoch == cur_epoch and (now - ts) <= self._ttl and old_sig == sig:
+                        self._entries.move_to_end(key)
+                        return files, dirs
+            scan_lock = self._scan_locks.setdefault(key, threading.Lock())
 
-        files, dirs = self._scan_tree(resolved)
-        with self._lock:
-            self._entries[key] = (time.monotonic(), sig, files, dirs)
-            self._entries.move_to_end(key)
-            while len(self._entries) > self._max_roots:
-                self._entries.popitem(last=False)
-        return files, dirs
+        with scan_lock:
+            with self._lock:
+                cur_epoch = int(self._write_epoch.get(key, 0))
+                if not fresh:
+                    cached = self._entries.get(key)
+                    if cached is not None:
+                        ts, c_epoch, old_sig, files, dirs = cached
+                        if c_epoch == cur_epoch and (time.monotonic() - ts) <= self._ttl and old_sig == sig:
+                            self._entries.move_to_end(key)
+                            return files, dirs
+            files, dirs = self._scan_tree(resolved)
+            with self._lock:
+                self._entries[key] = (time.monotonic(), cur_epoch, sig, files, dirs)
+                self._entries.move_to_end(key)
+                while len(self._entries) > self._max_roots:
+                    self._entries.popitem(last=False)
+            return files, dirs
 
     def invalidate(self, root: str | Path | None = None) -> None:
         with self._lock:
@@ -239,6 +268,7 @@ class DirTreeCache:
                 key = os.path.normcase(str(Path(root).resolve()))
             except OSError:
                 key = os.path.normcase(str(root))
+            self._write_epoch[key] = int(self._write_epoch.get(key, 0)) + 1
             self._entries.pop(key, None)
 
 
@@ -308,7 +338,8 @@ def fast_fs_find_v2(args: dict[str, Any], ctx) -> dict[str, Any]:
     fuzzy_opt = args.get("fuzzy")
 
     root = Path(proj["root"]).resolve()
-    cached_files, cached_dirs = DIR_TREE_CACHE.get_tree(root)
+    fresh = bool(args.get("fresh", False))
+    cached_files, cached_dirs = DIR_TREE_CACHE.get_tree(root, fresh=fresh)
     prefix = (rel_posix.rstrip("/") + "/") if rel_posix else ""
 
     pool: list[tuple[str, str]] = []
@@ -908,7 +939,33 @@ def _inprocess_search_files(
 
 
 def fast_fs_search_v2(args: dict[str, Any], ctx) -> dict[str, Any]:
-    """Streaming Early-Exit rg search + zero-subprocess short-circuit + hybrid WorkspaceIndex smart mode."""
+    """Streaming Early-Exit rg search + zero-subprocess short-circuit + multi-project 1-RTT fan-out."""
+    raw_projs = args.get("projects")
+    if isinstance(raw_projs, list) and raw_projs:
+        from concurrent.futures import ThreadPoolExecutor
+        proj_list = [str(p or "").strip() for p in raw_projs[:8] if str(p or "").strip()]
+        if proj_list:
+            def _run_proj(pk: str) -> tuple[str, dict[str, Any]]:
+                sub_args = {k: v for k, v in args.items() if k != "projects"}
+                sub_args["project"] = pk
+                return pk, fast_fs_search_v2(sub_args, ctx)
+
+            results_by_proj: dict[str, Any] = {}
+            failed_projs: list[dict[str, str]] = []
+            with ThreadPoolExecutor(max_workers=min(4, len(proj_list))) as pool:
+                for pk, r in pool.map(_run_proj, proj_list):
+                    if r.get("ok"):
+                        results_by_proj[pk] = r
+                    else:
+                        failed_projs.append({"project": pk, "error": str(r.get("error") or "failed")})
+            return {
+                "ok": bool(results_by_proj),
+                "multiProject": True,
+                "resultsByProject": results_by_proj,
+                "failedProjects": failed_projs,
+                "partial": bool(failed_projs and results_by_proj),
+            }
+
     fs = _fs()
     raw_queries = args.get("queries")
     query_list = [str(q).strip() for q in raw_queries if str(q).strip()] if isinstance(raw_queries, list) else []

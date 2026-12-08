@@ -14,6 +14,18 @@ MAX_MAX_TOTAL_TOKENS = 2097152
 
 AVATAR_CATALOG: list[dict] = [
     {
+        "id": "supernova-core",
+        "category": "expert",
+        "labelZh": "超新星主理人",
+        "labelEn": "Supernova Core",
+        "accent": "#A855F7",
+        "roles": ["lead"],
+        "backends": ["api", "cli", "harness"],
+        "keywords": [
+            "supernova", "超新星", "默认主理人", "上帝视角", "超级助手", "主理人", "自进化",
+        ],
+    },
+    {
         "id": "quant-auditor",
         "category": "expert",
         "labelZh": "量化审计官",
