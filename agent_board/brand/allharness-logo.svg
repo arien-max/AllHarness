@@ -1,27 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" fill="none" role="img" aria-label="AllHarness Logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="128" height="128" fill="none" role="img" aria-label="AllHarness Constellation-A Logo">
+  <style>
+    @keyframes ringPulse {
+      0%, 100% { stroke-opacity: 0.42; transform: scale(1); }
+      50% { stroke-opacity: 0.88; transform: scale(1.03); }
+    }
+    @keyframes nodeBreathA {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.72; transform: scale(1.16); }
+    }
+    @keyframes nodeBreathB {
+      0%, 100% { opacity: 0.78; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.18); }
+    }
+    @keyframes barShimmer {
+      0%, 100% { stroke-opacity: 0.92; }
+      50% { stroke-opacity: 1; }
+    }
+    .ah-ring {
+      transform-origin: 40px 40px;
+      animation: ringPulse 4.2s ease-in-out infinite;
+    }
+    .ah-node-top {
+      transform-origin: 40px 20px;
+      animation: nodeBreathA 3.2s ease-in-out infinite;
+    }
+    .ah-node-left {
+      transform-origin: 22.5px 59px;
+      animation: nodeBreathB 3.2s ease-in-out infinite 0.7s;
+    }
+    .ah-node-right {
+      transform-origin: 57.5px 59px;
+      animation: nodeBreathB 3.2s ease-in-out infinite 1.4s;
+    }
+    .ah-bar {
+      animation: barShimmer 3.2s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ah-ring, .ah-node-top, .ah-node-left, .ah-node-right, .ah-bar {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
+      }
+    }
+  </style>
   <defs>
-    <linearGradient id="ah-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0B0F1A"/>
-      <stop offset="100%" stop-color="#17153B"/>
+    <linearGradient id="ah-bg" x1="0" y1="0" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090D18"/>
+      <stop offset="55%" stop-color="#11182E"/>
+      <stop offset="100%" stop-color="#1B1642"/>
     </linearGradient>
-    <linearGradient id="ah-ring" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ah-border" x1="0" y1="0" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#C084FC" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="ah-ring" x1="11" y1="11" x2="69" y2="69" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="50%" stop-color="#818CF8"/>
       <stop offset="100%" stop-color="#C084FC"/>
     </linearGradient>
-    <linearGradient id="ah-bridge" x1="16" y1="36" x2="48" y2="36" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ah-bridge" x1="25" y1="45.5" x2="55" y2="45.5" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
       <stop offset="100%" stop-color="#C084FC"/>
     </linearGradient>
+    <filter id="ah-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-  <rect width="64" height="64" rx="14" fill="url(#ah-bg)"/>
-  <circle cx="32" cy="32" r="23" stroke="url(#ah-ring)" stroke-width="2" stroke-opacity="0.45"/>
-  <!-- Bold Constellation-A Harness Frame -->
-  <path d="M18 47L32 16L46 47" stroke="#F8FAFC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Interlocking Cross-Harness Relay Bar -->
-  <path d="M21 36.5H43" stroke="url(#ah-bridge)" stroke-width="4" stroke-linecap="round"/>
+
+  <rect x="1" y="1" width="78" height="78" rx="18" fill="url(#ah-bg)" stroke="url(#ah-border)" stroke-width="1.5"/>
+  <circle class="ah-ring" cx="40" cy="40" r="29" stroke="url(#ah-ring)" stroke-width="2" stroke-dasharray="6 4"/>
+  <circle cx="40" cy="40" r="25" stroke="url(#ah-ring)" stroke-width="1" stroke-opacity="0.25"/>
+
+  <!-- Constellation-A Frame -->
+  <path d="M22.5 59L40 20L57.5 59" stroke="#F8FAFC" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#ah-glow)"/>
+  <!-- Cross-Harness Relay Bar -->
+  <path class="ah-bar" d="M26 45.5H54" stroke="url(#ah-bridge)" stroke-width="4.6" stroke-linecap="round"/>
+
   <!-- 3 Multi-Agent Hub Nodes -->
-  <circle cx="32" cy="16" r="4.2" fill="#F8FAFC"/>
-  <circle cx="18" cy="47" r="4.2" fill="#38BDF8"/>
-  <circle cx="46" cy="47" r="4.2" fill="#C084FC"/>
+  <circle class="ah-node-top" cx="40" cy="20" r="5" fill="#F8FAFC" filter="url(#ah-glow)"/>
+  <circle class="ah-node-left" cx="22.5" cy="59" r="5" fill="#38BDF8" filter="url(#ah-glow)"/>
+  <circle class="ah-node-right" cx="57.5" cy="59" r="5" fill="#C084FC" filter="url(#ah-glow)"/>
 </svg>

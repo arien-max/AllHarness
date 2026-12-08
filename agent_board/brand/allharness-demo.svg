@@ -9,6 +9,8 @@
     @keyframes fadeStep5 { 0%, 64% { opacity: 0; transform: translateY(4px); } 68%, 94% { opacity: 1; transform: translateY(0); } 98%, 100% { opacity: 0; } }
     @keyframes fadeStep6 { 0%, 78% { opacity: 0; transform: translateY(4px); } 82%, 94% { opacity: 1; transform: translateY(0); } 98%, 100% { opacity: 0; } }
     @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    @keyframes cursorBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes progressSweep { 0% { transform: scaleX(0.05); } 85%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0.05); } }
     .s1 { animation: fadeStep1 14s ease-out infinite; }
     .s2 { animation: fadeStep2 14s ease-out infinite; }
     .s3 { animation: fadeStep3 14s ease-out infinite; }
@@ -16,8 +18,10 @@
     .s5 { animation: fadeStep5 14s ease-out infinite; }
     .s6 { animation: fadeStep6 14s ease-out infinite; }
     .pulse { animation: pulseDot 1.8s ease-in-out infinite; }
+    .cursor { animation: cursorBlink 1s step-end infinite; }
+    .prog { transform-origin: 0 39px; animation: progressSweep 14s linear infinite; }
     @media (prefers-reduced-motion: reduce) {
-      .s1, .s2, .s3, .s4, .s5, .s6, .pulse { animation: none !important; opacity: 1 !important; transform: none !important; }
+      .s1, .s2, .s3, .s4, .s5, .s6, .pulse, .cursor, .prog { animation: none !important; opacity: 1 !important; transform: none !important; }
     }
   </style>
   <defs>
@@ -29,17 +33,29 @@
       <stop offset="0%" stop-color="#131C2E"/>
       <stop offset="100%" stop-color="#0F172A"/>
     </linearGradient>
+    <linearGradient id="progGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
   </defs>
 
   <rect width="1040" height="420" rx="16" fill="url(#bgDark)" stroke="#1E293B" stroke-width="1.5"/>
   <rect width="1040" height="40" rx="16" fill="#161E2E"/>
   <rect y="24" width="1040" height="16" fill="#161E2E"/>
   <line x1="0" y1="40" x2="1040" y2="40" stroke="#1E293B" stroke-width="1"/>
+  <rect class="prog" x="0" y="38.5" width="1040" height="2" fill="url(#progGrad)" opacity="0.85"/>
 
   <circle cx="22" cy="20" r="6" fill="#EF4444"/>
   <circle cx="42" cy="20" r="6" fill="#F59E0B"/>
   <circle cx="62" cy="20" r="6" fill="#10B981"/>
-  <text x="355" y="25" text-anchor="middle" fill="#94A3B8" class="mono" font-size="12">allharness — Multi-Agent Protocol Relay (Linux · Windows 11 · macOS)</text>
+  <!-- Mini Constellation-A Titlebar Emblem -->
+  <g transform="translate(82, 10)">
+    <rect width="20" height="20" rx="5" fill="#0B0F1A" stroke="#334155" stroke-width="0.8"/>
+    <path d="M5.5 15L10 5L14.5 15" stroke="#F8FAFC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M6.8 11.8H13.2" stroke="#38BDF8" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+  <text x="372" y="25" text-anchor="middle" fill="#94A3B8" class="mono" font-size="12">allharness — Multi-Agent Protocol Relay (Linux · Windows 11 · macOS)</text>
 
   <rect x="692" y="54" width="332" height="350" rx="12" fill="url(#hudBg)" stroke="#1E293B"/>
   <circle class="pulse" cx="714" cy="76" r="4.5" fill="#10B981"/>
@@ -55,7 +71,7 @@
     <g class="s2">
       <text x="24" y="125" fill="#38BDF8">$ <tspan fill="#F8FAFC">allharness lock --agent claude-code --scope src/auth/pkce.py</tspan></text>
       <text x="24" y="146" fill="#93C5FD">[granted] task #101 → claude-code holds exclusive lock on src/auth/pkce.py</text>
-      <rect x="708" y="116" width="300" height="46" rx="8" fill="#172554" stroke="#3B82F6" stroke-width="1"/>
+      <rect x="708" y="116" width="300" height="46" rx="8" fill="#172554" stroke="#3B82F6" stroke-width="1.2"/>
       <text x="720" y="135" fill="#93C5FD" font-size="11.5">LOCK GRANTED · #101 claude-code</text>
       <text x="720" y="152" fill="#60A5FA" font-size="10.5">scope: src/auth/pkce.py · fenceToken: 1</text>
     </g>
@@ -63,7 +79,7 @@
     <g class="s3">
       <text x="24" y="180" fill="#38BDF8">$ <tspan fill="#F8FAFC">allharness lock --agent opencode --scope src/auth/pkce.py</tspan></text>
       <text x="24" y="201" fill="#FBBF24">⚡ collision prevented: queued #102 safely behind claude-code (or --fork-worktree)</text>
-      <rect x="708" y="172" width="300" height="46" rx="8" fill="#422006" stroke="#F59E0B" stroke-width="1"/>
+      <rect x="708" y="172" width="300" height="46" rx="8" fill="#422006" stroke="#F59E0B" stroke-width="1.2"/>
       <text x="720" y="191" fill="#FCD34D" font-size="11.5">FIFO QUEUED · #102 opencode</text>
       <text x="720" y="208" fill="#FBBF24" font-size="10.5">0 overwritten bytes · auto-wake on release</text>
     </g>
@@ -71,7 +87,7 @@
     <g class="s4">
       <text x="24" y="235" fill="#38BDF8">$ <tspan fill="#F8FAFC">curl -X POST /_board/api/v1/executions/commit -d '{"executionId":"stale-1"}'</tspan></text>
       <text x="24" y="256" fill="#F87171">✗ HTTP 409 STALE_EXECUTION: zombie worker fenced by monotonic token #2</text>
-      <rect x="708" y="228" width="300" height="46" rx="8" fill="#450A0A" stroke="#EF4444" stroke-width="1"/>
+      <rect x="708" y="228" width="300" height="46" rx="8" fill="#450A0A" stroke="#EF4444" stroke-width="1.2"/>
       <text x="720" y="247" fill="#FCA5A5" font-size="11.5">ZOMBIE FENCED · HTTP 409</text>
       <text x="720" y="264" fill="#F87171" font-size="10.5">stale retry blocked from clobbering disk</text>
     </g>
@@ -79,7 +95,7 @@
     <g class="s5">
       <text x="24" y="290" fill="#38BDF8">$ <tspan fill="#F8FAFC">allharness review 101 --to codex-reviewer --verify-cmd "pytest tests/test_pkce.py"</tspan></text>
       <text x="24" y="311" fill="#34D399">✓ gateway_verified PASS (18 passed in 0.41s) · HMAC-SHA256 chain #04 anchored</text>
-      <rect x="708" y="284" width="300" height="46" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1"/>
+      <rect x="708" y="284" width="300" height="46" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
       <text x="720" y="303" fill="#6EE7B7" font-size="11.5">GATEWAY_VERIFIED · HMAC #04</text>
       <text x="720" y="320" fill="#34D399" font-size="10.5">daemon-executed proof != self_reported</text>
     </g>
@@ -88,9 +104,10 @@
       <text x="24" y="345" fill="#38BDF8">$ <tspan fill="#F8FAFC">allharness review 101 --accept --agent codex-reviewer &amp;&amp; allharness done 101</tspan></text>
       <text x="24" y="366" fill="#C084FC">✓ cross-model ACCEPTED (author != reviewer) · lock released → #102 opencode woken</text>
       <text x="24" y="392" fill="#94A3B8">Ready in 3s:  uvx allharness demo   |   claude mcp add --transport http allharness http://127.0.0.1:8790/_board/mcp</text>
-      <rect x="708" y="340" width="300" height="48" rx="8" fill="#2E1065" stroke="#A855F7" stroke-width="1"/>
+      <rect x="708" y="340" width="300" height="48" rx="8" fill="#2E1065" stroke="#A855F7" stroke-width="1.2"/>
       <text x="720" y="359" fill="#E9D5FF" font-size="11.5">STAGE: ACCEPTED · BATON PASSED</text>
       <text x="720" y="376" fill="#C084FC" font-size="10.5">Claude Code → Codex → OpenCode (&lt;1ms wake)</text>
     </g>
   </g>
+  <rect class="cursor" x="24" y="398" width="8" height="14" rx="1.5" fill="#38BDF8"/>
 </svg>

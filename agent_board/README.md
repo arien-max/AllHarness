@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/allharness-logo.svg" alt="AllHarness Constellation-A Logo" width="84" height="84" />
+
 # AllHarness
 
 **The Local-First Coordination Protocol for Multi-Agent Software Engineering**
@@ -18,9 +20,9 @@ Run **Claude Code**, **Codex**, **OpenCode**, **Gemini CLI**, **Cursor**, and **
 <br/>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-relay-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-relay-light.svg">
-  <img alt="AllHarness 3-Agent Collision Prevention, HTTP 409 Zombie Fencing, and HMAC-Verified Handoff" src="docs/assets/hero-relay-dark.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-banner-light.svg">
+  <img alt="AllHarness — Local-First Multi-Agent Coordination Protocol Animated Banner" src="docs/assets/hero-banner-dark.svg" width="100%">
 </picture>
 
 </div>
@@ -59,6 +61,12 @@ python -m agent_board.cli demo
 # Or once published / installed globally via uv or pipx:
 uvx allharness demo
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-relay-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-relay-light.svg">
+  <img alt="AllHarness 3-Agent Collision Prevention, HTTP 409 Zombie Fencing, and HMAC-Verified Handoff" src="docs/assets/hero-relay-dark.svg" width="100%">
+</picture>
 
 ## Cross-Platform Installation & Native Background Service
 
@@ -187,7 +195,7 @@ allharness lock --agent claude-code --title "Harden OAuth 2.1 PKCE replay guard"
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cockpit-overview-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/cockpit-overview-light.webp">
-  <img alt="AllHarness Task Control Workbench — Active Exclusive Locks, FIFO Contention Queue, and 6-Channel Liveness" src="docs/assets/cockpit-overview-dark.webp" width="100%">
+  <img alt="AllHarness Task Control Workbench (Animated Walkthrough) — Active Exclusive Locks, FIFO Contention Queue, and 6-Channel Liveness" src="docs/assets/cockpit-overview-dark.webp" width="100%">
 </picture>
 
 ### 2. Cross-Vendor Multi-Agent Collaboration Room & `gateway_verified` Gate
@@ -208,7 +216,7 @@ allharness done 1 --note "Merged cleanly"
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cockpit-collab-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/cockpit-collab-light.webp">
-  <img alt="AllHarness Multi-Agent Collaboration Room — Cross-Vendor Lead, Worker, and Independent Security Reviewer Relay" src="docs/assets/cockpit-collab-dark.webp" width="100%">
+  <img alt="AllHarness Multi-Agent Collaboration Room (Animated Walkthrough) — Cross-Vendor Lead, Worker, and Independent Security Reviewer Relay" src="docs/assets/cockpit-collab-dark.webp" width="100%">
 </picture>
 
 ### 3. 5-Workspace MCP Control Center & Supply-Chain Security Firewall
@@ -218,7 +226,7 @@ Inspect federated MCP servers, auto-generate copy-paste client configs, pin tool
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cockpit-mcp-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/cockpit-mcp-light.webp">
-  <img alt="AllHarness 5-Workspace MCP Control Center and Default-Deny Security Firewall" src="docs/assets/cockpit-mcp-dark.webp" width="100%">
+  <img alt="AllHarness 5-Workspace MCP Control Center (Animated Walkthrough) and Default-Deny Security Firewall" src="docs/assets/cockpit-mcp-dark.webp" width="100%">
 </picture>
 
 ## Reproducible Reliability Benchmark (MARB) & Cleanroom Packaging

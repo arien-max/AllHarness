@@ -327,18 +327,41 @@ def _seed_gateway_state(board, gateway_url: str, token: str) -> None:
     })
 
 
-def _save_webp(png_bytes: bytes, target_path: Path, quality: int = 88) -> dict[str, Any]:
+def _save_animated_webp(frames: list[tuple[bytes, int]], target_path: Path, quality: int = 80) -> dict[str, Any]:
     from PIL import Image
 
+    assert frames, "frames must not be empty"
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(BytesIO(png_bytes)) as im:
-        width, height = im.size
-        im.save(target_path, format="WEBP", quality=quality, method=6)
+    pil_frames: list[Image.Image] = []
+    durations: list[int] = []
+    width, height = 0, 0
+    for png_bytes, dur_ms in frames:
+        with Image.open(BytesIO(png_bytes)) as im:
+            rgb = im.convert("RGB")
+            if width == 0:
+                width, height = rgb.size
+            elif rgb.size != (width, height):
+                rgb = rgb.resize((width, height), Image.Resampling.LANCZOS)
+            pil_frames.append(rgb)
+            durations.append(max(120, int(dur_ms)))
+
+    pil_frames[0].save(
+        target_path,
+        format="WEBP",
+        save_all=True,
+        append_images=pil_frames[1:],
+        duration=durations,
+        loop=0,
+        quality=quality,
+        method=4,
+    )
     return {
         "path": str(target_path),
         "width": width,
         "height": height,
+        "frames": len(pil_frames),
         "bytes": target_path.stat().st_size,
+        "animated": b"ANIM" in target_path.read_bytes()[:64],
     }
 
 
@@ -410,14 +433,15 @@ def generate_showcase_assets(output_dir: str | Path | None = None) -> dict[str, 
                 browser = pw.chromium.launch(headless=True)
                 try:
                     context = browser.new_context(
-                        viewport={"width": 1440, "height": 880},
-                        device_scale_factor=2,
+                        viewport={"width": 1280, "height": 760},
+                        device_scale_factor=1.25,
                         extra_http_headers={"X-Maintenance-Key": token},
                     )
                     context.add_init_script(
                         "try { "
                         "localStorage.setItem('lang', 'en'); "
                         "localStorage.setItem('allharness.lang', 'en'); "
+                        "localStorage.setItem('allharness.cockpit.lang', 'en'); "
                         "localStorage.setItem('theme', 'dark'); "
                         "localStorage.setItem('allharness.cockpit.guide.v2', JSON.stringify({dismissedAll: true, seen: {}})); "
                         "} catch (e) {}"
@@ -428,12 +452,96 @@ def generate_showcase_assets(output_dir: str | Path | None = None) -> dict[str, 
                     page.evaluate(
                         "() => { "
                         "var ob = document.getElementById('ob-overlay'); if (ob) ob.classList.remove('open'); "
+                        "if (typeof state !== 'undefined' && state.lang !== 'en') { state.lang = 'en'; } "
                         "if (document.documentElement.lang !== 'en') { "
                         "  var lb = document.getElementById('lang-toggle'); if (lb && (document.getElementById('lang-toggle-badge')||{}).textContent !== 'EN') lb.click(); "
                         "} "
                         "}"
                     )
                     page.wait_for_timeout(750)
+
+                    def _install_showcase_overlay() -> None:
+                        page.evaluate(
+                            """() => {
+                            if (window.__ahShowcase) return;
+                            var st = document.createElement('style');
+                            st.id = 'ah-showcase-style';
+                            st.textContent = `
+                              #ah-sc-badge {
+                                position: fixed; right: 18px; bottom: 16px; z-index: 99999;
+                                padding: 7px 14px; border-radius: 999px;
+                                font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif;
+                                letter-spacing: 0.01em; pointer-events: none;
+                                backdrop-filter: blur(10px);
+                                box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35);
+                                border: 1px solid rgba(56, 189, 248, 0.45);
+                                background: rgba(11, 17, 32, 0.86); color: #E2E8F0;
+                                display: inline-flex; align-items: center; gap: 8px;
+                              }
+                              html[data-theme="light"] #ah-sc-badge {
+                                background: rgba(255, 255, 255, 0.92); color: #0F172A;
+                                border-color: rgba(2, 132, 199, 0.45);
+                                box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+                              }
+                              #ah-sc-badge .dot {
+                                width: 8px; height: 8px; border-radius: 50%;
+                                background: #38BDF8; box-shadow: 0 0 8px #38BDF8;
+                              }
+                              #ah-sc-cursor {
+                                position: fixed; z-index: 99999; pointer-events: none;
+                                width: 22px; height: 22px; margin: -11px 0 0 -11px;
+                                border-radius: 50%;
+                                border: 2px solid #38BDF8;
+                                background: rgba(56, 189, 248, 0.22);
+                                box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+                                display: none;
+                              }
+                              #ah-sc-ring {
+                                position: fixed; z-index: 99998; pointer-events: none;
+                                width: 42px; height: 42px; margin: -21px 0 0 -21px;
+                                border-radius: 50%;
+                                border: 2px solid rgba(168, 85, 247, 0.85);
+                                display: none;
+                              }
+                            `;
+                            document.head.appendChild(st);
+                            var badge = document.createElement('div');
+                            badge.id = 'ah-sc-badge';
+                            badge.innerHTML = '<span class="dot"></span><span id="ah-sc-label"></span>';
+                            document.body.appendChild(badge);
+                            var cur = document.createElement('div');
+                            cur.id = 'ah-sc-cursor';
+                            document.body.appendChild(cur);
+                            var ring = document.createElement('div');
+                            ring.id = 'ah-sc-ring';
+                            document.body.appendChild(ring);
+                            window.__ahShowcase = {
+                              step: function(txt) {
+                                var lbl = document.getElementById('ah-sc-label');
+                                if (lbl) lbl.textContent = txt || '';
+                                badge.style.display = txt ? 'inline-flex' : 'none';
+                              },
+                              focusEl: function(sel, showRing) {
+                                var el = typeof sel === 'string' ? document.querySelector(sel) : sel;
+                                if (!el) { cur.style.display = 'none'; ring.style.display = 'none'; return false; }
+                                var r = el.getBoundingClientRect();
+                                var x = (r.left + r.width / 2).toFixed(1) + 'px';
+                                var y = (r.top + r.height / 2).toFixed(1) + 'px';
+                                cur.style.left = x; cur.style.top = y; cur.style.display = 'block';
+                                if (showRing) {
+                                  ring.style.left = x; ring.style.top = y; ring.style.display = 'block';
+                                } else {
+                                  ring.style.display = 'none';
+                                }
+                                return true;
+                              },
+                              hidePointer: function() {
+                                cur.style.display = 'none';
+                                ring.style.display = 'none';
+                              }
+                            };
+                            }"""
+                        )
 
                     def _switch_theme(target_theme: str) -> None:
                         page.evaluate(
@@ -453,33 +561,101 @@ def generate_showcase_assets(output_dir: str | Path | None = None) -> dict[str, 
                         )
                         page.wait_for_timeout(350)
 
-                    # View 1: Task Control Workbench (Overview)
+                    def _snap(frames: list[tuple[bytes, int]], duration_ms: int = 900) -> None:
+                        frames.append((page.screenshot(type="png"), duration_ms))
+
+                    def _click_with_fx(selector: str, step_label: str, frames: list[tuple[bytes, int]], settle_ms: int = 380, hold_ms: int = 1150) -> bool:
+                        loc = page.locator(selector).first
+                        if loc.count() == 0:
+                            return False
+                        page.evaluate(
+                            "([sel, lbl]) => { if (window.__ahShowcase) { window.__ahShowcase.step(lbl); window.__ahShowcase.focusEl(sel, true); } }",
+                            [selector, step_label],
+                        )
+                        page.wait_for_timeout(120)
+                        _snap(frames, 450)
+                        loc.click()
+                        page.wait_for_timeout(settle_ms)
+                        page.evaluate("() => { if (window.__ahShowcase) window.__ahShowcase.hidePointer(); }")
+                        _snap(frames, hold_ms)
+                        return True
+
+                    _install_showcase_overlay()
+
+                    # View 1: Task Control Workbench (Overview) — Animated Walkthrough
                     page.click("nav.nav [data-view='tasks']")
-                    page.wait_for_timeout(700)
+                    page.wait_for_timeout(600)
                     for theme in ("dark", "light"):
                         _switch_theme(theme)
-                        captured.append(_save_webp(page.screenshot(type="png"), out_dir / f"cockpit-overview-{theme}.webp"))
+                        frames: list[tuple[bytes, int]] = []
+                        page.evaluate("() => { if (window.__ahShowcase) { window.__ahShowcase.hidePointer(); window.__ahShowcase.step('1/4 · Live Task Queue & 6-Channel Liveness Radar'); } }")
+                        _snap(frames, 1200)
+                        _click_with_fx("[data-client-filter='claude']", "2/4 · Filter by Claude Code harness", frames, hold_ms=1100)
+                        _click_with_fx("[data-client-filter='all']", "2/4 · Show all active harnesses", frames, settle_ms=300, hold_ms=500)
+                        if page.locator(".task-row").count() >= 3:
+                            _click_with_fx(".task-row:nth-of-type(3)", "3/4 · Inspect #1 PKCE Exclusive Lock & Review", frames, hold_ms=1300)
+                            _click_with_fx(".task-row:nth-of-type(2)", "4/4 · Inspect #3 MCP Firewall gateway_verified", frames, hold_ms=1300)
+                            _click_with_fx(".task-row:nth-of-type(1)", "1/4 · Active #4 Gemini 4D Context Ranker", frames, hold_ms=900)
+                        captured.append(_save_animated_webp(frames, out_dir / f"cockpit-overview-{theme}.webp"))
 
-                    # View 2: Multi-Agent Collaboration Room
+                    # View 2: Multi-Agent Collaboration Room — Animated Walkthrough
                     page.click("nav.nav [data-view='collaboration']")
                     page.wait_for_selector("#mas-root", timeout=15000)
-                    page.wait_for_timeout(750)
+                    page.wait_for_timeout(700)
                     room_card = page.locator(".mas-room[data-mas='open-room']").first
                     if room_card.count() > 0:
                         room_card.click()
-                        page.wait_for_timeout(750)
+                        page.wait_for_timeout(700)
                     for theme in ("dark", "light"):
                         _switch_theme(theme)
-                        captured.append(_save_webp(page.screenshot(type="png"), out_dir / f"cockpit-collab-{theme}.webp"))
+                        frames = []
+                        page.evaluate(
+                            "() => { "
+                            "var sc = document.querySelector('#mas-conversation .mas-msgs, #mas-conversation .mas-thread, .mas-msgs'); "
+                            "if (sc) sc.scrollTop = 0; "
+                            "if (window.__ahShowcase) { window.__ahShowcase.hidePointer(); window.__ahShowcase.step('1/4 · 3-Vendor Relay: Claude Lead · Gemini Worker · Codex Reviewer'); } "
+                            "}"
+                        )
+                        _snap(frames, 1250)
+                        page.evaluate(
+                            "() => { "
+                            "var sc = document.querySelector('#mas-conversation .mas-msgs, #mas-conversation .mas-thread, .mas-msgs'); "
+                            "if (sc) sc.scrollTop = Math.round(sc.scrollHeight * 0.48); "
+                            "if (window.__ahShowcase) window.__ahShowcase.step('2/4 · Cross-Platform WAL & <=1.8k Context Proof'); "
+                            "}"
+                        )
+                        page.wait_for_timeout(250)
+                        _snap(frames, 1150)
+                        page.evaluate(
+                            "() => { "
+                            "var sc = document.querySelector('#mas-conversation .mas-msgs, #mas-conversation .mas-thread, .mas-msgs'); "
+                            "if (sc) sc.scrollTop = sc.scrollHeight; "
+                            "if (window.__ahShowcase) window.__ahShowcase.step('3/4 · Codex Independent Audit: GATEWAY_VERIFIED PASS'); "
+                            "}"
+                        )
+                        page.wait_for_timeout(250)
+                        _snap(frames, 1300)
+                        _click_with_fx("[data-mas-ctx='switch-tab'][data-tab='context']", "4/4 · Inspect Context Pool & Snapshot Audit", frames, hold_ms=1150)
+                        _click_with_fx("[data-mas-ctx='switch-tab'][data-tab='workspace']", "1/4 · Workspace & Independent Review Gate", frames, settle_ms=300, hold_ms=700)
+                        captured.append(_save_animated_webp(frames, out_dir / f"cockpit-collab-{theme}.webp"))
 
-                    # View 3: 5-Workspace MCP Control Center & Security Firewall
+                    # View 3: 5-Workspace MCP Control Center — Animated Walkthrough
                     page.wait_for_selector("nav.nav [data-view='mcp']", timeout=15000)
                     page.click("nav.nav [data-view='mcp']")
                     page.wait_for_selector("#mh-root", timeout=15000)
-                    page.wait_for_timeout(800)
+                    page.wait_for_timeout(750)
                     for theme in ("dark", "light"):
                         _switch_theme(theme)
-                        captured.append(_save_webp(page.screenshot(type="png"), out_dir / f"cockpit-mcp-{theme}.webp"))
+                        frames = []
+                        _click_with_fx(".mh-nav-btn[data-mh-tab='overview']", "1/5 · Client Connect Studio (Claude Code HTTP MCP)", frames, settle_ms=250, hold_ms=950)
+                        _click_with_fx(".mh-client-tabs [data-mh-act='tab'][data-mh-val='codex']", "2/5 · One-Click Codex CLI Config", frames, hold_ms=950)
+                        _click_with_fx(".mh-client-tabs [data-mh-act='tab'][data-mh-val='cursor']", "2/5 · One-Click Cursor MCP Config", frames, hold_ms=950)
+                        _click_with_fx(".mh-nav-btn[data-mh-tab='federation']", "3/5 · Federated Upstream MCP Servers", frames, hold_ms=1200)
+                        _click_with_fx(".mh-nav-btn[data-mh-tab='security']", "4/5 · Default-Deny SSRF & Schema-Pin Firewall", frames, hold_ms=1200)
+                        _click_with_fx(".mh-nav-btn[data-mh-tab='inspector']", "5/5 · 162-Tool Catalog & Live Inspector", frames, hold_ms=1150)
+                        _click_with_fx(".mh-nav-btn[data-mh-tab='overview']", "1/5 · Overview & OAuth 2.1 PKCE", frames, settle_ms=250, hold_ms=650)
+                        _click_with_fx(".mh-client-tabs [data-mh-act='tab'][data-mh-val='claude-code']", "1/5 · Client Connect Studio", frames, settle_ms=200, hold_ms=450)
+                        captured.append(_save_animated_webp(frames, out_dir / f"cockpit-mcp-{theme}.webp"))
 
                     context.close()
                 finally:
