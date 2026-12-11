@@ -122,7 +122,8 @@ jobs:
           repo = Path.cwd().resolve()
 
           probe_script = (
-              "import argparse, contextlib, io, json, sys, urllib.request\n"
+              "import argparse, contextlib, hashlib, io, json, re, sys, urllib.request\n"
+              "from html.parser import HTMLParser\n"
               "from pathlib import Path\n"
               "bundle = Path(sys.argv[1]).resolve()\n"
               "prof = sys.argv[2]\n"
@@ -151,7 +152,39 @@ jobs:
               "    tok = pairing.read_private_token(st / 'admin-token')\n"
               "    req = urllib.request.Request(rt.gateway_url + '/_board', headers={'X-Maintenance-Key': tok})\n"
               "    with opener.open(req, timeout=10.0) as resp:\n"
-              "        assert resp.status == 200 and len(resp.read()) > 50000\n"
+              "        mime = resp.headers.get_content_type()\n"
+              "        assert (resp.status, mime) == (200, 'text/html'), ('Cockpit HTTP', resp.status, mime)\n"
+              "        shell = resp.read().decode('utf-8')\n"
+              "    class Shell(HTMLParser):\n"
+              "        def __init__(self):\n"
+              "            super().__init__()\n"
+              "            self.cockpit = False\n"
+              "            self.assets = set()\n"
+              "        def handle_starttag(self, tag, attrs):\n"
+              "            attrs = dict(attrs)\n"
+              "            self.cockpit |= attrs.get('id') == 'app-shell'\n"
+              "            if tag == 'script' and attrs.get('src', '').startswith('/_board/assets/cockpit-'):\n"
+              "                self.assets.add(attrs['src'])\n"
+              "            if tag == 'link' and attrs.get('rel') == 'stylesheet' and attrs.get('href', '').startswith('/_board/assets/cockpit-'):\n"
+              "                self.assets.add(attrs['href'])\n"
+              "    parser = Shell()\n"
+              "    parser.feed(shell)\n"
+              "    assert parser.cockpit, 'Authenticated Cockpit shell missing; received unlock or fallback page'\n"
+              "    required = {'app', 'core'}\n"
+              "    found = set()\n"
+              "    for asset in sorted(parser.assets):\n"
+              "        match = re.fullmatch(r'/_board/assets/cockpit-(app|core|ext)\\.([0-9a-f]{12})\\.(js|css)', asset)\n"
+              "        assert match, ('Unexpected Cockpit asset path', asset)\n"
+              "        kind, digest, ext = match.groups()\n"
+              "        mime, suffix = ('application/javascript', 'js') if kind == 'app' else ('text/css', 'css')\n"
+              "        assert ext == suffix, ('Wrong Cockpit asset extension', asset)\n"
+              "        with opener.open(rt.gateway_url + asset, timeout=10.0) as resp:\n"
+              "            content = resp.read()\n"
+              "            actual = (resp.status, resp.headers.get_content_type(), hashlib.blake2b(content, digest_size=6).hexdigest())\n"
+              "            assert content and actual == (200, mime, digest), ('Cockpit asset response', asset, actual, len(content))\n"
+              "        found.add(kind)\n"
+              "    assert required <= found, ('Missing Cockpit assets', sorted(required - found))\n"
+              "    print(f'[OK] {prof} Cockpit HTTP shell and assets: {\", \".join(sorted(found))}')\n"
               "    ns = argparse.Namespace(agent='ci-probe', url=rt.gateway_url, state_dir=str(st), project_token_file=None, workspace=None)\n"
               "    client = mcp_server.BoardClient.from_args(ns)\n"
               "    frames = (\n"
@@ -162,7 +195,8 @@ jobs:
               "    out = io.BytesIO()\n"
               "    mcp_server.serve(mcp_server.Session(client), io.BytesIO(frames.encode('utf-8')), out)\n"
               "    lines = [json.loads(x) for x in out.getvalue().decode('utf-8').splitlines() if x.strip()]\n"
-              "    assert len(lines[1]['result']['tools']) >= 15\n"
+              "    assert len(lines[1]['result']['tools']) >= 15, 'MCP smoke returned fewer than 15 tools'\n"
+              "    print(f'[OK] {prof} MCP initialize and tools/list')\n"
               "finally:\n"
               "    rt.shutdown()\n"
           )
@@ -207,6 +241,7 @@ jobs:
                       encoding="utf-8",
                   )
                   assert probe.returncode == 0, f"[{prof}] probe failed:\n{probe.stderr}\n{probe.stdout}"
+                  print(probe.stdout, end="")
                   assert "ModuleNotFoundError" not in probe.stderr, probe.stderr
 
                   demo = subprocess.run(
