@@ -59,6 +59,7 @@ EXTENSION_REGISTRY: dict[str, dict[str, Any]] = {
         "description": "Repository wiki indexing, KB curator scheduler, and architecture visualizer.",
         "modules": [
             "kb_api.py",
+            "kb_mcp.py",
             "kb_arch_viz.py",
             "kb_curator.py",
             "kb_engine.py",
