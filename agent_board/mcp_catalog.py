@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,6 @@ from urllib.parse import unquote, urlencode
 from . import api as board_api
 from . import env_compat
 from . import gui_client_bridge
-from . import kb_mcp
 from . import mcp_catalog_ext
 from . import mcp_ext
 from . import mcp_fs
@@ -28,6 +28,12 @@ from . import mcp_observe
 from . import mcp_settings
 from . import mcp_visual
 from . import project_access
+
+# The cleanroom core bundle omits the KB extension; don't hide broken full installs.
+if find_spec(f'{__package__}.kb_mcp') is not None:
+    from . import kb_mcp
+else:
+    kb_mcp = None
 
 ALL_TOOLSETS = ("core", "board", "workflow", "runs", "chat", "mesh", "quant", "context", "worktrees", "deploy", "fs", "federation", "kb", "host")
 LITE_TOOLSETS = ("core", "board", "workflow", "fs", "kb")
@@ -380,7 +386,7 @@ ROUTES: list[tuple[str, str, str, str]] = [
     ("GET", "/_deploy/api/metrics", "W", "Deploy queue metrics"),
     ("POST", "/_deploy/api/verify", "W", "Submit deploy verification"),
     ("POST", "/_deploy/api/cancel", "W", "Cancel queued deploy"),
-    *kb_mcp.KB_ROUTES,
+    *(kb_mcp.KB_ROUTES if kb_mcp else ()),
 ]
 
 
@@ -1629,7 +1635,7 @@ def _build_tools() -> list[Tool]:
              W, _ann(read_only=False, idempotent=False), ("custom", lambda a, c: _quant_exec("research_step", a, c))),
         *_build_autonomy_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann),
         *_build_federation_tools(Tool, R, W, _schema, _str, _int, _bool, _ann),
-        *kb_mcp.build_mcp_tools(Tool, R, P, W, _schema, _str, _int, _bool, _arr, _ann),
+        *(kb_mcp.build_mcp_tools(Tool, R, P, W, _schema, _str, _int, _bool, _arr, _ann) if kb_mcp else ()),
         *mcp_host_catalog.build_host_tools(Tool, R, W, _schema, _str, _int, _bool, _arr, _ann),
     ]
 
@@ -1846,7 +1852,7 @@ RESOURCE_TEMPLATES = [
     {"uriTemplate": "allharness://skill/{id}", "name": "Skill Detail", "description": "Read skill metadata and SKILL.md", "mimeType": "application/json"},
     {"uriTemplate": "allharness://project/{project}/file/{path}", "name": "Project File", "description": "Read a sandboxed file inside an authorized local project", "mimeType": "text/plain"},
     {"uriTemplate": "allharness://project/{project}/artifact/{path}", "name": "Project Artifact Image", "description": "Read a bounded PNG/JPEG/WebP test screenshot as a binary base64 blob", "mimeType": "image/jpeg"},
-    *kb_mcp.KB_RESOURCE_TEMPLATES,
+    *(kb_mcp.KB_RESOURCE_TEMPLATES if kb_mcp else ()),
 ]
 
 
@@ -1943,7 +1949,7 @@ def read_resource(uri: str, ctx) -> dict[str, Any] | None:
             return None
         return {"uri": uri, "mimeType": str(res.get("_imageMime") or "image/jpeg"), "blob": str(res["_image"])}
 
-    if uri.startswith("allharness://kb/"):
+    if kb_mcp and uri.startswith("allharness://kb/"):
         return kb_mcp.read_resource(uri, ctx)
     return None
 
@@ -2010,7 +2016,7 @@ PROMPTS = [
             {"name": "server", "description": "Federated Blender MCP alias/id (default: blender-mcp)", "required": False},
         ],
     },
-    *kb_mcp.KB_PROMPTS,
+    *(kb_mcp.KB_PROMPTS if kb_mcp else ()),
 ]
 
 
@@ -2192,4 +2198,4 @@ def get_prompt(name: str, arguments: dict[str, Any], _role: str) -> dict[str, An
             "4. Visually verify each milestone with `look(max_size=768)` and iterate until geometry, materials, and lighting match."
         )
         return {"description": "Remote Blender 3D modeling workflow", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
-    return kb_mcp.get_prompt(name, args, _role)
+    return kb_mcp.get_prompt(name, args, _role) if kb_mcp else None
